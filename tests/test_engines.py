@@ -1,7 +1,14 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from pipeline.asr import DEFAULT_ASR_MODEL, DEFAULT_INITIAL_PROMPT, extract_words, transcribe_words
+from pipeline.asr import (
+    DEFAULT_ASR_MODEL,
+    DEFAULT_EN_INITIAL_PROMPT,
+    DEFAULT_INITIAL_PROMPT,
+    DEFAULT_JA_INITIAL_PROMPT,
+    extract_words,
+    transcribe_words,
+)
 from pipeline.diarization import diarize_speakers
 from pipeline.hallucination import is_hallucination
 from pipeline.models import SpeakerTurn, WordToken
@@ -49,6 +56,33 @@ def test_transcribe_words_passes_params_filters_converts_and_releases(tmp_path: 
         WordToken(word="我們", start=1.24, end=1.80),
         WordToken(word=" OAuth", start=5.10, end=5.60),
     ]
+
+
+def test_transcribe_words_supports_en_and_auto_languages(tmp_path: Path):
+    fake_result = {"segments": []}
+    with (
+        patch("pipeline.asr._call_mlx_whisper", return_value=fake_result) as mock_whisper,
+        patch("pipeline.asr._release_mlx_model"),
+    ):
+        transcribe_words(tmp_path / "temp.wav", language="en")
+        mock_whisper.assert_called_with(
+            str(tmp_path / "temp.wav"),
+            path_or_hf_repo=DEFAULT_ASR_MODEL,
+            language="en",
+            word_timestamps=True,
+            initial_prompt=DEFAULT_EN_INITIAL_PROMPT,
+            condition_on_previous_text=False,
+            hallucination_silence_threshold=2.0,
+        )
+
+        transcribe_words(tmp_path / "temp.wav", language="auto")
+        mock_whisper.assert_called_with(
+            str(tmp_path / "temp.wav"),
+            path_or_hf_repo=DEFAULT_ASR_MODEL,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            hallucination_silence_threshold=2.0,
+        )
 
 
 def test_transcribe_words_releases_model_even_on_failure(tmp_path: Path):
@@ -114,3 +148,24 @@ def test_extract_words_merges_english_subword_pieces_into_one_word():
         WordToken(word=" OAuth", start=1.2, end=1.6),
         WordToken(word=" login", start=1.6, end=2.0),
     ]
+
+
+def test_extract_words_preserves_japanese_kanji():
+    result = {
+        "segments": [
+            {
+                "text": "今日の天気は晴れです",
+                "words": [
+                    {"word": "今日", "start": 0.0, "end": 0.5},
+                    {"word": "の", "start": 0.5, "end": 0.7},
+                    {"word": "天気", "start": 0.7, "end": 1.1},
+                    {"word": "は", "start": 1.1, "end": 1.3},
+                    {"word": "晴れ", "start": 1.3, "end": 1.7},
+                    {"word": "です", "start": 1.7, "end": 2.0},
+                ],
+            }
+        ]
+    }
+    tokens = extract_words(result, language="ja")
+    # 確保日文新字體漢字「気」未被 OpenCC 轉成繁體「氣」
+    assert [w.word for w in tokens] == ["今日", "の", "天気", "は", "晴れ", "です"]

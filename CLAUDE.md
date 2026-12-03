@@ -21,7 +21,7 @@ pytest tests/test_aligner.py -v   # one file
 pytest tests/test_text.py::test_name   # one test
 MEETING_SMOKE_AUDIO=/path/short.m4a pytest -m mac   # real-model end-to-end (macOS only)
 
-python meeting_pipeline.py meeting.m4a [--speakers "SPEAKER_00=王經理"] [--num-speakers N] [--no-summary]
+python meeting_pipeline.py meeting.m4a [--speakers "SPEAKER_00=王經理"] [--num-speakers N] [-l zh|en|ja|auto] [--no-summary]
 python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-model "..."]
 ```
 

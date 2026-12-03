@@ -22,10 +22,11 @@ FAKE_TURNS = [SpeakerTurn(start=1.0, end=3.0, speaker="SPEAKER_00")]
         [],
         ["demo.m4a", "--summarize-only", "demo_transcript.md"],
         ["--summarize-only", "demo_transcript.md", "--no-summary"],
+        ["--summarize-only", "demo_transcript.md", "--language", "en"],
         ["demo.m4a", "--speakers", "SPEAKER_00:王經理"],
         ["demo.txt"],
     ],
-    ids=["num-with-min", "min-gt-max", "zero", "no-input", "both-inputs", "summarize-with-no-summary", "bad-speakers", "bad-ext"],
+    ids=["num-with-min", "min-gt-max", "zero", "no-input", "both-inputs", "summarize-with-no-summary", "summarize-with-language", "bad-speakers", "bad-ext"],
 )
 def test_parse_args_rejects_invalid_combinations(argv, tmp_path: Path, monkeypatch):
     (tmp_path / "demo.m4a").write_bytes(b"fake")  # 存在的錄音：確保被拒絕的原因是參數本身
@@ -107,3 +108,17 @@ def test_main_summarize_only_uses_suffixed_summary_path(tmp_path: Path):
     with patch("meeting_pipeline.generate_meeting_summary", return_value=True) as mock_sum:
         assert main(["--summarize-only", str(transcript)]) == 0
     mock_sum.assert_called_once_with(transcript, tmp_path / "weekly_sync_summary_1.md", agy_model=None)
+
+
+def test_main_passes_language_to_transcriber(tmp_path: Path):
+    audio = tmp_path / "weekly_sync.m4a"
+    audio.write_bytes(b"fake")
+    with (
+        patch("meeting_pipeline.normalized_audio_wav") as mock_norm,
+        patch("meeting_pipeline.transcribe_words", return_value=FAKE_WORDS) as mock_transcribe,
+        patch("meeting_pipeline.diarize_speakers", return_value=FAKE_TURNS),
+    ):
+        mock_norm.return_value.__enter__.return_value = tmp_path / "temp_16k.wav"
+        exit_code = main([str(audio), "--language", "en", "--no-summary", "--output-dir", str(tmp_path)])
+    assert exit_code == 0
+    mock_transcribe.assert_called_once_with(tmp_path / "temp_16k.wav", language="en")

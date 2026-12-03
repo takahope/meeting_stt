@@ -23,13 +23,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--agy-model")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--hf-token")
+    parser.add_argument("-l", "--language", help="錄音主要語言代碼（例如 zh, en, ja；或 auto 自動偵測，預設為 zh）")
     parser.add_argument("--no-summary", action="store_true", help="不呼叫 agy，逐字稿不離開本機")
     args = parser.parse_args(argv)
 
     if (args.audio_path is None) == (args.summarize_only is None):
         parser.error("必須擇一提供 audio_path 或 --summarize-only")
     if args.summarize_only is not None:
-        audio_only = [args.num_speakers, args.min_speakers, args.max_speakers, args.speakers, args.output_dir, args.hf_token]
+        audio_only = [args.num_speakers, args.min_speakers, args.max_speakers, args.speakers, args.output_dir, args.hf_token, args.language]
         if args.no_summary or any(v is not None for v in audio_only):
             parser.error("--summarize-only 只能搭配 --agy-model")
     else:
@@ -71,7 +72,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     _log("[1/4] 正規化音訊")
     with normalized_audio_wav(args.audio_path) as wav_path:
         _log("[2/4] 語音辨識（mlx-whisper）")
-        words = transcribe_words(wav_path)
+        words = transcribe_words(wav_path, language=args.language or "zh")
         _log("[2/4] 說話者辨識（pyannote）")
         turns = diarize_speakers(
             wav_path,

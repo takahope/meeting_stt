@@ -3,7 +3,9 @@ from collections.abc import Sequence
 
 from opencc import OpenCC
 
-_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
+_CJK_RE = re.compile(
+    r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\u31f0-\u31ff]"
+)
 _ENG_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*")
 _TO_TRADITIONAL = OpenCC("s2twp")
 
