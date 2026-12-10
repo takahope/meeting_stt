@@ -11,3 +11,4 @@
 - [ ] Mac 冒煙測試（`pytest -m mac`）跑完三 Engine + 說話者辨識 + import 後段
 - [ ] 依 M0 結論移除或保留 pyannote 3.x 版本上限，並記錄理由
 - [ ] `meeting_pipeline.py` 改用 `pipeline.cli.add_llm_args`／`resolve_llm_args`，移除重複的 LLM／隱私參數解析（ticket 04 只在新 CLI 使用共用 helper）
+- [ ] 說話者辨識後端名稱依平台自動解析：目前 CUDA 版註冊為 `nemotron3-cuda`、`pyannote-community-1-cuda`，Mac 為 `nemotron3`；設定檔應只寫 `nemotron3`，由平台決定實作（ticket 05 合併時發現）
