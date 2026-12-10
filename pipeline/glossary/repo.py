@@ -293,6 +293,17 @@ class JobRepo(ABC):
         """
 
     @abstractmethod
+    def list_corrections(self, job_id: str) -> list[dict[str, Any]]:
+        """列出指定任務的所有校正稽核紀錄。
+
+        Args:
+            job_id: 任務 ID。
+
+        Returns:
+            校正稽核紀錄清單（每筆為 dict）。
+        """
+
+    @abstractmethod
     def close(self) -> None:
         """關閉連線。"""
 
@@ -1034,6 +1045,13 @@ class _SqliteJobRepo(JobRepo):
             (transcript_path,),
         ).fetchone()
         return dict(row) if row else None
+
+    def list_corrections(self, job_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM correction_logs WHERE job_id=? ORDER BY id ASC",
+            (job_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def close(self) -> None:
         self._conn.close()

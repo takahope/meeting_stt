@@ -500,8 +500,8 @@ def _process_pair(
 # ── 主函式 ────────────────────────────────────────────────────────────────
 
 
-def run_learn(
-    transcript_path: str | Path,
+def run_learn_from_text(
+    text: str,
     glossary_repo: "GlossaryRepo",
     job_repo: "JobRepo",
     *,
@@ -509,23 +509,22 @@ def run_learn(
     language: str = "zh",
     created_by: str = "system",
     job_id: str | None = None,
-) -> LearnReport:
-    """執行軌道 B 人工回寫，回傳 LearnReport。
+    transcript_path_label: str = "<http>",
+) -> "LearnReport":
+    """執行軌道 B 人工回寫（直接接受逐字稿文字，不讀檔）。
 
-    流程：
-    1. 讀取並解析逐字稿，提取 job ID（除非 job_id 已明確傳入）。
-    2. 從 job_repo 取得 LLM 校正稿（``llm_corrected_text``）。
-    3. 拼接 LLM Segment 文字 vs 逐字稿文字，做字元級 diff。
-    4. 過濾後寫入詞庫，記錄 correction_log，更新 human_final_text。
+    CLI ``meeting learn`` 透過 :func:`run_learn` 呼叫此函式（先讀檔再呼叫）；
+    HTTP ``PUT /jobs/{id}/final`` 直接呼叫此函式，二者產生完全相同的詞庫變更。
 
     Args:
-        transcript_path: ``_transcript.md`` 路徑。
-        glossary_repo:   共用詞庫 Repository。
-        job_repo:        本機任務 Repository。
-        domain:          領域標籤（預設 ``'general'``）。
-        language:        語言（預設 ``'zh'``）。
-        created_by:      建立者帳號。
-        job_id:          明確指定 job ID（若 None 則從逐字稿提取）。
+        text:                 逐字稿全文（``_transcript.md`` 內容字串）。
+        glossary_repo:        共用詞庫 Repository。
+        job_repo:             本機任務 Repository。
+        domain:               領域標籤（預設 ``'general'``）。
+        language:             語言（預設 ``'zh'``）。
+        created_by:           建立者帳號。
+        job_id:               明確指定 job ID（若 None 則從逐字稿文字提取）。
+        transcript_path_label: 回報用路徑字串（無真實路徑時使用）。
 
     Returns:
         LearnReport — 包含回寫結果與跳過記錄。
@@ -533,33 +532,22 @@ def run_learn(
     Raises:
         ValueError: job ID 找不到，或對應 LLM 校正稿為空。
     """
-    transcript_path = Path(transcript_path)
-    text = transcript_path.read_text(encoding="utf-8")
-
     # 步驟 1：取得 job ID
     effective_job_id = job_id or extract_job_id_from_transcript(text)
 
-    # 若注釋不存在，嘗試以路徑查找
-    job_record: dict | None = None
-    if effective_job_id is None:
-        job_record = job_repo.find_job_by_transcript(str(transcript_path.resolve()))
-        if job_record is not None:
-            effective_job_id = job_record["job_id"]
-
+    # 若注釋不存在，無法靠路徑查找（呼叫方應明確提供 job_id）
     if effective_job_id is None:
         raise ValueError(
-            f"無法從逐字稿找到 job ID，請使用 --job-id 明確指定：{transcript_path}"
+            "無法從逐字稿找到 job ID，請在 PUT body 明確提供 job_id"
         )
 
     report = LearnReport(
         job_id=effective_job_id,
-        transcript_path=str(transcript_path),
+        transcript_path=transcript_path_label,
     )
 
     # 步驟 2：取得 job 記錄與 LLM 校正稿
-    if job_record is None:
-        job_record = job_repo.get_job(effective_job_id)
-
+    job_record: dict | None = job_repo.get_job(effective_job_id)
     if job_record is None:
         raise ValueError(f"任務不存在：{effective_job_id}")
 
@@ -579,7 +567,7 @@ def run_learn(
     ordered_segments = sorted(llm_texts.items(), key=lambda kv: int(kv[0]))
     llm_concat = " ".join(v for _, v in ordered_segments)
 
-    # 同一份定稿重複執行 learn 不再重複回寫（避免 priority_weight 一直累加）
+    # 同一份定稿重複執行 learn 不再重複回寫
     if job_record.get("human_final_text") == text:
         report.skipped.append(SkippedChange("", "", "此逐字稿內容已學習過，未重複回寫"))
         return report
@@ -595,23 +583,19 @@ def run_learn(
         pairs.append((wrong, corrected))
 
     # 步驟 5：逐對過濾並回寫
-    # 為了屬性 segment_id，使用 llm_concat 偏移量歸戶回對應 segment
-    # 建立 segment 偏移量表
-    seg_offsets: list[tuple[int, int, str]] = []  # (start_offset, end_offset, seg_id)
+    seg_offsets: list[tuple[int, int, str]] = []
     offset = 0
     for seg_id, seg_text in ordered_segments:
         seg_offsets.append((offset, offset + len(seg_text), seg_id))
-        offset += len(seg_text) + 1  # +1 for the " " join separator
+        offset += len(seg_text) + 1
 
     def _get_segment_id(wrong: str) -> int:
-        """以 wrong_span 在 llm_concat 中的位置歸戶 segment_id。"""
         idx = llm_concat.find(wrong)
         if idx < 0:
             return int(ordered_segments[0][0]) if ordered_segments else 0
         for start, end, seg_id in seg_offsets:
             if start <= idx < end:
                 return int(seg_id)
-        # 超出範圍時用最後一個
         return int(ordered_segments[-1][0]) if ordered_segments else 0
 
     for wrong, corrected in pairs:
@@ -638,4 +622,76 @@ def run_learn(
     except Exception:
         pass
 
+    return report
+
+
+def run_learn(
+    transcript_path: str | Path,
+    glossary_repo: "GlossaryRepo",
+    job_repo: "JobRepo",
+    *,
+    domain: str = "general",
+    language: str = "zh",
+    created_by: str = "system",
+    job_id: str | None = None,
+) -> LearnReport:
+    """執行軌道 B 人工回寫，回傳 LearnReport。
+
+    讀取 ``transcript_path`` 後委派給 :func:`run_learn_from_text`，
+    確保 CLI 與 HTTP 路徑產生完全相同的詞庫變更。
+
+    額外支援以路徑查找 job ID（逐字稿無 HTML 注釋時）；
+    HTTP 路徑請改用 :func:`run_learn_from_text` 並明確傳入 job_id。
+
+    Args:
+        transcript_path: ``_transcript.md`` 路徑。
+        glossary_repo:   共用詞庫 Repository。
+        job_repo:        本機任務 Repository。
+        domain:          領域標籤（預設 ``'general'``）。
+        language:        語言（預設 ``'zh'``）。
+        created_by:      建立者帳號。
+        job_id:          明確指定 job ID（若 None 則從逐字稿提取）。
+
+    Returns:
+        LearnReport — 包含回寫結果與跳過記錄。
+
+    Raises:
+        ValueError: job ID 找不到，或對應 LLM 校正稿為空。
+    """
+    transcript_path = Path(transcript_path)
+    text = transcript_path.read_text(encoding="utf-8")
+
+    # 若未明確提供 job_id，先從文字提取
+    effective_job_id = job_id or extract_job_id_from_transcript(text)
+
+    # 若注釋不存在，嘗試以路徑查找（此功能僅 CLI 路徑有效）
+    if effective_job_id is None:
+        job_record = job_repo.find_job_by_transcript(str(transcript_path.resolve()))
+        if job_record is not None:
+            effective_job_id = job_record["job_id"]
+
+    if effective_job_id is None:
+        raise ValueError(
+            f"無法從逐字稿找到 job ID，請使用 --job-id 明確指定：{transcript_path}"
+        )
+
+    report = run_learn_from_text(
+        text,
+        glossary_repo,
+        job_repo,
+        domain=domain,
+        language=language,
+        created_by=created_by,
+        job_id=effective_job_id,
+        transcript_path_label=str(transcript_path),
+    )
+    # 修正回報路徑（run_learn_from_text 預設用 "<http>"）
+    report = LearnReport(
+        job_id=report.job_id,
+        transcript_path=str(transcript_path),
+        added_aliases=report.added_aliases,
+        new_terms=report.new_terms,
+        skipped=report.skipped,
+        exit_code=report.exit_code,
+    )
     return report
