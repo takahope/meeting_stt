@@ -225,6 +225,43 @@ def _cmd_add(args: Namespace, use_json: bool) -> int:
     return 0
 
 
+# ── 子指令：export-prompts ────────────────────────────────────────────────
+
+
+def _cmd_export_prompts(args: Namespace, use_json: bool) -> int:
+    """編譯並輸出 asr_prompts.json（Stage 1 提示詞）。"""
+    from pipeline.glossary.prompts import build_pre_asr_prompts
+    from pipeline.glossary.repo import open_glossary_repo
+
+    url = _resolve_url(args)
+    if not url:
+        _err("未指定資料庫 URL。請使用 --url、MEETING_GLOSSARY_URL 環境變數或 meeting_stt.toml")
+        return 2
+
+    repo = open_glossary_repo(url)
+    try:
+        asr_prompts = build_pre_asr_prompts(
+            repo=repo,
+            domain_tag=args.domain,
+            language=args.language,
+            limit=getattr(args, "limit", 30),
+        )
+    finally:
+        repo.close()
+
+    json_text = asr_prompts.to_json()
+
+    output_path = getattr(args, "output", None)
+    if output_path:
+        Path(output_path).write_text(json_text, encoding="utf-8")
+        print(f"已寫出：{output_path}（{len(asr_prompts.terms)} 個詞條）", file=sys.stderr)
+
+    if use_json or not output_path:
+        print(json_text)
+
+    return 0
+
+
 # ── 子指令：stats ──────────────────────────────────────────────────────────
 
 
@@ -299,6 +336,11 @@ def build_parser() -> ArgumentParser:
     # stats
     sub.add_parser("stats", help="顯示統計資訊")
 
+    # export-prompts
+    p_export = sub.add_parser("export-prompts", help="編譯並輸出 asr_prompts.json")
+    p_export.add_argument("-o", "--output", metavar="FILE", help="輸出檔案路徑（不指定則印至 stdout）")
+    p_export.add_argument("--limit", type=int, default=30, metavar="N", help="最多取幾個詞條（預設 30）")
+
     return parser
 
 
@@ -313,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         "list": _cmd_list,
         "add": _cmd_add,
         "stats": _cmd_stats,
+        "export-prompts": _cmd_export_prompts,
     }
 
     handler = dispatch.get(args.subcmd)
