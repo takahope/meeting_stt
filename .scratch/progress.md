@@ -110,5 +110,8 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 14 learn 軌道 B | done | 12 |
 | 15 HTTP 審閱 API | done | 14 |
 | 16 Mac MLX Engine | done | 01、05 |
+| 17 正確稿量測 meeting eval | done | — |
+| 18 learn --reference | done | 17、19 |
+| 19 verify-alias／promote | done | — |
 
-全部完成，已合併至 master（2026-12-10）。
+00–16 已合併至 master（2026-12-10）。17–19 完成於 feat/reference-eval-learn（2026-12-11，未合併）；下一步：使用者提供第一份正確逐字稿後跑 meeting eval，再討論方案 2 的調整與 replace.py 邊界檢查。
