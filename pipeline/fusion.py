@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 # OpenCC：簡體 → 繁體台灣用字（與 timing.py 保持一致）
-_TO_TRADITIONAL = OpenCC("s2twp")
+_TO_TRADITIONAL = OpenCC("s2tw")  # 只轉字形，與 raw_asr 讀入一致（ticket 20）
 
 # ── 常數 ──────────────────────────────────────────────────────────────────────
 

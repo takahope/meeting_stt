@@ -105,7 +105,7 @@ class AsrEngine(Protocol):
 - 設定檔 `ensemble = ["cohere", "breeze", "qwen3"]`（預設）、`timing_engine = "cohere"`。
 - Mac（M5 Max 128 GB）：MLX 原生 bf16、不量化；每個 Engine 跑完全部 Segment 才釋放。三個 Engine 以獨立子程序並行（`engine_concurrency = 3` 為 Mac 預設；M0 實測並行比依序快約 37%，三模型合計約 12 GB）；`engine_concurrency = 1` 為依序。
 - Colab：依 VRAM 選 dtype 與 batch size（沿用 notebook `_get_gpu_profile`），依序載入與釋放。
-- 所有 Engine 輸出一律經 OpenCC `s2twp` 轉繁（`language` 為 zh 時），並套用 `hallucination.is_hallucination` 過濾。
+- 所有 Engine 輸出一律經 OpenCC `s2tw` 轉繁（`language` 為 zh 時；2026-12-11 ticket 20 改為只轉字形不換詞，於 `read_raw_asr` 讀入時統一轉換，檔案保留原始輸出），並套用 `hallucination.is_hallucination` 過濾。
 
 ### 5.4 Stage 1 事前提示詞編譯（修正 code_artifact §3.2）
 

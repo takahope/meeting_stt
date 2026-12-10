@@ -41,7 +41,7 @@ def normalize_for_compare(text: str) -> str:
        - SRT 序號行（獨立數字行）。
        - SRT 時間行（``00:00:00,000 --> 00:00:01,234``）。
        - 行首說話者標籤（``[SPEAKER_00]`` / ``王經理：``）。
-    3. OpenCC s2twp 繁化（lazy import，套件不存在時跳過）。
+    3. OpenCC s2tw 繁化，只轉字形不換詞（lazy import，套件不存在時跳過）。
     4. 全形英數 → 半形（NFKC 僅套用在 Cc/Nd/Letter ASCII 範圍字元），
        英文轉小寫。
     5. 去除所有 Unicode 標點（P*）、符號（S*）與空白字元。
@@ -81,10 +81,10 @@ def normalize_for_compare(text: str) -> str:
 
     joined = " ".join(lines)
 
-    # 步驟 3：OpenCC 繁化（s2twp）
+    # 步驟 3：OpenCC 繁化（s2tw）
     try:
         import opencc  # type: ignore[import]  # noqa: PLC0415
-        joined = opencc.OpenCC("s2twp").convert(joined)
+        joined = opencc.OpenCC("s2tw").convert(joined)  # 只轉字形不換詞（ticket 20）
     except Exception:
         pass  # 套件不存在時跳過
 

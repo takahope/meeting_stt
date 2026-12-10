@@ -140,6 +140,7 @@ meeting transcribe meeting.m4a [選項]
 | `qwen3` | `mlx-community/Qwen3-ASR-1.7B-bf16` | `Qwen/Qwen3-ASR-1.7B-hf` | 吃詞庫提示詞；無逐字時間 |
 | `whisper` | `mlx-community/whisper-large-v3-turbo` | — | 備用 |
 
+- Cohere 與 Qwen3 常輸出簡體。讀入 `raw_asr.json` 時會統一以 OpenCC `s2tw` 轉成繁體，只轉字形、不改用詞：「数据中心」會轉成「數據中心」，不會被改寫成「資料中心」。詞庫的規則式替換因此對三個引擎都有效。`raw_asr.json` 檔案本身保留引擎原始輸出。
 - `--timing-engine ENGINE`：字幕時間軸以哪個引擎的逐字時間為準，預設 `cohere`。該引擎沒有逐字時間時，會改用按字數比例分配。
 - `--engine-concurrency N`：Mac 上同時跑幾個引擎，預設 `3`（實測比依序執行快約 37%）。記憶體吃緊時設 `1`。
 - `--asr-prompts asr_prompts.json`：指定提示詞檔；沒指定但有詞庫時會自動由詞庫編譯（見[第 4 節](#4-詞庫錯字修正學習)）。

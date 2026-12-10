@@ -44,7 +44,7 @@ from pipeline.text import _CJK_RE, compute_text_units
 ALIGNMENT_RATIO_THRESHOLD: float = 0.3
 
 #: OpenCC 轉換器（簡體 → 繁體台灣用字）。
-_TO_TRADITIONAL = OpenCC("s2twp")
+_TO_TRADITIONAL = OpenCC("s2tw")  # 只轉字形，與 raw_asr 讀入一致（ticket 20）
 
 #: 標點符號判斷（非 CJK、非英數、非空白）。
 _PUNCT_RE = re.compile(r"[^\w\s一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿㇰ-ㇿ]")
