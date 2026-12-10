@@ -4,11 +4,11 @@
 
 **Blocked by:** 02
 
-**Status:** open
+**Status:** done
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §6；用語依 `GLOSSARY.md`。
 
-- [ ] 相同／替換字元繼承時間；插入字元線性內插；刪除不影響單調性
-- [ ] 所有 Word 時間單調不減且落在 Segment 起訖內（驗收 6）
-- [ ] Timing Engine 失敗時退回比例分配並在報告標記
-- [ ] 投影結果經 `chunk_subtitles` → `export_srt` 符合舊規格字幕條規則
+- [x] 相同／替換字元繼承時間；插入字元線性內插；刪除不影響單調性
+- [x] 所有 Word 時間單調不減且落在 Segment 起訖內（驗收 6）
+- [x] Timing Engine 失敗時退回比例分配並在報告標記
+- [x] 投影結果經 `chunk_subtitles` → `export_srt` 符合舊規格字幕條規則
