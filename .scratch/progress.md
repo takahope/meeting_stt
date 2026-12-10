@@ -103,12 +103,12 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 07 Prompt 集中 | done | 06 |
 | 08 詞庫 repository 與種子 | done | — |
 | 09 拼音檢索 | done | 08 |
-| 10 事前提示詞與 export-prompts | open | 09 |
+| 10 事前提示詞與 export-prompts | done | 09 |
 | 11 批次融合校正 | done | 06、07、09 |
-| 12 軌道 A 回寫 | open | 11、08 |
-| 13 引擎報告與 docx | open | 11 |
+| 12 軌道 A 回寫 | done | 11、08 |
+| 13 引擎報告、docx、融合接線 | in progress | 11、12、16 |
 | 14 learn 軌道 B | open | 12 |
 | 15 HTTP 審閱 API | open | 14 |
-| 16 Mac MLX Engine | open | 01、05 |
+| 16 Mac MLX Engine | done | 01、05 |
 
 可立即平行開工（不需 Mac 實測）：06、08。
