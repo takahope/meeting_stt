@@ -125,6 +125,20 @@ class TestSplitIntoRawTokens:
     def test_whitespace_only(self) -> None:
         assert _split_into_raw_tokens("   ") == []
 
+    def test_leading_punct_kept_on_next_token(self) -> None:
+        """開頭標點（括號、引號、[?]）不可遺失，附加到下一個 token。"""
+        assert "".join(_split_into_raw_tokens("（語音無法辨識）")) == "（語音無法辨識）"
+        assert _split_into_raw_tokens("「資安」")[0] == "「資"
+        tokens = _split_into_raw_tokens("[?] 好的")
+        assert "".join(tokens).startswith("[?]")
+
+    def test_punct_only_text_kept(self) -> None:
+        assert "".join(_split_into_raw_tokens("[?]")) == "[?]"
+
+    def test_leading_punct_survives_projection(self) -> None:
+        proj = project_timing("[?] 好的", None, 0.0, 2.0, "zh")
+        assert "".join(w.word for w in proj.words).startswith("[?]")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # project_timing：比例分配退回路徑

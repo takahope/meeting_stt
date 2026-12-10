@@ -28,6 +28,9 @@ class Config:
     correction_llm: str | None = None
     summary_llm: str | None = None
     agy_model: str | None = None
+    glossary_url: str | None = None
+    jobs_db: str | None = None
+    domain: str | None = None
 
 
 def load_config(config_path: Path | None = None) -> Config:
@@ -72,6 +75,9 @@ def load_config(config_path: Path | None = None) -> Config:
             correction_llm=data.get("correction_llm"),
             summary_llm=data.get("summary_llm"),
             agy_model=data.get("agy_model"),
+            glossary_url=data.get("glossary_url"),
+            jobs_db=data.get("jobs_db"),
+            domain=data.get("domain"),
         )
 
     return Config()

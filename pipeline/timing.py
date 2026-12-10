@@ -345,6 +345,7 @@ def _split_into_raw_tokens(text: str) -> list[str]:
         token 字串清單。
     """
     tokens: list[str] = []
+    pending_prefix = ""  # 文字開頭、尚無前一個 token 可附加的標點
     i = 0
     text_stripped = text.strip()
     n = len(text_stripped)
@@ -373,12 +374,18 @@ def _split_into_raw_tokens(text: str) -> list[str]:
         elif ch.isspace():
             i += 1
         else:
-            # 非 CJK、非英文的標點：附加到前一個 token
+            # 非 CJK、非英文的標點：附加到前一個 token；在開頭時暫存，附加到下一個 token
             if tokens:
                 tokens[-1] += ch
-            # 若在開頭，往後看
+            else:
+                pending_prefix += ch
             i += 1
+        if pending_prefix and tokens:
+            tokens[0] = pending_prefix + tokens[0]
+            pending_prefix = ""
 
+    if pending_prefix:  # 全為標點（例如單獨的 "[?]"）
+        tokens.append(pending_prefix)
     return tokens
 
 

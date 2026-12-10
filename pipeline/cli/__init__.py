@@ -1,14 +1,14 @@
 """``meeting`` 傘型 CLI：統一入口，分派至各子指令。
 
 子指令：
-  import-raw <raw_asr.json>  從 Colab 帶回的 raw_asr.json 產生字幕與逐字稿（無 LLM 融合）
+  import-raw <raw_asr.json>  從 Colab 帶回的 raw_asr.json 產生字幕、逐字稿與引擎比對報告
   summarize <transcript.md>  根據既有逐字稿產生會議總結（等同舊 --summarize-only）
-  transcribe <錄音>           單引擎轉錄（呼叫既有 mlx-whisper + pyannote 流程）
+  transcribe <錄音>           多引擎轉錄（呼叫既有 mlx-whisper + pyannote 流程）
   glossary ...               詞庫管理（委派給 pipeline.glossary.cli）
 
 結束碼：
   0  成功
-  1  部分失敗（總結失敗、或部分 Segment 失敗）但輸出已寫入
+  1  部分失敗（總結失敗、或部分 Segment 失敗、或融合批次退回）但輸出已寫入
   2  參數 / 設定 / 隱私錯誤（在建立輸出目錄前拒絕）
   3  所有 Engine 均失敗，無任何 Segment 可用（不寫入輸出目錄）
 """
@@ -27,7 +27,7 @@ from pipeline.summarizer import generate_meeting_summary
 
 
 def add_llm_args(parser: argparse.ArgumentParser) -> None:
-    """把 --llm / --summary-llm / --local-only / --config 加到 parser。"""
+    """把 --llm / --summary-llm / --correction-llm / --local-only / --config 加到 parser。"""
     parser.add_argument(
         "--config",
         type=Path,
@@ -47,7 +47,7 @@ def add_llm_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--local-only",
         action="store_true",
-        help="隱私模式：拒絕所有 cloud Provider",
+        help="隱私模式：拒絕所有 cloud Provider（校正與總結均適用）",
     )
     parser.add_argument(
         "--agy-model",
@@ -119,18 +119,60 @@ def resolve_llm_args(
     return effective_summary_llm, summary_llm_explicit
 
 
+def resolve_correction_llm_args(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    config: Any,
+) -> str | None:
+    """解析校正 LLM 旗標，回傳 effective_correction_llm 或 None。
+
+    隱私限制：``--local-only`` 時若指定 cloud Provider 以 exit 2 拒絕，
+    在輸出目錄建立前呼叫。
+    ``args.privacy`` 必須已由 ``resolve_llm_args`` 設好。
+    """
+    from pipeline.llm.registry import parse_provider
+
+    # 優先序：--correction-llm > --llm > config.correction_llm > config.llm > None
+    spec: str | None = None
+    if getattr(args, "correction_llm", None) is not None:
+        spec = args.correction_llm
+    elif getattr(args, "llm", None) is not None:
+        spec = args.llm
+    elif config.correction_llm is not None:
+        spec = config.correction_llm
+    elif config.llm is not None:
+        spec = config.llm
+
+    if spec is None:
+        return None
+
+    try:
+        p = parse_provider(spec)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    privacy = getattr(args, "privacy", "allow-cloud")
+    if privacy == "local-only" and p.locality == "cloud":
+        parser.error(
+            f"--local-only 模式下不能使用雲端 Provider（--correction-llm={spec}）；"
+            f"請改用 local: 或 openai-compat:http://localhost:... 等本機 Provider"
+        )
+
+    return spec
+
+
 # ── import-raw 子指令 ──────────────────────────────────────────────────────────
 
 
 def _build_import_raw_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:  # type: ignore[type-arg]
     p = sub.add_parser(
         "import-raw",
-        help="從 raw_asr.json 產生字幕與逐字稿（無 LLM 融合，直接取 Timing Engine 文字）",
+        help="從 raw_asr.json 產生字幕、逐字稿與引擎比對報告（含 LLM 融合校正）",
         description=(
-            "讀取 Colab 轉錄結果（raw_asr.json），選取各 Segment 最佳文字，"
-            "套用計時投影後輸出 .srt 與 _transcript.md，並可選地產生 _summary.md。\n\n"
-            "票號 04：此版本不做 LLM 融合（票號 11）；"
-            "文字選取順序：Timing Engine > Ensemble 第一個有文字的 Engine > 跳過 Segment。"
+            "讀取 Colab 轉錄結果（raw_asr.json），執行已驗證別名規則式替換，"
+            "再透過 LLM 融合校正（若設定 Provider），套用計時投影後輸出 .srt、"
+            "_transcript.md、_ensemble_report.md，並可選地產生 _summary.md。\n\n"
+            "票號 13：此版本加入 LLM 融合（--correction-llm）與軌道 A 自動回寫。"
         ),
     )
     p.add_argument("raw_asr_path", type=Path, metavar="raw_asr.json", help="raw_asr.json 路徑")
@@ -144,6 +186,37 @@ def _build_import_raw_parser(sub: argparse._SubParsersAction) -> argparse.Argume
     p.add_argument("-l", "--language", help="語言覆寫（預設：raw_asr.json 中的語言）")
     p.add_argument("--no-summary", action="store_true", help="不產生 _summary.md")
     p.add_argument("--json", action="store_true", dest="json_output", help="stdout 只輸出一個 JSON 物件；進度訊息至 stderr")
+    # 票號 13：LLM 融合相關旗標
+    p.add_argument(
+        "--correction-llm",
+        metavar="SPEC",
+        help="校正專用 Provider（例如 local:/path.gguf、agy；覆寫 --llm）",
+    )
+    p.add_argument(
+        "--glossary-url",
+        metavar="URL",
+        help="詞庫 Repository URL（sqlite:///path 或 postgresql://...；預設讀設定檔）",
+    )
+    p.add_argument(
+        "--jobs-db",
+        metavar="PATH",
+        help="本機任務 SQLite 路徑（格式：sqlite:///path；預設讀設定檔，再退到 ~/.local/share/meeting-stt/jobs.db）",
+    )
+    p.add_argument(
+        "--domain",
+        metavar="TAG",
+        help="詞庫領域標籤（預設：設定檔 domain，再退到 資安）",
+    )
+    p.add_argument(
+        "--no-correction",
+        action="store_true",
+        help="跳過 LLM 融合校正（僅做規則式別名替換）",
+    )
+    p.add_argument(
+        "--docx",
+        action="store_true",
+        help="將各 Markdown 輸出（逐字稿、總結、引擎比對報告）各轉換一份 .docx",
+    )
     add_llm_args(p)
     return p
 
@@ -169,9 +242,40 @@ def _pick_segment_text(seg: Any, timing_engine: str) -> tuple[str | None, str | 
     return None, None
 
 
+def _convert_to_docx(
+    md_path: Path, *, json_output: bool, log_fn: Any, warnings: list[str]
+) -> bool:
+    """以 pypandoc_binary 將 Markdown 轉換為 .docx。
+
+    若 pypandoc_binary 未安裝或轉換失敗，警告（寫入 ``warnings``，--json 時也看得到）
+    並回傳 False；不拋例外。
+    """
+    docx_path = md_path.with_suffix(".docx")
+
+    def _warn(msg: str) -> None:
+        warnings.append(msg)
+        if not json_output:
+            log_fn(msg)
+
+    try:
+        import pypandoc  # type: ignore[import-untyped]  # noqa: PLC0415
+    except ImportError:
+        _warn(f"警告：pypandoc_binary 未安裝，跳過 {md_path.name} → docx 轉換（pip install meeting-pipeline[docx]）")
+        return False
+    try:
+        pypandoc.convert_file(str(md_path), "docx", outputfile=str(docx_path))
+        if not json_output:
+            log_fn(f"已輸出 {docx_path}")
+        return True
+    except Exception as exc:
+        _warn(f"警告：{md_path.name} → docx 轉換失敗：{exc}")
+        return False
+
+
 def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """import-raw 子指令的執行邏輯。回傳結束碼。"""
     from pipeline.aligner import chunk_subtitles
+    from pipeline.config import load_config
     from pipeline.exporters import export_srt, export_transcript_md
     from pipeline.llm.registry import parse_provider
     from pipeline.outputs import allocate_output_set, summary_path_for
@@ -185,8 +289,34 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     def _log(msg: str) -> None:
         print(msg, file=sys.stderr, flush=True)
 
-    # ── 解析 LLM 旗標（exit 2 在輸出目錄建立前）──────────────────────────────
+    # ── 載入設定檔（供 correction_llm / glossary_url / jobs_db / domain / user）────
+    try:
+        config = load_config(getattr(args, "config", None))
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    # ── 解析 LLM 旗標（exit 2 在輸出目錄建立前，含 summary privacy）──────────
     effective_summary_llm, summary_llm_explicit = resolve_llm_args(args, parser)
+
+    # ── 解析校正 LLM 旗標（exit 2 在輸出目錄建立前）─────────────────────────
+    effective_correction_llm = resolve_correction_llm_args(args, parser, config)
+    no_correction: bool = getattr(args, "no_correction", False)
+
+    # ── 決定 domain、glossary_url、jobs_db、created_by ──────────────────────
+    domain: str = (
+        getattr(args, "domain", None)
+        or config.domain
+        or "資安"
+    )
+    glossary_url: str | None = (
+        getattr(args, "glossary_url", None)
+        or config.glossary_url
+    )
+    jobs_db_url: str | None = (
+        getattr(args, "jobs_db", None)
+        or config.jobs_db
+    )
+    created_by: str = config.user or "system"
 
     # ── 驗證輸入 ──────────────────────────────────────────────────────────────
     raw_asr_path: Path = args.raw_asr_path
@@ -207,11 +337,10 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         parser.error(f"raw_asr.json 讀取失敗：{exc}")
 
     # ── 決定 timing_engine ───────────────────────────────────────────────────
-    timing_engine = args.timing_engine
+    timing_engine = getattr(args, "timing_engine", None)
     if not timing_engine:
-        # 嘗試從設定檔讀取
         try:
-            import tomllib
+            import tomllib  # noqa: PLC0415
 
             for cfg_path in [
                 Path("meeting_stt.toml"),
@@ -230,8 +359,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     # ── 語言（CLI 覆寫 > raw_asr 中的語言）──────────────────────────────────
     language = args.language or raw_asr.language
 
-    # ── 選取各 Segment 文字 ───────────────────────────────────────────────────
-    # 收集各 engine 的成功/失敗統計
+    # ── 收集各 engine 的成功/失敗統計 ────────────────────────────────────────
     engine_stats: dict[str, dict[str, int]] = {}
     for seg in raw_asr.segments:
         for engine_name, result in seg.results.items():
@@ -242,28 +370,172 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             else:
                 engine_stats[engine_name]["segments_ok"] += 1
 
+    # ── 開啟詞庫 Repository（可選；失敗時降級為無詞庫）──────────────────────
+    glossary_repo = None
+    if glossary_url:
+        try:
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+            glossary_repo = open_glossary_repo(glossary_url)
+        except Exception as exc:
+            w = f"警告：詞庫 Repository 開啟失敗（{glossary_url}）：{exc}，降級為無詞庫模式"
+            warnings.append(w)
+            if not json_output:
+                _log(w)
+            glossary_repo = None
+
+    # ── 開啟任務 Repository（可選；僅 SQLite）────────────────────────────────
+    job_repo = None
+    job_id: str | None = None
+    _effective_jobs_url = jobs_db_url
+    if _effective_jobs_url is None:
+        _default_jobs = Path.home() / ".local" / "share" / "meeting-stt" / "jobs.db"
+        try:
+            _default_jobs.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass  # 開不了時下方 open_job_repo 會失敗並降級為警告
+        _effective_jobs_url = f"sqlite:///{_default_jobs}"
+    try:
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        job_repo = open_job_repo(_effective_jobs_url)
+        import uuid as _uuid  # noqa: PLC0415
+        job_id = str(_uuid.uuid4())
+        job_repo.create_job(
+            job_id,
+            audio_uri=raw_asr.recording,
+            domain_tag=domain,
+            raw_asr_path=str(raw_asr_path),
+        )
+    except Exception as exc:
+        w = f"警告：任務 Repository 開啟失敗：{exc}，跳過任務持久化"
+        warnings.append(w)
+        if not json_output:
+            _log(w)
+        job_repo = None
+        job_id = None
+
+    # ── 規則式別名替換（預處理；僅 is_verified=1 別名）────────────────────────
+    # 建立 segment_id → 規則式替換後文字 的映射，供融合或直接使用
+    rule_replaced_texts: dict[int, str] = {}
+    if glossary_repo is not None and language == "zh":
+        from pipeline.glossary.replace import apply_verified_aliases  # noqa: PLC0415
+        for seg in raw_asr.segments:
+            # 對每個引擎的文字都做替換（Timing Engine 優先）
+            text, _ = _pick_segment_text(seg, timing_engine)
+            if text:
+                replaced_text, _ = apply_verified_aliases(
+                    text, glossary_repo, domain_tag=domain, language=language
+                )
+                rule_replaced_texts[seg.segment_id] = replaced_text
+
+    # ── 決定融合文字與 FusionResult ───────────────────────────────────────────
+    fusion_result = None
     fused_texts: dict[int, str] = {}
-    segment_sources: list[dict[str, Any]] = []  # for --json report
+    segment_sources: list[dict[str, Any]] = []
     segments_skipped = 0
 
-    for seg in raw_asr.segments:
-        text, source_engine = _pick_segment_text(seg, timing_engine)
-        if text is None:
-            segments_skipped += 1
-            segment_sources.append(
-                {"segment_id": seg.segment_id, "engine": None, "skipped": True}
+    can_do_fusion = (
+        effective_correction_llm is not None
+        and not no_correction
+        and not (args.privacy == "local-only" and effective_correction_llm is None)
+    )
+
+    if can_do_fusion:
+        # LLM 融合路徑
+        try:
+            from pipeline.fusion import FusionConfig, fuse_raw_asr  # noqa: PLC0415
+            correction_provider = parse_provider(effective_correction_llm)
+            fusion_config = FusionConfig(timing_engine=timing_engine)
+            if not json_output:
+                _log("[1/4] LLM 融合校正…")
+            fusion_result = fuse_raw_asr(
+                raw_asr=raw_asr,
+                provider=correction_provider,
+                glossary_repo=glossary_repo,
+                job_repo=job_repo,
+                job_id=job_id,
+                domain_tag=domain,
+                language=language,
+                config=fusion_config,
+                created_by=created_by,
             )
-            continue
-        fused_texts[seg.segment_id] = text
-        segment_sources.append(
-            {"segment_id": seg.segment_id, "engine": source_engine, "skipped": False}
-        )
+            fused_texts = fusion_result.fused_texts()
+            # 把融合結果轉為 segment_sources
+            fused_seg_ids = set(fused_texts)
+            for seg in raw_asr.segments:
+                if seg.segment_id in fused_seg_ids:
+                    seg_result = next(
+                        (r for r in fusion_result.segment_results if r.segment_id == seg.segment_id),
+                        None,
+                    )
+                    method = seg_result.method if seg_result else "llm"
+                    segment_sources.append(
+                        {"segment_id": seg.segment_id, "engine": "fusion", "method": method, "skipped": False}
+                    )
+                else:
+                    segments_skipped += 1
+                    segment_sources.append(
+                        {"segment_id": seg.segment_id, "engine": None, "skipped": True}
+                    )
+        except Exception as exc:
+            w = f"警告：LLM 融合校正失敗：{exc}，降級為規則式替換"
+            warnings.append(w)
+            if not json_output:
+                _log(w)
+            fusion_result = None
+            # 降級：使用規則式替換文字或原始選取文字
+            for seg in raw_asr.segments:
+                text = rule_replaced_texts.get(seg.segment_id)
+                if text is None:
+                    text, source_engine = _pick_segment_text(seg, timing_engine)
+                    if text is None:
+                        segments_skipped += 1
+                        segment_sources.append(
+                            {"segment_id": seg.segment_id, "engine": None, "skipped": True}
+                        )
+                        continue
+                    source_engine_name = source_engine
+                else:
+                    source_engine_name = "rule_replace"
+                fused_texts[seg.segment_id] = text
+                segment_sources.append(
+                    {"segment_id": seg.segment_id, "engine": source_engine_name, "skipped": False}
+                )
+    else:
+        # 非 LLM 路徑：規則式替換 + 原始文字選取
+        for seg in raw_asr.segments:
+            text = rule_replaced_texts.get(seg.segment_id)
+            if text is None:
+                text, source_engine = _pick_segment_text(seg, timing_engine)
+                if text is None:
+                    segments_skipped += 1
+                    segment_sources.append(
+                        {"segment_id": seg.segment_id, "engine": None, "skipped": True}
+                    )
+                    continue
+                source_engine_name = source_engine
+            else:
+                source_engine_name = "rule_replace"
+            fused_texts[seg.segment_id] = text
+            segment_sources.append(
+                {"segment_id": seg.segment_id, "engine": source_engine_name, "skipped": False}
+            )
 
     total_segments = len(raw_asr.segments)
     segments_used = total_segments - segments_skipped
 
     # ── 全部 Segment 失敗 → exit 3 ───────────────────────────────────────────
     if segments_used == 0:
+        # 清理 Repository
+        if glossary_repo is not None:
+            try:
+                glossary_repo.close()
+            except Exception:
+                pass
+        if job_repo is not None:
+            try:
+                job_repo.close()
+            except Exception:
+                pass
         msg = "所有 Segment 均無可用文字，無法產生輸出（結束碼 3）"
         if json_output:
             _emit_json(
@@ -277,7 +549,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
                     },
                     "timing": {"aligned": 0, "proportional": 0},
                     "summary": "skipped",
-                    "warnings": [msg],
+                    "warnings": warnings + [msg],
                 }
             )
         else:
@@ -288,13 +560,32 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     output_dir = args.output_dir or raw_asr_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # stem 取錄音 basename 去副檔名
     stem = Path(raw_asr.recording).stem
     outputs = allocate_output_set(output_dir, stem)
 
+    # ── 軌道 A 自動回寫 ───────────────────────────────────────────────────────
+    track_a_report = None
+    if fusion_result is not None and glossary_repo is not None:
+        try:
+            from pipeline.glossary.writeback import apply_track_a  # noqa: PLC0415
+            track_a_report = apply_track_a(
+                fusion_result=fusion_result,
+                glossary_repo=glossary_repo,
+                domain_tag=domain,
+                language=language,
+                created_by=created_by,
+            )
+        except Exception as exc:
+            w = f"警告：軌道 A 回寫失敗：{exc}"
+            warnings.append(w)
+            if not json_output:
+                _log(w)
+
     # ── 計時投影 → AlignedWord ───────────────────────────────────────────────
     if not json_output:
-        _log("[1/3] 計時投影…")
+        step = "2" if can_do_fusion else "1"
+        total = "4" if can_do_fusion else "3"
+        _log(f"[{step}/{total}] 計時投影…")
     aligned_words, timing_reports = project_raw_asr_with_report(raw_asr, timing_engine, fused_texts)
 
     # 整理計時方式統計
@@ -320,13 +611,28 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
                 _log(w)
 
     # ── 匯出 ─────────────────────────────────────────────────────────────────
+    next_step = 3 if can_do_fusion else 2
+    total_steps = 4 if can_do_fusion else 3
     if not json_output:
-        _log("[2/3] 匯出字幕與逐字稿…")
+        _log(f"[{next_step}/{total_steps}] 匯出字幕、逐字稿與引擎比對報告…")
     export_srt(cues, outputs.srt, display_names)
     export_transcript_md(cues, outputs.transcript, display_names)
     if not json_output:
         _log(f"已輸出 {outputs.srt}")
         _log(f"已輸出 {outputs.transcript}")
+
+    # ── 引擎比對報告 ─────────────────────────────────────────────────────────
+    from pipeline.ensemble_report import build_ensemble_report  # noqa: PLC0415
+    report_md = build_ensemble_report(raw_asr, fusion_result, track_a_report)
+    outputs.ensemble_report.write_text(report_md, encoding="utf-8")
+    if not json_output:
+        _log(f"已輸出 {outputs.ensemble_report}")
+
+    # ── docx 轉換 ─────────────────────────────────────────────────────────────
+    docx_enabled = getattr(args, "docx", False)
+    if docx_enabled:
+        _convert_to_docx(outputs.transcript, json_output=json_output, log_fn=_log, warnings=warnings)
+        _convert_to_docx(outputs.ensemble_report, json_output=json_output, log_fn=_log, warnings=warnings)
 
     # ── 總結 ─────────────────────────────────────────────────────────────────
     summary_status: str
@@ -342,8 +648,9 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             _log(w)
         summary_status = "skipped"
     else:
+        last_step = 4 if can_do_fusion else 3
         if not json_output:
-            _log("[3/3] 會議總結…")
+            _log(f"[{last_step}/{total_steps}] 會議總結…")
         summary_path_out = outputs.summary
         if effective_summary_llm:
             provider = parse_provider(effective_summary_llm)
@@ -358,15 +665,42 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             summary_status = "ok"
             if not json_output:
                 _log(f"已輸出 {summary_path_out}")
+            if docx_enabled:
+                _convert_to_docx(summary_path_out, json_output=json_output, log_fn=_log, warnings=warnings)
         else:
             summary_status = "failed"
             summary_path_out = None
+
+    # ── 更新任務狀態 ──────────────────────────────────────────────────────────
+    if job_repo is not None and job_id is not None:
+        try:
+            final_status = "done" if summary_status in ("ok", "skipped") else "partial"
+            job_repo.update_job_status(job_id, final_status)
+            job_repo.update_llm_corrected_text(
+                job_id,
+                {str(k): v for k, v in fused_texts.items()},
+            )
+        except Exception:
+            pass
+
+    # ── 清理 Repository ───────────────────────────────────────────────────────
+    if glossary_repo is not None:
+        try:
+            glossary_repo.close()
+        except Exception:
+            pass
+    if job_repo is not None:
+        try:
+            job_repo.close()
+        except Exception:
+            pass
 
     # ── 輸出 JSON 或人類可讀訊息 ─────────────────────────────────────────────
     result_obj: dict[str, Any] = {
         "outputs": {
             "srt": str(outputs.srt),
             "transcript": str(outputs.transcript),
+            "ensemble_report": str(outputs.ensemble_report),
             "summary": str(outputs.summary) if summary_status == "ok" else None,
         },
         "engines": {
@@ -379,6 +713,10 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             "per_segment": segment_sources,
         },
         "timing": timing_counts,
+        "fusion": {
+            "enabled": can_do_fusion,
+            "fallbacks": fusion_result.stats.fallbacks if fusion_result else 0,
+        },
         "summary": summary_status,
         "warnings": warnings,
     }
@@ -394,10 +732,11 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             f"proportional={timing_counts['proportional']}"
         )
 
-    # 結束碼（spec §10.1）：輸出已保留但有部分失敗（總結失敗、任一 Engine 有失敗段落、
-    # 或有 Segment 因無可用文字而略過）→ 1；全部成功 → 0
+    # 結束碼：輸出已保留但有部分失敗 → 1；全部成功 → 0
+    # 部分失敗條件：總結失敗、任一 Engine 有失敗段落、有 Segment 略過、融合有退回
     any_engine_failed = any(s["segments_failed"] > 0 for s in engine_stats.values())
-    if summary_status == "failed" or any_engine_failed or segments_skipped > 0:
+    fusion_had_fallbacks = fusion_result is not None and fusion_result.stats.fallbacks > 0
+    if summary_status == "failed" or any_engine_failed or segments_skipped > 0 or fusion_had_fallbacks:
         return 1
     return 0
 
@@ -453,7 +792,7 @@ def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.Argume
         help="多引擎轉錄（Mac：Cohere / Breeze / Qwen3 並行；非 Mac：CUDA 路徑）",
         description=(
             "Mac 本機多引擎路徑：正規化音訊 → 說話者辨識 → Segments → 多引擎 Ensemble（並行）"
-            " → raw_asr.json → 匯出字幕與逐字稿（與 import-raw 後段共用）。\n\n"
+            " → raw_asr.json → LLM 融合校正 → 匯出字幕、逐字稿與引擎比對報告。\n\n"
             "引擎預設：cohere、breeze、qwen3（Mac）。\n"
             "說話者辨識預設：nemotron3（Mac MPS，無需 HF_TOKEN）。"
         ),
@@ -499,6 +838,37 @@ def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.Argume
         help="asr_prompts.json 路徑（選填）",
     )
     p.add_argument("--json", action="store_true", dest="json_output", help="stdout 只輸出 JSON；進度至 stderr")
+    # 票號 13：LLM 融合相關旗標（與 import-raw 相同）
+    p.add_argument(
+        "--correction-llm",
+        metavar="SPEC",
+        help="校正專用 Provider（例如 local:/path.gguf、agy；覆寫 --llm）",
+    )
+    p.add_argument(
+        "--glossary-url",
+        metavar="URL",
+        help="詞庫 Repository URL（預設讀設定檔）",
+    )
+    p.add_argument(
+        "--jobs-db",
+        metavar="PATH",
+        help="本機任務 SQLite URL（格式：sqlite:///path；預設讀設定檔）",
+    )
+    p.add_argument(
+        "--domain",
+        metavar="TAG",
+        help="詞庫領域標籤（預設：設定檔 domain，再退到 資安）",
+    )
+    p.add_argument(
+        "--no-correction",
+        action="store_true",
+        help="跳過 LLM 融合校正（僅做規則式別名替換）",
+    )
+    p.add_argument(
+        "--docx",
+        action="store_true",
+        help="將各 Markdown 輸出各轉換一份 .docx",
+    )
     add_llm_args(p)
     return p
 
@@ -570,8 +940,7 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     if not json_output:
         _log(f"[2/4] raw_asr.json → {raw_asr_path}")
 
-    # 步驟 6-8：與 import-raw 後段共用（讀取 raw_asr.json → 匯出 srt + transcript）
-    # 重組 args 給 _run_import_raw
+    # 步驟 6-8：與 import-raw 後段共用（讀取 raw_asr.json → 融合 → 匯出）
     import argparse as _argparse  # noqa: PLC0415
 
     import_args = _argparse.Namespace(
@@ -588,6 +957,13 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         summary_llm=getattr(args, "summary_llm", None),
         local_only=getattr(args, "local_only", False),
         agy_model=getattr(args, "agy_model", None),
+        # 票號 13 新旗標
+        correction_llm=getattr(args, "correction_llm", None),
+        glossary_url=getattr(args, "glossary_url", None),
+        jobs_db=getattr(args, "jobs_db", None),
+        domain=getattr(args, "domain", None),
+        no_correction=getattr(args, "no_correction", False),
+        docx=getattr(args, "docx", False),
     )
     return _run_import_raw(import_args, parser)
 
@@ -617,9 +993,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "會議錄音處理工具\n\n"
             "子指令：\n"
-            "  import-raw   從 raw_asr.json 產生字幕與逐字稿（Colab 結果帶回）\n"
+            "  import-raw   從 raw_asr.json 產生字幕、逐字稿與引擎比對報告\n"
             "  summarize    根據既有逐字稿產生總結\n"
-            "  transcribe   單引擎轉錄（mlx-whisper；多引擎為票號 16）\n"
+            "  transcribe   多引擎轉錄（mlx-whisper；含 LLM 融合校正）\n"
             "  glossary     詞庫管理"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
