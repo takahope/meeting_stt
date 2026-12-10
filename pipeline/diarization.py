@@ -5,7 +5,7 @@ from typing import Any
 
 from pipeline.models import SpeakerTurn
 
-DEFAULT_DIARIZATION_MODEL = "pyannote/speaker-diarization-3.1"
+DEFAULT_DIARIZATION_MODEL = "pyannote/speaker-diarization-community-1"
 
 
 def diarize_speakers(
@@ -39,11 +39,12 @@ def _load_pyannote_pipeline(hf_token: str | None) -> Any:
     import torch
     from pyannote.audio import Pipeline
 
-    pipeline = Pipeline.from_pretrained(DEFAULT_DIARIZATION_MODEL, use_auth_token=hf_token)
+    # pyannote.audio 4.x API：token= 取代已移除的 use_auth_token=（M0 §4.2）
+    pipeline = Pipeline.from_pretrained(DEFAULT_DIARIZATION_MODEL, token=hf_token)
     if pipeline is None:
         raise RuntimeError(
             "無法載入 pyannote 模型：請確認 HF token，並已在 Hugging Face 同意 "
-            "pyannote/speaker-diarization-3.1 與 pyannote/segmentation-3.0 的條款"
+            "pyannote/speaker-diarization-community-1 的使用條款"
         )
     pipeline.to(torch.device("mps"))
     return pipeline

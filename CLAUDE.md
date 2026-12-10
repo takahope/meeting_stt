@@ -29,11 +29,11 @@ python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-mod
 # meeting umbrella CLI (ticket 04+)
 meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--speakers "SPEAKER_00=王經理"] [-l zh] [--no-summary] [--json] [--summary-llm SPEC] [--local-only]
 meeting summarize out/meeting_transcript.md [--summary-llm SPEC] [--local-only]
-meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary]   # delegates to meeting_pipeline.py; multi-engine in ticket 16
+meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary] [--engines cohere,breeze,qwen3] [--timing-engine cohere] [--diarization nemotron3] [--engine-concurrency 3] [--asr-prompts asr_prompts.json]  # Mac 多引擎路徑（ticket 16）
 meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli
 ```
 
-On the Mac use Homebrew `python3.12` (system Python is 3.9). Don't loosen the upper bounds in the `mac` extras (`torch<2.6`, `torchaudio<2.6`, `huggingface_hub<1.0`, `speechbrain<1.1`) — each one breaks pyannote 3.x; see `docs/notes/2026-10-19-mac-environment-findings.md`. pyannote needs `HF_TOKEN` (or `--hf-token` / `huggingface-cli login`) and acceptance of the gated `pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0` models.
+On the Mac use Homebrew `python3.12` (system Python is 3.9). **Ticket 16 (2026-12-10)** updated `mac` extras to the M0 §6.2 set — all old version caps (`torch<2.6`, `torchaudio<2.6`, `huggingface_hub<1.0`, `speechbrain<1.1`, `pyannote.audio<4`) have been **removed**; the new required set is `mlx`, `mlx-whisper`, `mlx-audio`, `qwen3-asr-mlx`, `torch>=2.15`, `torchaudio>=2.11`, `transformers>=5.27`, `huggingface_hub>=2.6`, `pyannote.audio>=4.2`, `accelerate`, `soundfile`. pyannote 4.x uses `token=` (not deprecated `use_auth_token=`) and defaults to `pyannote/speaker-diarization-community-1`; users must accept its HuggingFace terms. The legacy path (`meeting_pipeline.py` / `pipeline/diarization.py`) also updated to community-1 model and pyannote 4 API. For the new multi-engine path, diarization defaults to `nemotron3` (Nemotron-3-Diarization, MPS, no HF_TOKEN needed). See `docs/notes/2026-12-10-m0-mac-engine-findings.md` for version details.
 
 ## Architecture
 

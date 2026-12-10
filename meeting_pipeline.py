@@ -1,6 +1,8 @@
-"""Mac 本機會議錄音轉字幕、逐字稿與會議總結 CLI。
+"""Mac 本機會議錄音轉字幕、逐字稿與會議總結 CLI（相容入口）。
 
-相容入口：meeting_pipeline.py <錄音> 與 --summarize-only 保留為 transcribe/summarize 的相容入口。
+相容入口：``meeting_pipeline.py <錄音>`` 與 ``--summarize-only`` 保留為
+``meeting transcribe``／``meeting summarize`` 的相容入口（單引擎 mlx-whisper + pyannote 路徑）。
+LLM/隱私參數解析統一使用 ``pipeline.cli.add_llm_args``／``pipeline.cli.resolve_llm_args``。
 """
 import argparse
 import sys
@@ -9,8 +11,9 @@ from pathlib import Path
 from pipeline.aligner import assign_speakers, chunk_subtitles
 from pipeline.asr import transcribe_words
 from pipeline.audio import SUPPORTED_EXTENSIONS, normalized_audio_wav
-from pipeline.config import load_config
+from pipeline.cli import add_llm_args, resolve_llm_args
 from pipeline.diarization import diarize_speakers
+
 from pipeline.exporters import export_srt, export_transcript_md
 from pipeline.outputs import allocate_output_set, summary_path_for
 from pipeline.speakers import parse_display_names, unknown_labels
@@ -18,24 +21,21 @@ from pipeline.summarizer import generate_meeting_summary
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Mac 本機會議錄音轉字幕、逐字稿與會議總結")
+    parser = argparse.ArgumentParser(description="Mac 本機會議錄音轉字幕、逐字稿與會議總結（相容入口）")
     parser.add_argument("audio_path", nargs="?", type=Path, help="會議錄音（.m4a/.mp3/.mp4/.wav）")
     parser.add_argument("--summarize-only", type=Path, metavar="TRANSCRIPT", help="只根據既有逐字稿重新產生會議總結")
     parser.add_argument("--num-speakers", type=int)
     parser.add_argument("--min-speakers", type=int)
     parser.add_argument("--max-speakers", type=int)
     parser.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
-    parser.add_argument("--agy-model")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--hf-token")
     parser.add_argument("-l", "--language", help="錄音主要語言代碼（例如 zh, en, ja；或 auto 自動偵測，預設為 zh）")
     parser.add_argument("--no-summary", action="store_true", help="不呼叫 LLM，逐字稿不離開本機")
-    # ── 新增旗標 ──────────────────────────────────────────────────────────────
-    parser.add_argument("--config", type=Path, metavar="TOML", help="設定檔路徑（預設依序讀 ./meeting_stt.toml 或 ~/.config/meeting-stt/config.toml）")
-    parser.add_argument("--llm", metavar="SPEC", help="LLM Provider 規格（例如 agy、claude、local:/path.gguf）")
-    parser.add_argument("--correction-llm", metavar="SPEC", help="融合校正專用 Provider（本 ticket 只驗證，融合為後續 ticket）")
-    parser.add_argument("--summary-llm", metavar="SPEC", help="總結專用 Provider（覆寫 --llm）")
-    parser.add_argument("--local-only", action="store_true", help="隱私模式：拒絕所有 cloud Provider（使用前確認已設定 local Provider）")
+    # ── LLM/隱私旗標（共用 helper：加入 --config, --llm, --summary-llm, --local-only, --agy-model）
+    # 保留 --correction-llm 以免舊呼叫者出錯（只驗證，不做融合）
+    parser.add_argument("--correction-llm", metavar="SPEC", help="融合校正專用 Provider（預留，融合為後續 ticket）")
+    add_llm_args(parser)
 
     args = parser.parse_args(argv)
 
@@ -66,69 +66,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     except ValueError as exc:
         parser.error(str(exc))
 
-    # ── 載入設定檔並合併 CLI 旗標 ──────────────────────────────────────────
-    try:
-        config = load_config(args.config)
-    except ValueError as exc:
-        parser.error(str(exc))
+    # ── 共用 LLM/隱私參數解析 ────────────────────────────────────────────────
+    effective_summary_llm, _summary_llm_explicit = resolve_llm_args(args, parser)
 
-    # agy_model：CLI 優先，其次設定檔
-    if args.agy_model is None:
-        args.agy_model = config.agy_model
-
-    # 決定 privacy
-    args.privacy = "local-only" if args.local_only else (config.privacy or "allow-cloud")
-
-    # ── 決定各 LLM 的有效規格，以及是否為「明確指定」 ───────────────────────
-    # 明確指定：CLI --llm／--summary-llm／--correction-llm 或設定檔中有對應鍵
-    _summary_llm_explicit = False
-    effective_summary_llm: str | None = None
-    if args.summary_llm is not None:
-        effective_summary_llm = args.summary_llm
-        _summary_llm_explicit = True
-    elif args.llm is not None:
-        effective_summary_llm = args.llm
-        _summary_llm_explicit = True
-    elif config.summary_llm is not None:
-        effective_summary_llm = config.summary_llm
-        _summary_llm_explicit = True
-    elif config.llm is not None:
-        effective_summary_llm = config.llm
-        _summary_llm_explicit = True
-    # else: 內建預設 agy，不視為明確指定
-
-    _correction_llm_explicit = False
-    effective_correction_llm: str | None = None
-    if args.correction_llm is not None:
-        effective_correction_llm = args.correction_llm
-        _correction_llm_explicit = True
-    elif config.correction_llm is not None:
-        effective_correction_llm = config.correction_llm
-        _correction_llm_explicit = True
-    elif config.llm is not None and not _summary_llm_explicit:
-        # llm 設定檔也影響 correction_llm，但只在未設定明確 correction 時
-        effective_correction_llm = config.llm
-        _correction_llm_explicit = True
-
-    # ── 驗證規格字串合法性 & 隱私開關 ──────────────────────────────────────
-    from pipeline.llm.registry import parse_provider
-
-    # 驗證所有明確指定的 Provider 規格，並在 local-only 下拒絕 cloud Provider
-    _providers_to_check: list[tuple[str, str]] = []
-    if _summary_llm_explicit and effective_summary_llm:
-        _providers_to_check.append(("--summary-llm / --llm", effective_summary_llm))
-    if _correction_llm_explicit and effective_correction_llm:
-        _providers_to_check.append(("--correction-llm", effective_correction_llm))
-
-    for flag_name, spec in _providers_to_check:
+    # 額外驗證：--correction-llm（若有）的隱私限制
+    if getattr(args, "correction_llm", None):
+        from pipeline.llm.registry import parse_provider
         try:
-            p = parse_provider(spec)
+            p = parse_provider(args.correction_llm)
         except ValueError as exc:
             parser.error(str(exc))
         if args.privacy == "local-only" and p.locality == "cloud":
             parser.error(
-                f"--local-only 模式下不能使用雲端 Provider（{flag_name}={spec}）；"
-                f"請改用 local: 或 openai-compat:http://localhost:... 等本機 Provider"
+                f"--local-only 模式下不能使用雲端 Provider（--correction-llm={args.correction_llm}）"
             )
 
     # 儲存有效設定供 run_pipeline 使用
