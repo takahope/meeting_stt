@@ -98,7 +98,7 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 02 Engine 介面、Segment、raw_asr.json | done | 01 |
 | 03 計時投影 | done | 02 |
 | 04 import-raw 端到端 | done | 03 |
-| 05 Colab 薄化 | done（git+ 安裝待推送後確認） | 04 |
+| 05 Colab 薄化 | done | 04 |
 | 06 LLM Provider 與隱私開關 | done | — |
 | 07 Prompt 集中 | done | 06 |
 | 08 詞庫 repository 與種子 | done | — |
@@ -111,4 +111,4 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 15 HTTP 審閱 API | done | 14 |
 | 16 Mac MLX Engine | done | 01、05 |
 
-可立即平行開工（不需 Mac 實測）：06、08。
+全部完成，已合併至 master（2026-12-10）。

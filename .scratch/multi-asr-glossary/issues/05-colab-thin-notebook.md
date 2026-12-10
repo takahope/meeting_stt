@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** done（2026-12-10，Colab T4 實機驗證；僅剩 git+ 安裝待推上 GitHub 後確認）
+**Status:** done（2026-12-10，Colab T4 實機驗證；git+ 安裝於推送 master 後確認）
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §7、§10.2、驗收 7；用語依 `GLOSSARY.md`。
 
@@ -13,7 +13,7 @@
 - [x] CUDA 實作在非 CUDA 環境可 import（延遲 import）
 
 **Colab 實機驗證清單（2026-12-10，T4；L4 當時 503 無容量）：**
-- [ ] `pip install "meeting-pipeline[colab] @ git+https://github.com/takahope/meeting_stt@feat/multi-asr-glossary"` 安裝成功——分支未推上 GitHub，改以本機建的 wheel 驗證 `pip install <wheel>[colab]` 成功；git+ 路徑待推送後再確認
+- [x] git+ 安裝：`[colab]` extra 以本機 wheel 在 Colab 驗證；推送後以 `pip install "meeting-pipeline @ git+https://github.com/takahope/meeting_stt@master"` 在乾淨 venv 驗證（prompts、migrations、各模組、`meeting` 指令皆在）
 - [x] `run_colab_transcription()` 以真實 GPU 跑完 cohere／breeze／qwen3 + nemotron3-cuda（合成雙聲音音訊切成 2 段、2 位說話者）
 - [x] transformers 5.x 下 `dtype=`（Nemotron-3、Cohere）、Breeze `get_prompt_ids` 可用。Qwen3 **不是** chat template：processor 的 `apply_transcription_request(audio=, prompt=)` 才是提示詞入口（實測「供氣」→「共契」），引擎已改用 `prompt=`
 - [x] Cohere 透過 transformers pipeline `return_timestamps="word"`：**不可用**（非 Whisper 模型不支援），改用 `apply_transcription_request` + `generate`，words 為 None。Breeze transformers 路徑同樣沒有單字時間，Colab 三引擎皆無 → `import-raw` 走 proportional 計時
