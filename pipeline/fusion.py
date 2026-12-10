@@ -238,10 +238,16 @@ def fuse_raw_asr(
     all_results: list[SegmentFusionResult] = []
     stats = BatchStats()
 
-    batches = _form_batches(raw_asr.segments, active_segs, config.batch_size)
-
-    for main_segs, ctx_before, ctx_after in batches:
-        batch_results, batch_stats = _process_batch(
+    # 以游標前進而非預先切好批次：批次因位元組上限縮小時，未處理的段落
+    # 會自然留給下一批，不會遺失。
+    pos = 0
+    n = len(active_segs)
+    while pos < n:
+        end = min(pos + config.batch_size, n)
+        main_segs = active_segs[pos:end]
+        ctx_before = active_segs[pos - 1] if pos > 0 else None
+        ctx_after = active_segs[end] if end < n else None
+        batch_results, batch_stats, processed = _process_batch(
             main_segs=main_segs,
             ctx_before=ctx_before,
             ctx_after=ctx_after,
@@ -251,6 +257,7 @@ def fuse_raw_asr(
             language=language,
             config=config,
         )
+        pos += processed
         all_results.extend(batch_results)
         stats.calls += batch_stats.calls
         stats.retries += batch_stats.retries
@@ -337,40 +344,6 @@ def _has_any_text(seg: RawSegment) -> bool:
     return any(r.text is not None for r in seg.results.values())
 
 
-def _form_batches(
-    all_segs: list[RawSegment],
-    active_segs: list[RawSegment],
-    batch_size: int,
-) -> list[tuple[list[RawSegment], RawSegment | None, RawSegment | None]]:
-    """將 active_segs 切分為批次，每批附前後各 1 段上下文。
-
-    上下文來源優先從 active_segs（同樣有文字的段落）中取，
-    若批次首段沒有前一個 active 段，前 context 為 None；後段同理。
-
-    Args:
-        all_segs:    全部 Segment（包含失敗的，用於確定相對位置）。
-        active_segs: 有文字的 Segment 清單（已過濾）。
-        batch_size:  目標批次大小。
-
-    Returns:
-        ``[(main_segs, ctx_before, ctx_after), ...]``
-    """
-    if not active_segs:
-        return []
-
-    batches: list[tuple[list[RawSegment], RawSegment | None, RawSegment | None]] = []
-    n = len(active_segs)
-
-    for start in range(0, n, batch_size):
-        end = min(start + batch_size, n)
-        main_segs = active_segs[start:end]
-        ctx_before = active_segs[start - 1] if start > 0 else None
-        ctx_after = active_segs[end] if end < n else None
-        batches.append((main_segs, ctx_before, ctx_after))
-
-    return batches
-
-
 def _process_batch(
     main_segs: list[RawSegment],
     ctx_before: RawSegment | None,
@@ -380,12 +353,16 @@ def _process_batch(
     domain_tag: str,
     language: str,
     config: FusionConfig,
-) -> tuple[list[SegmentFusionResult], BatchStats]:
+) -> tuple[list[SegmentFusionResult], BatchStats, int]:
     """處理單一批次：檢索候選詞、渲染 prompt、呼叫 LLM、驗證、必要時退回。
 
     批次大小若超出 Provider 的 ``max_prompt_bytes``（扣除安全邊際），
-    自動縮小批次至符合為止，最小為 1 段。
+    自動縮小批次至符合為止，最小為 1 段；被移出的段落不在此處理，
+    由呼叫端依回傳的「實際處理段數」留給下一批。
     若連 1 段也超出，截斷引擎文字（記警告）。
+
+    Returns:
+        ``(results, stats, processed)``，``processed`` 為本批實際處理的主段落數（≥ 1）。
     """
     stats = BatchStats()
     batch_warnings: list[str] = []
@@ -474,7 +451,7 @@ def _process_batch(
         results = _build_llm_results(
             llm_response, effective_main, candidates, batch_warnings
         )
-        return results, stats
+        return results, stats, len(effective_main)
 
     # ── 退回路徑 ──────────────────────────────────────────────────────
     stats.fallbacks += 1
@@ -482,7 +459,7 @@ def _process_batch(
     fallback_results = _build_fallback_results(
         effective_main, glossary_repo, domain_tag, language, config, failure_reason
     )
-    return fallback_results, stats
+    return fallback_results, stats, len(effective_main)
 
 
 def _get_candidates(

@@ -735,3 +735,50 @@ class TestNonChineseLanguage:
         result = fuse_raw_asr(raw, provider, glossary_repo, job_repo, job_id, "資安", "en")
         assert result.segment_results[0].corrected_text == "Security Department"
         assert result.segment_results[0].method == "llm"
+
+
+class EchoProvider:
+    """依 prompt 中的主段落 segment_id 回傳合法 JSON（上下文段落不回傳）。"""
+
+    name = "echo"
+    locality = "local"
+
+    def __init__(self, max_prompt_bytes: int | None) -> None:
+        self.max_prompt_bytes = max_prompt_bytes
+        self.batches: list[list[int]] = []
+
+    def complete(self, system: str, user: str, json_schema: dict | None = None) -> str:
+        import re
+
+        assert self.max_prompt_bytes is None or len((system + user).encode()) <= self.max_prompt_bytes
+        ids = [int(m) for m in re.findall(r"\[段落 segment_id=(\d+)\]:\n\[", user)]
+        self.batches.append(ids)
+        return _valid_response(ids)
+
+
+class TestBatchShrinkKeepsEverySegment:
+    def test_segments_removed_while_shrinking_are_processed_later(
+        self, glossary_repo: GlossaryRepo, job_repo: JobRepo
+    ) -> None:
+        """批次因位元組上限縮小時，被移出的段落必須在後續批次處理，不得遺失。"""
+        from pipeline.fusion import FusionConfig, _render_batch_prompt, fuse_raw_asr
+
+        long = "資安會議討論內容" * 40  # 每段約 1 KB/Engine
+        raw = _make_raw_asr(
+            [{"id": i, "cohere": long, "breeze": long, "qwen3": long} for i in range(1, 7)]
+        )
+        segs = raw.segments
+        one = len("".join(_render_batch_prompt(segs[:1], None, None, [])).encode())
+        two = len("".join(_render_batch_prompt(segs[1:3], segs[0], segs[3], [])).encode())
+        margin = FusionConfig().safety_margin_bytes
+        provider = EchoProvider(max_prompt_bytes=two + margin + (one // 4))
+
+        result = fuse_raw_asr(
+            raw, provider, glossary_repo, job_repo, None, "資安", "zh",
+            config=FusionConfig(batch_size=10),
+        )
+        got = sorted(r.segment_id for r in result.segment_results)
+        assert got == [1, 2, 3, 4, 5, 6]
+        assert all(r.method == "llm" for r in result.segment_results)
+        assert len(provider.batches) > 1
+        assert sorted(i for b in provider.batches for i in b) == [1, 2, 3, 4, 5, 6]

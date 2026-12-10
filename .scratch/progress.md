@@ -104,7 +104,7 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 08 詞庫 repository 與種子 | done | — |
 | 09 拼音檢索 | done | 08 |
 | 10 事前提示詞與 export-prompts | open | 09 |
-| 11 批次融合校正 | open | 06、07、09 |
+| 11 批次融合校正 | done | 06、07、09 |
 | 12 軌道 A 回寫 | open | 11、08 |
 | 13 引擎報告與 docx | open | 11 |
 | 14 learn 軌道 B | open | 12 |
