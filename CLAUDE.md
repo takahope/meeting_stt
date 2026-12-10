@@ -8,6 +8,8 @@ A single-CLI batch pipeline for Apple Silicon Macs: a finished meeting recording
 
 Source of truth for behaviour: `docs/specs/2026-10-19-mlx-pyannote-meeting-pipeline-design.md` (spec), `docs/plans/...` (implementation plan, "if you deviate, change the tests first"), `GLOSSARY.md` (domain terms — use them: Recording, Word, Speaker Turn, Speaker Label, Display Name, Cue, Text Unit, Transcript, Summary). Work is tracked as tickets in `.scratch/meeting-pipeline/issues/` with status in `.scratch/progress.md`; tickets 01 (Mac env spike for mlx-whisper/pyannote) and 10 (Mac smoke test + README) are still open.
 
+**In-flight redesign (2026-12-10):** `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` supersedes the old spec's ASR/alignment/data-flow sections — Mac and Colab share this package; diarize → ≤28 s Segments → N Engines → batched LLM fusion with a shared PostgreSQL glossary; pluggable LLM Providers behind a `local-only` privacy switch (ADR 0002). Tickets in `.scratch/multi-asr-glossary/issues/`. The repo is **public**: `colab/` tracks only `stt.ipynb` and `prompt.md`; never commit transcripts, reports, or docx.
+
 ## Commands
 
 ```bash

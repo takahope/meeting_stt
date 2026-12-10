@@ -85,3 +85,30 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
   2. 做 ticket 10：先用一段 30 秒的錄音跑冒煙測試，再用自錄的模擬會議做驗收。
 
   如果 ticket 01 發現 mlx-whisper 參數名稱有出入，改的是 pipeline/[asr.py](http://asr.py) 的兩個函式，其他程式碼不受影響。
+---
+
+## 2026-12-10：多引擎與自我演化詞庫（multi-asr-glossary）
+
+規格：`docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md`（定案）；ADR 0002。Ticket 在 `.scratch/multi-asr-glossary/issues/`。
+
+| Ticket | 狀態 | 依賴 |
+|---|---|---|
+| 00 保護公開 repo | done | — |
+| 01 M0 Mac 實測（需本人於 Mac 操作） | open | — |
+| 02 Engine 介面、Segment、raw_asr.json | open | 01 |
+| 03 計時投影 | open | 02 |
+| 04 import-raw 端到端 | open | 03 |
+| 05 Colab 薄化 | open | 04 |
+| 06 LLM Provider 與隱私開關 | open | — |
+| 07 Prompt 集中 | open | 06 |
+| 08 詞庫 repository 與種子 | open | — |
+| 09 拼音檢索 | open | 08 |
+| 10 事前提示詞與 export-prompts | open | 09 |
+| 11 批次融合校正 | open | 06、07、09 |
+| 12 軌道 A 回寫 | open | 11、08 |
+| 13 引擎報告與 docx | open | 11 |
+| 14 learn 軌道 B | open | 12 |
+| 15 HTTP 審閱 API | open | 14 |
+| 16 Mac MLX Engine | open | 01、05 |
+
+可立即平行開工（不需 Mac 實測）：06、08。
