@@ -57,7 +57,8 @@ def test_generate_meeting_summary_passes_transcript_in_argv_and_writes_atomicall
     transcript = tmp_path / "meeting_transcript.md"
     transcript.write_text("逐字稿內容", encoding="utf-8")
     summary = tmp_path / "meeting_summary.md"
-    with patch("pipeline.summarizer.subprocess.run") as mock_run:
+    # agy quirks（逐字稿放 argv、stdin=DEVNULL）現在只存在於 AgyProvider；改 patch Provider 的子程序
+    with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout="# 會議總結\n重點一\n\n", stderr="")
         ok = generate_meeting_summary(transcript, summary, agy_model=MODEL)
     assert ok is True
@@ -86,7 +87,8 @@ def test_generate_meeting_summary_failure_keeps_outputs_and_prints_rerun(tmp_pat
     transcript = tmp_path / "meeting_transcript.md"
     transcript.write_text("逐字稿內容", encoding="utf-8")
     summary = tmp_path / "meeting_summary.md"
-    with patch("pipeline.summarizer.subprocess.run", **run_kwargs):
+    # agy quirks 現在只存在於 AgyProvider；改 patch Provider 的子程序
+    with patch("pipeline.llm.providers.agy.subprocess.run", **run_kwargs):
         ok = generate_meeting_summary(transcript, summary, agy_model=MODEL)
     assert ok is False
     assert srt.exists() and transcript.exists()
@@ -100,7 +102,8 @@ def test_generate_meeting_summary_rejects_oversized_transcript_without_calling_a
     transcript = tmp_path / "long_transcript.md"
     transcript.write_text("字" * (MAX_PROMPT_BYTES // 3 + 1), encoding="utf-8")  # 每字 3 bytes
     summary = tmp_path / "long_summary.md"
-    with patch("pipeline.summarizer.subprocess.run") as mock_run:
+    # 大小超限在 AgyProvider 層（max_prompt_bytes）攔截，子程序不應被呼叫
+    with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
         ok = generate_meeting_summary(transcript, summary)
     assert ok is False
     mock_run.assert_not_called()

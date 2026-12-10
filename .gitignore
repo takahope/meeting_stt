@@ -8,16 +8,27 @@ output/
 *_transcript.md
 *_summary.md
 *_summary_*.md
+*_raw_asr.json
 *.tmp
+*.docx
+~$*
+
+# colab/：只追蹤 notebook 與 prompt 範本，轉錄稿／報告一律不進版控（repo 為公開）
+colab/*
+!colab/stt.ipynb
+!colab/prompt.md
+
+# macOS
+.DS_Store
 
 # Python
 __pycache__/
 .pytest_cache/
 .venv/
 *.egg-info/
-.scratch/
 meeting_pipeline.egg-info/
-docs/
-__pycache__/
 
-
+# Claude Code worktree
+.claude/worktrees/
+build/
+dist/

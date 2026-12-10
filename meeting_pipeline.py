@@ -1,3 +1,9 @@
+"""Mac 本機會議錄音轉字幕、逐字稿與會議總結 CLI（相容入口）。
+
+相容入口：``meeting_pipeline.py <錄音>`` 與 ``--summarize-only`` 保留為
+``meeting transcribe``／``meeting summarize`` 的相容入口（單引擎 mlx-whisper + pyannote 路徑）。
+LLM/隱私參數解析統一使用 ``pipeline.cli.add_llm_args``／``pipeline.cli.resolve_llm_args``。
+"""
 import argparse
 import sys
 from pathlib import Path
@@ -5,7 +11,9 @@ from pathlib import Path
 from pipeline.aligner import assign_speakers, chunk_subtitles
 from pipeline.asr import transcribe_words
 from pipeline.audio import SUPPORTED_EXTENSIONS, normalized_audio_wav
+from pipeline.cli import add_llm_args, resolve_llm_args
 from pipeline.diarization import diarize_speakers
+
 from pipeline.exporters import export_srt, export_transcript_md
 from pipeline.outputs import allocate_output_set, summary_path_for
 from pipeline.speakers import parse_display_names, unknown_labels
@@ -13,26 +21,34 @@ from pipeline.summarizer import generate_meeting_summary
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Mac 本機會議錄音轉字幕、逐字稿與會議總結")
+    parser = argparse.ArgumentParser(description="Mac 本機會議錄音轉字幕、逐字稿與會議總結（相容入口）")
     parser.add_argument("audio_path", nargs="?", type=Path, help="會議錄音（.m4a/.mp3/.mp4/.wav）")
     parser.add_argument("--summarize-only", type=Path, metavar="TRANSCRIPT", help="只根據既有逐字稿重新產生會議總結")
     parser.add_argument("--num-speakers", type=int)
     parser.add_argument("--min-speakers", type=int)
     parser.add_argument("--max-speakers", type=int)
     parser.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
-    parser.add_argument("--agy-model")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--hf-token")
     parser.add_argument("-l", "--language", help="錄音主要語言代碼（例如 zh, en, ja；或 auto 自動偵測，預設為 zh）")
-    parser.add_argument("--no-summary", action="store_true", help="不呼叫 agy，逐字稿不離開本機")
+    parser.add_argument("--no-summary", action="store_true", help="不呼叫 LLM，逐字稿不離開本機")
+    # ── LLM/隱私旗標（共用 helper：加入 --config, --llm, --summary-llm, --local-only, --agy-model）
+    # 保留 --correction-llm 以免舊呼叫者出錯（只驗證，不做融合）
+    parser.add_argument("--correction-llm", metavar="SPEC", help="融合校正專用 Provider（預留，融合為後續 ticket）")
+    add_llm_args(parser)
+
     args = parser.parse_args(argv)
 
+    # ── 基本互斥驗證 ─────────────────────────────────────────────────────────
     if (args.audio_path is None) == (args.summarize_only is None):
         parser.error("必須擇一提供 audio_path 或 --summarize-only")
     if args.summarize_only is not None:
-        audio_only = [args.num_speakers, args.min_speakers, args.max_speakers, args.speakers, args.output_dir, args.hf_token, args.language]
+        audio_only = [
+            args.num_speakers, args.min_speakers, args.max_speakers,
+            args.speakers, args.output_dir, args.hf_token, args.language,
+        ]
         if args.no_summary or any(v is not None for v in audio_only):
-            parser.error("--summarize-only 只能搭配 --agy-model")
+            parser.error("--summarize-only 只能搭配 --agy-model、--llm、--summary-llm、--config 或 --local-only")
     else:
         if args.audio_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
             parser.error(f"不支援的錄音格式：{args.audio_path.suffix}（支援 {', '.join(sorted(SUPPORTED_EXTENSIONS))}）")
@@ -49,6 +65,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.display_names = parse_display_names(args.speakers)
     except ValueError as exc:
         parser.error(str(exc))
+
+    # ── 共用 LLM/隱私參數解析 ────────────────────────────────────────────────
+    effective_summary_llm, _summary_llm_explicit = resolve_llm_args(args, parser)
+
+    # 額外驗證：--correction-llm（若有）的隱私限制
+    if getattr(args, "correction_llm", None):
+        from pipeline.llm.registry import parse_provider
+        try:
+            p = parse_provider(args.correction_llm)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.privacy == "local-only" and p.locality == "cloud":
+            parser.error(
+                f"--local-only 模式下不能使用雲端 Provider（--correction-llm={args.correction_llm}）"
+            )
+
+    # 儲存有效設定供 run_pipeline 使用
+    args._effective_summary_llm = effective_summary_llm
+    args._summary_llm_explicit = _summary_llm_explicit
+
     return args
 
 
@@ -57,12 +93,24 @@ def _log(message: str) -> None:
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
+    from pipeline.llm.registry import parse_provider
+
     if args.summarize_only is not None:
         transcript = args.summarize_only
         if not transcript.is_file():
             _log(f"找不到逐字稿：{transcript}")
             return 1
-        ok = generate_meeting_summary(transcript, summary_path_for(transcript), agy_model=args.agy_model)
+
+        # local-only + 未明確指定 Provider → 跳過
+        if args.privacy == "local-only" and not args._summary_llm_explicit:
+            _log("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留逐字稿）")
+            return 0
+
+        if args._effective_summary_llm:
+            provider = parse_provider(args._effective_summary_llm)
+            ok = generate_meeting_summary(transcript, summary_path_for(transcript), provider=provider)
+        else:
+            ok = generate_meeting_summary(transcript, summary_path_for(transcript), agy_model=args.agy_model)
         return 0 if ok else 1
 
     output_dir = args.output_dir or args.audio_path.parent
@@ -92,8 +140,18 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     if args.no_summary:
         return 0
-    _log("[4/4] 會議總結（agy）")
-    ok = generate_meeting_summary(outputs.transcript, outputs.summary, agy_model=args.agy_model)
+
+    # local-only + 未明確指定 Provider → 跳過總結（不視為錯誤）
+    if args.privacy == "local-only" and not args._summary_llm_explicit:
+        _log("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留字幕與逐字稿）")
+        return 0
+
+    _log("[4/4] 會議總結")
+    if args._effective_summary_llm:
+        provider = parse_provider(args._effective_summary_llm)
+        ok = generate_meeting_summary(outputs.transcript, outputs.summary, provider=provider)
+    else:
+        ok = generate_meeting_summary(outputs.transcript, outputs.summary, agy_model=args.agy_model)
     if ok:
         _log(f"已輸出 {outputs.summary}")
     return 0 if ok else 1

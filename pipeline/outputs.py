@@ -9,6 +9,11 @@ class OutputSet:
     srt: Path
     transcript: Path
     summary: Path
+    ensemble_report: Path
+    # docx 路徑（若未啟用 --docx 則不寫入，但路徑仍保留於 OutputSet 以供防覆寫判斷）
+    transcript_docx: Path
+    summary_docx: Path
+    ensemble_report_docx: Path
 
 
 def _output_set(output_dir: Path, stem: str) -> OutputSet:
@@ -16,6 +21,23 @@ def _output_set(output_dir: Path, stem: str) -> OutputSet:
         srt=output_dir / f"{stem}.srt",
         transcript=output_dir / f"{stem}{_TRANSCRIPT_SUFFIX}",
         summary=output_dir / f"{stem}_summary.md",
+        ensemble_report=output_dir / f"{stem}_ensemble_report.md",
+        transcript_docx=output_dir / f"{stem}_transcript.docx",
+        summary_docx=output_dir / f"{stem}_summary.docx",
+        ensemble_report_docx=output_dir / f"{stem}_ensemble_report.docx",
+    )
+
+
+def _all_paths(candidate: OutputSet) -> tuple[Path, ...]:
+    """回傳所有需要納入防覆寫判斷的輸出路徑。"""
+    return (
+        candidate.srt,
+        candidate.transcript,
+        candidate.summary,
+        candidate.ensemble_report,
+        candidate.transcript_docx,
+        candidate.summary_docx,
+        candidate.ensemble_report_docx,
     )
 
 
@@ -23,7 +45,7 @@ def allocate_output_set(output_dir: Path, basename: str) -> OutputSet:
     n = 0
     while True:
         candidate = _output_set(output_dir, basename if n == 0 else f"{basename}_{n}")
-        if not any(p.exists() for p in (candidate.srt, candidate.transcript, candidate.summary)):
+        if not any(p.exists() for p in _all_paths(candidate)):
             return candidate
         n += 1
 

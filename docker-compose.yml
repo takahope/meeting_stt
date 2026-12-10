@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: glossary
+      POSTGRES_USER: meeting
+      POSTGRES_PASSWORD: ${MEETING_PG_PASSWORD:-devpassword}
+    ports:
+      - "5432:5432"
+    volumes:
+      - glossary_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meeting -d glossary"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  glossary_data:

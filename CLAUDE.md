@@ -8,6 +8,8 @@ A single-CLI batch pipeline for Apple Silicon Macs: a finished meeting recording
 
 Source of truth for behaviour: `docs/specs/2026-10-19-mlx-pyannote-meeting-pipeline-design.md` (spec), `docs/plans/...` (implementation plan, "if you deviate, change the tests first"), `GLOSSARY.md` (domain terms — use them: Recording, Word, Speaker Turn, Speaker Label, Display Name, Cue, Text Unit, Transcript, Summary). Work is tracked as tickets in `.scratch/meeting-pipeline/issues/` with status in `.scratch/progress.md`; tickets 01 (Mac env spike for mlx-whisper/pyannote) and 10 (Mac smoke test + README) are still open.
 
+**In-flight redesign (2026-12-10):** `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` supersedes the old spec's ASR/alignment/data-flow sections — Mac and Colab share this package; diarize → ≤28 s Segments → N Engines → batched LLM fusion with a shared PostgreSQL glossary; pluggable LLM Providers behind a `local-only` privacy switch (ADR 0002). Tickets in `.scratch/multi-asr-glossary/issues/`. The repo is **public**: `colab/` tracks only `stt.ipynb` and `prompt.md`; never commit transcripts, reports, or docx.
+
 ## Commands
 
 ```bash
@@ -23,9 +25,17 @@ MEETING_SMOKE_AUDIO=/path/short.m4a pytest -m mac   # real-model end-to-end (mac
 
 python meeting_pipeline.py meeting.m4a [--speakers "SPEAKER_00=王經理"] [--num-speakers N] [-l zh|en|ja|auto] [--no-summary]
 python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-model "..."]
+
+# meeting umbrella CLI (ticket 04+, 13)
+meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--speakers "SPEAKER_00=王經理"] [-l zh] [--no-summary] [--json] [--summary-llm SPEC] [--local-only] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]
+meeting summarize out/meeting_transcript.md [--summary-llm SPEC] [--local-only]
+meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary] [--engines cohere,breeze,qwen3] [--timing-engine cohere] [--diarization nemotron3] [--engine-concurrency 3] [--asr-prompts asr_prompts.json] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]  # Mac 多引擎路徑（ticket 16）
+meeting learn out/meeting_transcript.md [--json] [--glossary-url URL] [--jobs-db PATH] [--domain 資安] [--job-id UUID]  # 軌道 B 人工回寫（ticket 14）
+meeting serve [--host 127.0.0.1] [--port 8765] [--glossary-url URL] [--jobs-db sqlite:///path] [--config TOML] [--domain 資安] [--jobs-base-dir DIR]  # HTTP 審閱 API（ticket 15；需 pip install -e ".[serve]"）
+meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli
 ```
 
-On the Mac use Homebrew `python3.12` (system Python is 3.9). Don't loosen the upper bounds in the `mac` extras (`torch<2.6`, `torchaudio<2.6`, `huggingface_hub<1.0`, `speechbrain<1.1`) — each one breaks pyannote 3.x; see `docs/notes/2026-10-19-mac-environment-findings.md`. pyannote needs `HF_TOKEN` (or `--hf-token` / `huggingface-cli login`) and acceptance of the gated `pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0` models.
+On the Mac use Homebrew `python3.12` (system Python is 3.9). **Ticket 16 (2026-12-10)** updated `mac` extras to the M0 §6.2 set — all old version caps (`torch<2.6`, `torchaudio<2.6`, `huggingface_hub<1.0`, `speechbrain<1.1`, `pyannote.audio<4`) have been **removed**; the new required set is `mlx`, `mlx-whisper`, `mlx-audio`, `qwen3-asr-mlx`, `torch>=2.15`, `torchaudio>=2.11`, `transformers>=5.27`, `huggingface_hub>=2.6`, `pyannote.audio>=4.2`, `accelerate`, `soundfile`. pyannote 4.x uses `token=` (not deprecated `use_auth_token=`) and defaults to `pyannote/speaker-diarization-community-1`; users must accept its HuggingFace terms. The legacy path (`meeting_pipeline.py` / `pipeline/diarization.py`) also updated to community-1 model and pyannote 4 API. For the new multi-engine path, diarization defaults to `nemotron3` (Nemotron-3-Diarization, MPS, no HF_TOKEN needed). See `docs/notes/2026-12-10-m0-mac-engine-findings.md` for version details.
 
 ## Architecture
 
