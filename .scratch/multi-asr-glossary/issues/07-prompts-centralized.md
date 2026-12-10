@@ -4,10 +4,10 @@
 
 **Blocked by:** 06
 
-**Status:** open
+**Status:** done
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §11.3；用語依 `GLOSSARY.md`。
 
-- [ ] 總結 prompt 輸出與移動前逐字相同（以測試鎖定）
-- [ ] 套件安裝後 prompt 檔案可被讀取（package data）
-- [ ] summarizer 移除舊的 agy subprocess 路徑，一律走 Provider（預設 `AgyProvider`）；agy quirks 只存在 `pipeline/llm/providers/agy.py` 一處，相關測試改 patch Provider
+- [x] 總結 prompt 輸出與移動前逐字相同（以測試鎖定）
+- [x] 套件安裝後 prompt 檔案可被讀取（package data）
+- [x] summarizer 移除舊的 agy subprocess 路徑，一律走 Provider（預設 `AgyProvider`）；agy quirks 只存在 `pipeline/llm/providers/agy.py` 一處，相關測試改 patch Provider
