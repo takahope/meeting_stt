@@ -163,6 +163,27 @@ class GlossaryRepo(ABC):
     def increment_alias_occurrence(self, alias_id: int) -> None:
         """別名出現次數 +1，自動升格：occurrence_count >= 3 → is_verified=1。"""
 
+    @abstractmethod
+    def get_alias(self, term_id: int, alias_text: str) -> "GlossaryAlias | None":
+        """依詞條 id 與別名文字查詢單一別名；不存在時回傳 None。"""
+
+    @abstractmethod
+    def revoke_aliases(
+        self,
+        created_by: str,
+        since: "datetime | None" = None,
+        source: str = "llm_auto",
+    ) -> int:
+        """刪除指定使用者、來源（預設 llm_auto）的別名，回傳刪除筆數。
+
+        注意：只刪除別名列；詞條的 hit_count 不調整（刪除後不回朔）。
+
+        Args:
+            created_by: 建立者帳號。
+            since:      若提供，只刪除 last_seen_at >= since 的別名。
+            source:     別名來源（預設 ``'llm_auto'``）。
+        """
+
     # ── 統計 ──────────────────────────────────────────────────────────
 
     @abstractmethod
@@ -501,6 +522,34 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         )
         self._conn.commit()
 
+    def get_alias(self, term_id: int, alias_text: str) -> "GlossaryAlias | None":
+        row = self._conn.execute(
+            "SELECT * FROM glossary_aliases WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        ).fetchone()
+        return _row_to_alias(row) if row else None
+
+    def revoke_aliases(
+        self,
+        created_by: str,
+        since: datetime | None = None,
+        source: str = "llm_auto",
+    ) -> int:
+        if since is not None:
+            since_str = since.isoformat()
+            cur = self._conn.execute(
+                "DELETE FROM glossary_aliases "
+                "WHERE created_by=? AND source=? AND last_seen_at >= ?",
+                (created_by, source, since_str),
+            )
+        else:
+            cur = self._conn.execute(
+                "DELETE FROM glossary_aliases WHERE created_by=? AND source=?",
+                (created_by, source),
+            )
+        self._conn.commit()
+        return cur.rowcount
+
     def stats(self, domain_tag: str | None = None) -> GlossaryStats:
         where = "WHERE domain_tag=?" if domain_tag else ""
         params: list[Any] = [domain_tag] if domain_tag else []
@@ -752,6 +801,40 @@ class _PgGlossaryRepo(GlossaryRepo):
             (alias_id,),
         )
         self._conn.commit()
+
+    def get_alias(self, term_id: int, alias_text: str) -> "GlossaryAlias | None":
+        cur = self._cur()
+        cur.execute(
+            "SELECT * FROM glossary_aliases WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in cur.description]
+        return _dict_to_alias(dict(zip(cols, row)))
+
+    def revoke_aliases(
+        self,
+        created_by: str,
+        since: datetime | None = None,
+        source: str = "llm_auto",
+    ) -> int:
+        cur = self._cur()
+        if since is not None:
+            cur.execute(
+                "DELETE FROM glossary_aliases "
+                "WHERE created_by=%s AND source=%s AND last_seen_at >= %s",
+                (created_by, source, since),
+            )
+        else:
+            cur.execute(
+                "DELETE FROM glossary_aliases WHERE created_by=%s AND source=%s",
+                (created_by, source),
+            )
+        count = cur.rowcount
+        self._conn.commit()
+        return count
 
     def stats(self, domain_tag: str | None = None) -> GlossaryStats:
         cur = self._cur()
