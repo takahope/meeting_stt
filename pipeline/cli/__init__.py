@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -822,7 +823,7 @@ def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.Argument
     p.add_argument(
         "--domain",
         metavar="DOMAIN",
-        help="領域標籤（預設讀設定檔，再 fallback 為 'general'）",
+        help="領域標籤（預設讀設定檔，再退到 資安，與 import-raw 一致）",
     )
     p.add_argument(
         "--job-id",
@@ -871,7 +872,7 @@ def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") ->
     domain: str = (
         getattr(args, "domain", None)
         or getattr(config, "domain", None)
-        or "general"
+        or "資安"
     )
 
     # 解析 created_by
@@ -1055,13 +1056,31 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     except ValueError as exc:
         parser.error(str(exc))
 
-    # 解析 LLM 旗標
+    # 解析 LLM 旗標（含隱私開關）。必須在轉錄與建立輸出目錄之前完成：
+    # 否則 --local-only 搭配雲端校正 LLM 要等整段錄音轉錄完才在 import-raw 被拒絕。
+    from pipeline.config import load_config  # noqa: PLC0415
+
+    try:
+        config = load_config(getattr(args, "config", None))
+    except ValueError as exc:
+        parser.error(str(exc))
     effective_summary_llm, summary_llm_explicit = resolve_llm_args(args, parser)
+    resolve_correction_llm_args(args, parser, config)
 
     # 解析引擎清單
     engine_names = [e.strip() for e in args.engines.split(",") if e.strip()]
     if not engine_names:
         parser.error("--engines 至少需指定一個引擎")
+
+    # 建立引擎清單與說話者辨識後端（名稱錯誤 → exit 2，尚未建立輸出目錄）
+    try:
+        engine_list = [get_engine(name) for name in engine_names]
+    except (KeyError, ValueError) as exc:
+        parser.error(str(exc))
+    try:
+        backend = get_backend(args.diarization)
+    except KeyError as exc:
+        parser.error(str(exc))
 
     language = args.language or "zh"
     output_dir = args.output_dir or audio_path.parent
@@ -1073,30 +1092,55 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     def _log(msg: str) -> None:
         print(msg, file=sys.stderr, flush=True)
 
-    # 建立引擎清單（平台自動偵測，darwin arm64 → mac）
-    engine_list = [get_engine(name) for name in engine_names]
+    # 未給 --asr-prompts 但有詞庫時，直接由詞庫編譯本次的 ASR 提示詞
+    asr_prompts_path = getattr(args, "asr_prompts", None)
+    glossary_url = getattr(args, "glossary_url", None) or config.glossary_url
+    auto_prompts_tmp: Path | None = None
+    if asr_prompts_path is None and glossary_url and language == "zh":
+        try:
+            import tempfile  # noqa: PLC0415
 
-    # 建立說話者辨識後端
-    try:
-        backend = get_backend(args.diarization)
-    except KeyError as exc:
-        parser.error(str(exc))
+            from pipeline.glossary.prompts import build_pre_asr_prompts  # noqa: PLC0415
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+
+            domain = getattr(args, "domain", None) or config.domain or "資安"
+            g_repo = open_glossary_repo(glossary_url)
+            try:
+                prompts = build_pre_asr_prompts(g_repo, domain_tag=domain, language=language)
+            finally:
+                g_repo.close()
+            fd, tmp_name = tempfile.mkstemp(prefix="asr_prompts_", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(prompts.to_json())
+            auto_prompts_tmp = Path(tmp_name)
+            asr_prompts_path = auto_prompts_tmp
+            if not json_output:
+                _log(f"由詞庫編譯 ASR 提示詞（領域 {domain}，{len(prompts.terms)} 個詞條）")
+        except Exception as exc:  # noqa: BLE001
+            w = f"警告：無法由詞庫編譯 ASR 提示詞，本次不帶提示詞：{exc}"
+            warnings_list.append(w)
+            if not json_output:
+                _log(w)
 
     if not json_output:
         _log(f"[1/4] 多引擎轉錄（{', '.join(engine_names)}）→ 說話者辨識（{args.diarization}）")
 
     # 步驟 1-5：正規化 → 說話者辨識 → Segments → Ensemble → raw_asr.json
-    raw_asr_path = run_transcription(
-        audio_path=audio_path,
-        engine_list=engine_list,
-        backend=backend,
-        language=language,
-        num_speakers=args.num_speakers,
-        output_dir=output_dir,
-        asr_prompts_path=getattr(args, "asr_prompts", None),
-        engine_concurrency=args.engine_concurrency,
-        runtime_label="mlx (mac)",
-    )
+    try:
+        raw_asr_path = run_transcription(
+            audio_path=audio_path,
+            engine_list=engine_list,
+            backend=backend,
+            language=language,
+            num_speakers=args.num_speakers,
+            output_dir=output_dir,
+            asr_prompts_path=asr_prompts_path,
+            engine_concurrency=args.engine_concurrency,
+            runtime_label="mlx (mac)",
+        )
+    finally:
+        if auto_prompts_tmp is not None:
+            auto_prompts_tmp.unlink(missing_ok=True)
 
     if not json_output:
         _log(f"[2/4] raw_asr.json → {raw_asr_path}")

@@ -1,216 +1,387 @@
-# Meeting Pipeline（Mac 本機會議轉錄與總結管線）
+# Meeting Pipeline（多引擎會議轉錄、LLM 校正與自我演進詞庫）
 
-專為 Apple Silicon Mac 打造的批次會議錄音處理工具：將會議錄音一次轉換為**附說話者標籤的 `.srt` 字幕**、**結構化繁體逐字稿 `_transcript.md`**，以及**AI 會議總結 `_summary.md`**。
+把一段已錄好的會議錄音，轉成**附說話者標籤的 `.srt` 字幕**、**繁體逐字稿 `_transcript.md`**、**引擎比對報告 `_ensemble_report.md`** 與 **AI 會議總結 `_summary.md`**。
+
+同一套 `pipeline/` 套件同時跑在兩個地方：
+
+- **Mac（Apple Silicon，主控端）**：MLX 在本機跑多個語音辨識引擎、LLM 校正、詞庫學習與總結。
+- **Google Colab（GPU 工人）**：只負責轉錄，產出 `raw_asr.json` 帶回 Mac 處理；Colab 不連資料庫、不呼叫雲端 LLM。
 
 ---
 
-## 核心特色
+## 運作方式
 
-- **100% 本機語音與說話者辨識**：語音辨識（`mlx-whisper`）與說話者辨識（`pyannote.audio`）全程以 Apple Silicon GPU（MLX + PyTorch MPS）在 Mac 本機離線運算，錄音檔不離開地端。
-- **單字級時間戳記對齊**：依據單字級別對齊發言者，避免句子級硬切導致的說話者錯置；自動切分為好閱讀的字幕長度（單條 ≤ 28 字數單位、≤ 6 秒、最多兩行）。
-- **結構化逐字稿**：自動轉為繁體中文（OpenCC `s2twp`）並過濾常見幻覺詞，依說話者分段並標註時間戳記。
-- **多語言支援**：預設為繁體中文，亦支援英文（`en`）、日文（`ja`）或自動偵測（`auto`），各語言均具備最佳化排版與專屬 Prompt。
-- **AI 會議總結**：透過 Antigravity CLI（`agy`）自動提煉核心重點、關鍵決議與包含時間戳記的待辦清單（Action Items）。
-- **防覆寫保護**：自動偵測序號（如 `_1.srt`），絕不覆寫任何歷史輸出檔案。
+```
+錄音 ──► 說話者辨識（Nemotron-3）──► 切成 ≤ 28 秒的 Segment
+     ──► N 個 ASR 引擎各自轉錄（cohere / breeze / qwen3 …，可帶詞庫提示詞）
+     ──► raw_asr.json
+     ──► 規則式別名替換（只用「已驗證」別名）
+     ──► LLM 批次融合校正（交叉比對各引擎初稿 + 候選詞庫）──► 軌道 A：自動回寫可信的新別名
+     ──► 以 Timing Engine 的逐字時間投影出字幕時間軸
+     ──► .srt、_transcript.md、_ensemble_report.md、（選用）_summary.md、.docx
+人工修改 _transcript.md ──► meeting learn ──► 軌道 B：把你的修正寫回詞庫，下次自動套用
+```
+
+**錯字越改越少**：每次人工修正都會讓詞庫多學到「哪個錯聽法對應哪個正確詞」。下一次轉錄時，這些詞會先寫進 ASR 的提示詞，初稿裡若又出現同樣的錯聽，規則式替換也會直接改對。
 
 ---
 
 ## 系統需求
 
-- **硬體**：Apple Silicon Mac（M1 / M2 / M3 / M4 系列晶片）
-- **作業系統**：macOS
+- **硬體**：Apple Silicon Mac。三引擎並行加上本機 LLM 校正很吃記憶體，建議 64 GB 以上（開發機為 M5 Max 128 GB）。
 - **系統工具**：
-  - `ffmpeg`（音訊轉碼處理）
-  - `python@3.12`（建議透過 Homebrew 安裝；系統內建 Python 3.9 版本不相容）
-  - Antigravity CLI（`agy`，用於產生雲端會議總結）
-- **模型授權（Hugging Face）**：
-  使用 `pyannote.audio` 需先在 Hugging Face 官網申請並接受以下兩個 Gated 模型的條款：
-  1. [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
-  2. [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
+  - `ffmpeg`（音訊轉碼）
+  - `python@3.12`（Homebrew 安裝；系統內建的 Python 3.9 不相容）
+  - `llama.cpp`（選用，本機 LLM 校正／總結用）
+  - Antigravity CLI `agy`、`claude`、`codex`（選用，雲端 LLM）
+  - Docker（選用，多人共用 PostgreSQL 詞庫）
+- **Hugging Face**：模型首次使用時自動下載。預設的說話者辨識 Nemotron-3 不需要 token；若改用 pyannote，需先接受 [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) 的條款。
 
 ---
 
-## 安裝與設定
+## 安裝
 
-### 1. 安裝系統依賴
 ```bash
 brew install ffmpeg python@3.12
-```
+brew install llama.cpp                 # 選用：本機 LLM
 
-### 2. 建立並啟用虛擬環境
-```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
+pip install -e ".[mac,docx,dev]"
 ```
 
-### 3. 安裝 Python 套件
-```bash
-pip install -e ".[mac,dev]"
-```
-> [!NOTE]
-> `mac` 額外依賴已鎖定相容版本（包含 `torch<2.6`、`huggingface_hub<1.0` 等），以確保 `pyannote` 3.x 與 MLX 在 MPS 上順暢執行。
+可選的額外依賴（extras）：
 
-### 4. 設定 Hugging Face Token
-取得含有讀取權限的 Hugging Face Access Token，並設為環境變數（或寫入 `~/.zshrc`）：
+| extra | 用途 |
+|---|---|
+| `mac` | MLX 引擎（mlx-whisper、mlx-audio、qwen3-asr-mlx）、Nemotron-3、pyannote 4 |
+| `docx` | `--docx` 轉檔（pypandoc_binary） |
+| `serve` | `meeting serve` HTTP 審閱 API（fastapi、uvicorn） |
+| `glossary-pg` | PostgreSQL 詞庫（psycopg） |
+| `colab` | Colab CUDA 引擎（只在 Colab 安裝） |
+| `dev` | 測試 |
+
+設定 Hugging Face Token（只有 pyannote 需要）：
 ```bash
-export HF_TOKEN="hf_xxxxxxxxxxxxxxxxxxxxxxxxx"
+export HF_TOKEN="hf_"
 ```
 *(亦可在執行指令時以 `--hf-token` 傳入，或透過 `huggingface-cli login` 登入快取)*
 
-### 5. 確認 Antigravity CLI 狀態
-若需自動產生會議總結，請確認 `agy` 已安裝且已登入：
+---
+
+## 快速開始
+
 ```bash
-agy models
+source .venv/bin/activate
+
+# 1. 建立詞庫並匯入資安種子詞（只需一次）
+meeting glossary --url sqlite:///$HOME/.local/share/meeting-stt/glossary.db \
+  --domain 資安 import seeds/資安.csv
+
+# 2. 轉錄 + 本機 LLM 校正 + 詞庫學習（資料完全不離開本機）
+meeting transcribe meeting.m4a \
+  --glossary-url sqlite:///$HOME/.local/share/meeting-stt/glossary.db \
+  --correction-llm local:$HOME/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+  --local-only --no-summary --docx
+
+# 3. 打開 meeting_transcript.md 修正錯字，存檔後讓詞庫學習
+meeting learn meeting_transcript.md \
+  --glossary-url sqlite:///$HOME/.local/share/meeting-stt/glossary.db
 ```
+
+把常用設定寫進設定檔，就不必每次都打一長串（見[設定檔](#設定檔)）。
+
+> [!IMPORTANT]
+> `meeting glossary import` 一定要加 `--domain 資安`。沒加的話詞條會被歸到 `general`，轉錄時以「資安」查詢會一個詞都找不到。
 
 ---
 
-## 使用方法
+## 1. 轉錄（Mac）
 
-> 執行前請確保已啟用虛擬環境：`source .venv/bin/activate`
-
-### 1. 基本完整流程（錄音 → 字幕 + 逐字稿 + 總結）
-直接傳入會議音訊檔案（支援 `.m4a`、`.mp3`、`.mp4`、`.wav`）：
 ```bash
-python meeting_pipeline.py meeting.m4a
-```
-執行過程會顯示進度日誌：
-- `[1/4] 正規化音訊`（以 FFmpeg 轉為 16kHz 單聲道暫存 WAV）
-- `[2/4] 語音辨識（mlx-whisper）` 與 `說話者辨識（pyannote）`
-- `[3/4] 對齊與匯出`（產出 `.srt` 與 `_transcript.md`）
-- `[4/4] 會議總結（agy）`（產出 `_summary.md`）
-
----
-
-### 2. 常用選用參數
-
-#### 指定語言（`-l`, `--language`）
-預設為中文（`zh`）。支援指定英文、日文或自動偵測：
-```bash
-# 全英文會議
-python meeting_pipeline.py meeting.m4a -l en
-
-# 日文會議
-python meeting_pipeline.py meeting.m4a -l ja
-
-# 中英夾雜或自動偵測
-python meeting_pipeline.py meeting.m4a -l auto
+meeting transcribe meeting.m4a [選項]
 ```
 
-#### 指派說話者真實姓名（`--speakers`）
-辨識出的說話者預設為 `SPEAKER_00`、`SPEAKER_01` 等，可映射至自訂名稱：
-```bash
-python meeting_pipeline.py meeting.m4a --speakers "SPEAKER_00=王經理,SPEAKER_01=李工程師"
-```
+支援 `.m4a`、`.mp3`、`.mp4`、`.wav` 等 FFmpeg 可讀的格式。進度訊息印在 stderr。
 
-#### 指定說話者人數（`--num-speakers` / `--min-speakers` / `--max-speakers`）
-若已知開會人數，設定此參數可提升 Pyannote 分離聲音的準確率：
-```bash
-# 固定人數
-python meeting_pipeline.py meeting.m4a --num-speakers 3
-
-# 或指定人數範圍
-python meeting_pipeline.py meeting.m4a --min-speakers 2 --max-speakers 4
-```
-
-#### 機密會議模式（`--no-summary`）
-若會議內容具機密性，不希望逐字稿上傳至雲端模型，可加上此旗標：
-```bash
-python meeting_pipeline.py meeting.m4a --no-summary
-```
-*此模式下錄音與逐字稿 100% 留在 Mac 本機，完全不發送任何網路請求。*
-
-#### 僅重新產生會議總結（`--summarize-only`）
-若已有先前產生的 `_transcript.md`，可跳過音訊推論直接產生總結：
-```bash
-python meeting_pipeline.py --summarize-only out/meeting_transcript.md
-
-# 亦可指定特定的 agy 模型
-python meeting_pipeline.py --summarize-only out/meeting_transcript.md --agy-model "gemini-3.8-flash-high"
-```
-
-#### 指定輸出資料夾（`--output-dir`）
-預設會輸出在錄音檔同目錄下。如需另存：
-```bash
-python meeting_pipeline.py meeting.m4a --output-dir ./meeting_outputs
-```
-
----
-
-## 輸出檔案說明
-
-每一次執行會產出一組對應的產物：
-
-| 檔案名稱範例 | 說明 |
+| 選項 | 說明 |
 |---|---|
-| `meeting.srt` | 符合標準規格的字幕檔，包含說話者名稱與精準單字對齊時間軸。 |
-| `meeting_transcript.md` | 按說話者分段的繁體逐字稿（單一說話者連續發言超過 60 秒會自動分段）。 |
-| `meeting_summary.md` | AI 提煉的總結，包含「會議核心摘要」、「關鍵決議事項」與「待辦事項清單表格」。 |
+| `-l zh\|en\|ja\|auto` | 語言，預設 `zh` |
+| `--speakers "SPEAKER_00=王經理,SPEAKER_01=李工程師"` | 匯出時把說話者標籤換成真實姓名 |
+| `--num-speakers N` | 已知人數時可提升說話者辨識準確度 |
+| `--output-dir DIR` | 輸出資料夾，預設與錄音檔同目錄 |
+| `--no-summary` | 不產生會議總結 |
+| `--docx` | 逐字稿、比對報告、總結各多轉一份 `.docx` |
+| `--json` | stdout 只輸出一個 JSON 物件（給 AI agent 或腳本用） |
 
-### 防覆寫機制
-若輸出目錄中已存在同名檔案，程式會自動遞增後綴（如 `meeting_1.srt`、`meeting_1_transcript.md`、`meeting_1_summary.md`），不會覆寫既有產物。
+模型與 LLM 的選項見下兩節。
+
+### 結束碼
+
+| 碼 | 意義 |
+|---|---|
+| `0` | 全部成功 |
+| `1` | 部分失敗但已保留輸出（例如某個引擎失敗、LLM 批次退回、總結失敗） |
+| `2` | 參數或設定錯誤（含隱私開關拒絕），在建立輸出目錄前就停止 |
+| `3` | 所有引擎都失敗，沒有任何輸出 |
 
 ---
 
-## 隱私與安全邊界 (Privacy Boundary)
+## 2. 模型選擇
 
-依據專案架構決策（[ADR 0001](docs/adr/0001-cloud-summary-by-default.md)）：
-- **本機邊界**：錄音解碼、語音轉錄、說話者辨識、字幕與逐字稿生成**全數在本機執行**，音訊檔案絕不上傳。
-- **雲端邊界**：預設在步驟 `[4/4]` 會將生成的逐字稿文本交由 Antigravity CLI（`agy`）呼叫線上模型提取總結。
-- **機密處理**：機密等級會議請務必加上 `--no-summary`，確保逐字稿完全不離機。
+### ASR 引擎（`--engines`）
+
+預設 `cohere,breeze,qwen3`，三個一起跑、交叉比對。可以只選其中幾個，例如 `--engines breeze,qwen3`。
+
+| 名稱 | Mac 模型（MLX） | Colab 模型（CUDA） | 特性 |
+|---|---|---|---|
+| `cohere` | `nativ-community/cohere-transcribe-2.0-bf16` | `CohereLabs/cohere-transcribe-2.0` | 標點完整；Mac 上有字元級時間，是預設的 Timing Engine；不吃提示詞 |
+| `breeze` | `Maxkuo/Breeze-ASR-25-mlx-q8` | `MediaTek-Research/Breeze-ASR-25` | 台灣繁體直出、術語最準；吃詞庫提示詞 |
+| `qwen3` | `mlx-community/Qwen3-ASR-1.7B-bf16` | `Qwen/Qwen3-ASR-1.7B-hf` | 吃詞庫提示詞；無逐字時間 |
+| `whisper` | `mlx-community/whisper-large-v3-turbo` | — | 備用 |
+
+- `--timing-engine ENGINE`：字幕時間軸以哪個引擎的逐字時間為準，預設 `cohere`。該引擎沒有逐字時間時，會改用按字數比例分配。
+- `--engine-concurrency N`：Mac 上同時跑幾個引擎，預設 `3`（實測比依序執行快約 37%）。記憶體吃緊時設 `1`。
+- `--asr-prompts asr_prompts.json`：指定提示詞檔；沒指定但有詞庫時會自動由詞庫編譯（見[第 4 節](#4-詞庫錯字修正學習)）。
+
+### 說話者辨識（`--diarization`）
+
+| 名稱 | 說明 |
+|---|---|
+| `nemotron3`（預設） | NVIDIA Nemotron-3-Diarization，不需 HF token |
+| `pyannote-community-1` | pyannote 4，需 HF token 並接受模型條款 |
+| `none` | 不做說話者辨識，改依靜音切段 |
+
+---
+
+## 3. LLM：錯字校正與會議總結
+
+LLM 有兩個用途，可以各自指定 Provider：
+
+- **校正**（`--correction-llm`）：交叉比對各引擎初稿，參考詞庫修正同音錯字、漏字與斷句。
+- **總結**（`--summary-llm`）：產生「會議核心摘要／關鍵決議事項／待辦事項表」。
+
+`--llm SPEC` 同時設定兩者；個別旗標優先。
+
+| Provider 規格 | 位置 | 說明 |
+|---|---|---|
+| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` |
+| `openai-compat:http://localhost:8080/v1` | 視網址而定 | 任何 OpenAI 相容 API（自架的 llama-server、vLLM 等） |
+| `agy`、`agy:<model>` | 雲端 | Antigravity CLI |
+| `claude` | 雲端 | Claude Code CLI（`claude -p`） |
+| `codex` | 雲端 | Codex CLI（`codex exec`） |
+
+建議的本機模型：`unsloth/Qwen4-35B-A3B-GGUF` 的 `UD-Q4_K_XL`（約 34 GB，M5 Max 上 53–88 tokens/s）。
+
+```bash
+# 校正用本機模型、總結用 agy
+meeting transcribe meeting.m4a \
+  --correction-llm local:$HOME/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+  --summary-llm agy
+```
+
+- **沒指定校正 LLM，或加了 `--no-correction`**：只做規則式別名替換，逐字稿取 Timing Engine 的文字。
+- **聽不清楚的地方**：LLM 會標成 `[?]`，數量會列在比對報告裡，方便你回頭聽。
+
+### 隱私開關（`--local-only`）
+
+加上 `--local-only`（或設定檔 `privacy = "local-only"`）後，所有雲端 Provider 都會被拒絕（結束碼 2，且不會建立任何輸出）。校正與總結都只能用 `local:` 或本機的 `openai-compat:`。機密會議請一律加上。
+
+- 共用詞庫只會寫入「詞」與「別名」，不會寫入逐字稿內容。
+- 校正紀錄與任務資料存在本機的 `~/.local/share/meeting-stt/jobs.db`。
+
+### 只重新產生總結
+
+```bash
+meeting summarize out/meeting_transcript.md --summary-llm agy
+```
+
+---
+
+## 4. 詞庫：錯字修正學習
+
+詞庫記錄「標準詞」與它常見的「錯聽別名」，例如 `資安署` ← `治安署`、`慈安署`。可用 SQLite（單機）或 PostgreSQL（多人共用）。
+
+### 建立與管理
+
+```bash
+G=sqlite:///$HOME/.local/share/meeting-stt/glossary.db
+
+meeting glossary --url $G --domain 資安 import seeds/資安.csv   # 匯入種子詞
+meeting glossary --url $G --domain 資安 list                     # 列出詞條
+meeting glossary --url $G --domain 資安 add --term SoIC --description "台積電先進封裝"  # 手動新增
+meeting glossary --url $G --domain 資安 stats                    # 統計
+meeting glossary --url $G revoke --by kih --since 2026-12-01 --dry-run             # 撤銷某人自動學到的別名（先試跑）
+```
+
+種子 CSV 格式：`canonical_term,description,aliases`，多個別名以 `|` 分隔。
+
+### 詞庫怎麼變聰明
+
+1. **轉錄前，提示詞**：詞庫裡的詞會寫進 Breeze 與 Qwen3 的提示詞，讓引擎一開始就比較容易聽對。
+2. **轉錄後，規則式替換**：初稿中出現「已驗證」別名時直接換成標準詞。未驗證的別名絕不觸發替換。
+3. **LLM 校正與軌道 A（自動）**：LLM 修正的詞若信心 ≥ 0.85 且發音相似，會自動記成「未驗證」別名；同一個錯聽出現 3 次以上才升為已驗證。
+4. **人工定稿與軌道 B（`meeting learn`）**：你親手改過的地方最可信，會直接寫成已驗證別名，並提高該詞的權重。
+
+### 教詞庫學會你的修正
+
+1. 用文字編輯器打開 `meeting_transcript.md`，直接修正錯字（不要動第一行的 `<!-- meeting-job: … -->` 註解，它用來找回這次的任務）。
+2. 存檔後執行：
+   ```bash
+   meeting learn meeting_transcript.md --glossary-url $G
+   ```
+3. 加 `--json` 可看到寫入了哪些別名、建立了哪些新詞、哪些修改被略過以及原因。
+
+`learn` 的判斷規則：
+
+- **會學**：同音或近音的改字（「搜艾西」→「SoIC」、「主導機和員」→「主導稽核員」）。
+- **不學**：超過 12 字的整句改寫、刪改贅詞（嗯、啊、那個…）、只改標點、只是繁簡變體、發音不相近的改寫。
+- **對齊到既有標準詞**：若你的修改落在詞庫裡某個標準詞上，會自動擴成整個詞來學，不會只學到半個詞。
+- **太短的新詞不自動學**：沒有對應的既有標準詞、而且只是 2 個中文字的修改，不會自動建檔，以免誤改其他句子（例如把「手機和電腦」改成「手稽核電腦」）。這類詞請用 `meeting glossary add` 手動新增。
+- **重跑沒關係**：同一份定稿重跑 `learn` 不會重複寫入。
+
+### 下次轉錄時帶入詞庫
+
+Mac 上 `meeting transcribe` 只要有詞庫（`--glossary-url` 或設定檔），就會在轉錄前自動由詞庫編譯提示詞，不必手動匯出；也可以用 `--asr-prompts` 指定一份。要給 Colab 用，先匯出提示詞：
+
+```bash
+meeting glossary --url $G --domain 資安 export-prompts -o asr_prompts.json
+```
+
+### 多人共用：PostgreSQL
+
+```bash
+pip install -e ".[glossary-pg]"
+docker compose up -d                                   # 開發用預設密碼 devpassword
+MEETING_PG_PASSWORD=yourpassword docker compose up -d  # 正式使用請自訂密碼
+
+meeting glossary --url postgresql://meeting:devpassword@localhost:5432/glossary \
+  --domain 資安 import seeds/資安.csv
+
+docker compose stop      # 停止並保留資料
+docker compose down -v   # 停止並刪除資料
+```
+
+---
+
+## 5. 用 Colab GPU 轉錄
+
+Mac 記憶體不夠或想加速時，可以把轉錄交給 Colab，其餘步驟仍在 Mac 完成。
+
+1. （選用）在 Mac 匯出提示詞：`meeting glossary --url $G --domain 資安 export-prompts -o asr_prompts.json`
+2. 在 Colab 開啟 [`colab/stt.ipynb`](colab/stt.ipynb)，執行階段選 GPU（T4 即可）。
+3. 上傳錄音與 `asr_prompts.json`，依 notebook 的步驟安裝、設定、執行，下載 `<錄音名>_raw_asr.json`。
+4. 回到 Mac 做校正、匯出與總結：
+   ```bash
+   meeting import-raw meeting_raw_asr.json \
+     --glossary-url $G --correction-llm local:/path/model.gguf --local-only --no-summary
+   ```
+   `import-raw` 的模型、LLM、詞庫選項與 `transcribe` 相同。
+
+> [!NOTE]
+> Colab 上的三個引擎都沒有逐字時間，字幕時間是按字數比例分配，會比 Mac 上粗略。`raw_asr.json` 含轉錄文字（即會議內容），下載後請刪除 Colab 上的檔案。
+
+---
+
+## 6. 輸出檔案
+
+| 檔案 | 說明 |
+|---|---|
+| `meeting.srt` | 字幕，含說話者名稱；單條 ≤ 28 字、≤ 6 秒、最多兩行 |
+| `meeting_transcript.md` | 依說話者分段的繁體逐字稿（同一人連續超過 60 秒會再分段）；你修正錯字的地方 |
+| `meeting_ensemble_report.md` | 由程式統計的引擎比對報告：各引擎成功率與耗時、被校正的字元比例、命中的詞庫詞、新增別名、退回的批次、`[?]` 數量 |
+| `meeting_summary.md` | 會議核心摘要、關鍵決議事項、待辦事項表 |
+| `meeting_raw_asr.json` | 各引擎原始轉錄（`transcribe` 產生，可再用 `import-raw` 重跑校正） |
+| `*.docx` | 加 `--docx` 時，上述 Markdown 各一份 |
+
+**絕不覆寫**：同名檔案已存在時，整組輸出會改用 `meeting_1.*`、`meeting_2.*`…；總結重跑則產生 `_summary_1.md`。
+
+---
+
+## 設定檔
+
+`meeting_stt.toml` 依序讀取：`--config` 指定的檔案、目前資料夾的 `./meeting_stt.toml`、`~/.config/meeting-stt/config.toml`。命令列旗標永遠優先。
+
+```toml
+user = "kih"                          # 寫入詞庫時的建立者名稱
+privacy = "local-only"                # 或 "allow-cloud"
+domain = "資安"
+timing_engine = "cohere"
+glossary_url = "sqlite:////Users/kih/.local/share/meeting-stt/glossary.db"
+jobs_db = "sqlite:////Users/kih/.local/share/meeting-stt/jobs.db"
+correction_llm = "local:/Users/kih/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+summary_llm = "agy"                   # local-only 時須改為本機 Provider
+```
+
+詞庫連線也可用環境變數 `MEETING_GLOSSARY_URL` 指定（適合放 PostgreSQL 密碼）。
+
+設好之後，日常只需要：
+
+```bash
+meeting transcribe meeting.m4a --docx
+meeting learn meeting_transcript.md
+```
+
+---
+
+## 7. HTTP 審閱 API（給前端與自動化）
+
+```bash
+pip install -e ".[serve]"
+meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
+```
+
+| 方法 | 路徑 | 用途 |
+|---|---|---|
+| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（同 `import-raw`） |
+| `GET` | `/api/v1/jobs/{id}` | 任務狀態與輸出路徑 |
+| `GET` | `/api/v1/jobs/{id}/segments` | 逐段：各引擎原文、校正稿、套用的修正 |
+| `PUT` | `/api/v1/jobs/{id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），效果與 `meeting learn` 完全相同 |
+| `GET` | `/api/v1/glossary/terms?domain=&status=&q=` | 查詢詞庫（`q` 也比對別名） |
+| `GET` | `/health` | 健康檢查 |
+
+要對區網開放（`--host 0.0.0.0`）時必須設定 `SERVICE_API_KEY`，所有請求都要帶 `Authorization: Bearer <key>`；沒設定就拒絕啟動。
+
+---
+
+## 給 AI agent 使用
+
+- 所有子指令都支援 `--json`：stdout 只輸出一個 JSON 物件，進度與訊息一律在 stderr。
+- 不會提示互動輸入，缺參數就以結束碼 2 失敗。
+- 結束碼見[第 1 節](#結束碼)。
+
+---
+
+## 舊版單引擎流程
+
+原本的 `meeting_pipeline.py`（mlx-whisper + pyannote 單引擎）仍可使用：
+
+```bash
+python meeting_pipeline.py meeting.m4a [--speakers "SPEAKER_00=王經理"] [--num-speakers N] [-l zh] [--no-summary]
+python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-model "..."]
+```
+
+新的工作建議改用 `meeting transcribe`。
+
+---
+
+## 隱私與安全邊界
+
+依據 [ADR 0001](docs/adr/0001-cloud-summary-by-default.md) 與 [ADR 0002](docs/adr/0002-pluggable-llm-and-privacy-switch.md)：
+
+- **一律在本機**：音訊解碼、語音辨識、說話者辨識、字幕與逐字稿生成。
+- **可能上雲**：只有 LLM 校正與總結，且只在你指定雲端 Provider 時才會；`--local-only` 一律拒絕。
+- **Colab**：只做轉錄，不連資料庫、不呼叫 LLM。
+- **共用詞庫**：只存詞與別名，不存逐字稿。
+- **版本控制**：本 repo 是公開的；錄音、逐字稿、報告與 docx 都在 `.gitignore` 中，請勿 commit 會議內容。
 
 ---
 
 ## 執行測試
 
-執行單元測試套件：
 ```bash
-pytest
-```
-
-在 macOS 上執行真實模型的端到端冒煙測試：
-```bash
-MEETING_SMOKE_AUDIO=/path/to/short_test_audio.m4a pytest -m mac
-```
-
----
-
-## 詞庫管理（PostgreSQL）
-
-詞庫支援 SQLite（單機）與 PostgreSQL（多人協作）兩種後端。
-以 Docker Compose 啟動本機 PostgreSQL 17：
-
-```bash
-# 啟動（開發用預設密碼 devpassword）
-docker compose up -d
-
-# 自訂密碼
-MEETING_PG_PASSWORD=yourpassword docker compose up -d
-
-# 匯入資安種子詞庫
-python -m pipeline.glossary \
-  --url postgresql://meeting:devpassword@localhost:5432/glossary \
-  --domain 資安 import seeds/資安.csv
-
-# 列出詞條
-python -m pipeline.glossary \
-  --url postgresql://meeting:devpassword@localhost:5432/glossary list
-
-# 停止並保留資料
-docker compose stop
-
-# 停止並刪除資料
-docker compose down -v
-```
-
-亦可在 `meeting_stt.toml` 設定連線字串，省去每次輸入 `--url`：
-
-```toml
-glossary_url = "postgresql://meeting:devpassword@localhost:5432/glossary"
-```
-
-執行 PostgreSQL 整合測試（需先 `docker compose up -d`）：
-
-```bash
-MEETING_TEST_PG_URL="postgresql://meeting:devpassword@localhost:5432/glossary" pytest tests/test_glossary.py
+pytest                                                        # 單元測試（任何平台）
+MEETING_SMOKE_AUDIO=/path/to/short.m4a pytest -m mac          # Mac 真實模型冒煙測試
+MEETING_TEST_PG_URL="postgresql://meeting:devpassword@localhost:5432/glossary" \
+  pytest tests/test_glossary.py                               # PostgreSQL 整合測試
 ```
