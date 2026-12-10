@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "meeting-pipeline"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["opencc-python-reimplemented>=0.1.7"]
+dependencies = ["opencc-python-reimplemented>=0.1.7", "pypinyin>=0.50"]
 
 [project.optional-dependencies]
 # pyannote.audio 3.x 的相容上限（2026-10-19 Mac 實測，docs/notes/2026-10-19-mac-environment-findings.md）：
@@ -21,10 +21,11 @@ mac = [
     "speechbrain<1.1",
     "pyannote.audio>=3.3,<4",
 ]
+glossary-pg = ["psycopg[binary]>=3.2"]
 dev = ["pytest>=8"]
 
 [tool.setuptools]
-packages = ["pipeline"]
+packages = ["pipeline", "pipeline.glossary"]
 py-modules = ["meeting_pipeline"]
 
 [tool.pytest.ini_options]

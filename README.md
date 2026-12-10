@@ -172,3 +172,45 @@ pytest
 ```bash
 MEETING_SMOKE_AUDIO=/path/to/short_test_audio.m4a pytest -m mac
 ```
+
+---
+
+## 詞庫管理（PostgreSQL）
+
+詞庫支援 SQLite（單機）與 PostgreSQL（多人協作）兩種後端。
+以 Docker Compose 啟動本機 PostgreSQL 17：
+
+```bash
+# 啟動（開發用預設密碼 devpassword）
+docker compose up -d
+
+# 自訂密碼
+MEETING_PG_PASSWORD=yourpassword docker compose up -d
+
+# 匯入資安種子詞庫
+python -m pipeline.glossary \
+  --url postgresql://meeting:devpassword@localhost:5432/glossary \
+  --domain 資安 import seeds/資安.csv
+
+# 列出詞條
+python -m pipeline.glossary \
+  --url postgresql://meeting:devpassword@localhost:5432/glossary list
+
+# 停止並保留資料
+docker compose stop
+
+# 停止並刪除資料
+docker compose down -v
+```
+
+亦可在 `meeting_stt.toml` 設定連線字串，省去每次輸入 `--url`：
+
+```toml
+glossary_url = "postgresql://meeting:devpassword@localhost:5432/glossary"
+```
+
+執行 PostgreSQL 整合測試（需先 `docker compose up -d`）：
+
+```bash
+MEETING_TEST_PG_URL="postgresql://meeting:devpassword@localhost:5432/glossary" pytest tests/test_glossary.py
+```
