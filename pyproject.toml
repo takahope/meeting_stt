@@ -25,11 +25,15 @@ glossary-pg = ["psycopg[binary]>=3.2"]
 dev = ["pytest>=8"]
 
 [tool.setuptools]
-packages = ["pipeline", "pipeline.glossary", "pipeline.llm", "pipeline.llm.providers", "pipeline.prompts"]
 py-modules = ["meeting_pipeline"]
+
+# 自動收錄 pipeline 底下所有子套件，避免新增套件時漏列（Colab 以 pip install git+... 安裝）
+[tool.setuptools.packages.find]
+include = ["pipeline*"]
 
 [tool.setuptools.package-data]
 "pipeline.prompts" = ["*.md", "*.txt"]
+"pipeline.glossary" = ["migrations/*/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

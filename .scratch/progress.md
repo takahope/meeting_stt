@@ -100,7 +100,7 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 04 import-raw 端到端 | open | 03 |
 | 05 Colab 薄化 | open | 04 |
 | 06 LLM Provider 與隱私開關 | done | — |
-| 07 Prompt 集中 | open | 06 |
+| 07 Prompt 集中 | done | 06 |
 | 08 詞庫 repository 與種子 | done | — |
 | 09 拼音檢索 | done | 08 |
 | 10 事前提示詞與 export-prompts | open | 09 |
