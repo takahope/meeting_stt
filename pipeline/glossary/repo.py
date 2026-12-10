@@ -122,6 +122,23 @@ class GlossaryRepo(ABC):
     def increment_hit_count(self, term_id: int) -> None:
         """詞條命中次數 +1，同時更新 updated_at。"""
 
+    @abstractmethod
+    def update_phonetic_pinyin(self, term_id: int, phonetic_pinyin: str) -> None:
+        """更新詞條的 phonetic_pinyin 欄位（供重新索引使用）。"""
+
+    @abstractmethod
+    def list_terms_with_aliases(
+        self,
+        domain_tag: str,
+        language: str = "zh",
+        status: str = "active",
+    ) -> list[tuple["GlossaryTerm", list["GlossaryAlias"]]]:
+        """列出指定領域、語言、狀態的詞條及其全部別名。
+
+        回傳 list of (GlossaryTerm, list[GlossaryAlias]) 元組，
+        適用於需要一次性讀取詞條與別名的場景（如音韻檢索）。
+        """
+
     # ── 別名 ──────────────────────────────────────────────────────────
 
     @abstractmethod
@@ -368,6 +385,23 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         )
         self._conn.commit()
 
+    def update_phonetic_pinyin(self, term_id: int, phonetic_pinyin: str) -> None:
+        self._conn.execute(
+            "UPDATE glossary_terms SET phonetic_pinyin=?, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id=?",
+            (phonetic_pinyin, term_id),
+        )
+        self._conn.commit()
+
+    def list_terms_with_aliases(
+        self,
+        domain_tag: str,
+        language: str = "zh",
+        status: str = "active",
+    ) -> list[tuple[GlossaryTerm, list[GlossaryAlias]]]:
+        terms = self.list_terms(domain_tag=domain_tag, language=language, status=status)
+        return [(t, self.list_aliases(t.id)) for t in terms]
+
     def upsert_alias(
         self,
         term_id: int,
@@ -593,6 +627,24 @@ class _PgGlossaryRepo(GlossaryRepo):
             (term_id,),
         )
         self._conn.commit()
+
+    def update_phonetic_pinyin(self, term_id: int, phonetic_pinyin: str) -> None:
+        cur = self._cur()
+        cur.execute(
+            "UPDATE glossary_terms SET phonetic_pinyin=%s, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id=%s",
+            (phonetic_pinyin, term_id),
+        )
+        self._conn.commit()
+
+    def list_terms_with_aliases(
+        self,
+        domain_tag: str,
+        language: str = "zh",
+        status: str = "active",
+    ) -> list[tuple[GlossaryTerm, list[GlossaryAlias]]]:
+        terms = self.list_terms(domain_tag=domain_tag, language=language, status=status)
+        return [(t, self.list_aliases(t.id)) for t in terms]
 
     def upsert_alias(
         self,
