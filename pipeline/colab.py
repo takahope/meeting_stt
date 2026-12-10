@@ -152,14 +152,14 @@ def run_colab_transcription(
                 )
                 for seg, wav_slice_path in slices
             ]
-            t0 = time.monotonic()
+            timed_engines = [_TimedEngine(eng) for eng in engine_list]
             engine_results = run_ensemble(
                 seg_audio_list,
-                engine_list,
+                timed_engines,
                 engine_prompts,
                 language,
             )
-            total_time = time.monotonic() - t0
+            engine_times = {t.name: t.seconds for t in timed_engines}
 
     # 組裝 RawAsr
     raw_segments: list[RawSegment] = []
@@ -190,13 +190,12 @@ def run_colab_transcription(
         )
 
     # 引擎後設資訊
-    n_engines = max(len(engine_list), 1)
     engines_info: dict[str, RawEngineInfo] = {}
     for eng in engine_list:
         engines_info[eng.name] = RawEngineInfo(
             model=getattr(eng, "_model_id", eng.name),
-            runtime=f"transformers (cuda)",
-            seconds=total_time / n_engines,
+            runtime="transformers (cuda)",
+            seconds=round(engine_times.get(eng.name, 0.0), 3),
         )
 
     raw_asr = RawAsr(
@@ -210,3 +209,30 @@ def run_colab_transcription(
 
     write_raw_asr(out_path, raw_asr)
     return out_path
+
+
+class _TimedEngine:
+    """包住 AsrEngine，累計 load/transcribe/release 耗時（每個引擎各自計時）。"""
+
+    def __init__(self, engine: Any) -> None:
+        self._engine = engine
+        self.seconds = 0.0
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._engine, attr)
+
+    def _timed(self, fn: Any, *args: Any) -> Any:
+        t0 = time.monotonic()
+        try:
+            return fn(*args)
+        finally:
+            self.seconds += time.monotonic() - t0
+
+    def load(self) -> None:
+        self._timed(self._engine.load)
+
+    def transcribe(self, *args: Any) -> Any:
+        return self._timed(self._engine.transcribe, *args)
+
+    def release(self) -> None:
+        self._timed(self._engine.release)

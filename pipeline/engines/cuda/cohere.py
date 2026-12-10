@@ -4,7 +4,11 @@
 特性：
 - 不支援詞彙偏置（``supports_biasing = False``）。
 - 重型 import（torch、transformers）延遲在 ``load()`` 內。
-- 若 HF 提供 word-level timestamps，回傳之；否則 words=None。
+- transformers 路徑沒有單字時間戳記（2026-12-10 Colab T4 實測：pipeline 的
+  ``return_timestamps="word"`` 不支援非 Whisper 模型），words 一律為 None；
+  （Colab 三個引擎都沒有逐字時間，``meeting import-raw`` 會走 timing fallback）。
+  呼叫方式沿用原 notebook 已驗證的
+  ``apply_transcription_request`` + ``generate``。
 - ``release()`` 釋放 GPU 記憶體（del model/processor + gc + cuda.empty_cache）。
 """
 
@@ -32,48 +36,48 @@ class CohereCudaEngine:
 
     name: str = "cohere"
     supports_biasing: bool = False
-    supports_word_timestamps: bool = True  # transformers pipeline 支援；若 HF 未提供則回傳 None
+    supports_word_timestamps: bool = False
 
     def __init__(self, model_id: str = DEFAULT_MODEL_ID) -> None:
         self._model_id = model_id
-        self._pipe: Any = None
+        self._model: Any = None
         self._processor: Any = None
+        self._profile: Any = None
 
     def load(self) -> None:
         """載入 Cohere Transcribe 2.0 模型（延遲 import torch/transformers）。"""
         import gc  # noqa: PLC0415
 
         import torch  # noqa: PLC0415
-        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline  # noqa: PLC0415
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor  # noqa: PLC0415
 
         from pipeline.engines.cuda._gpu_profile import get_gpu_profile  # noqa: PLC0415
 
         gc.collect()
-        torch.cuda.empty_cache() if torch.cuda.is_available() else None
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
-        profile = get_gpu_profile()
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        torch_dtype = profile.dtype
-
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(
-            self._model_id,
-            dtype=torch_dtype,
-            low_cpu_mem_usage=True,
-        )
-        model.to(device)
-
+        self._profile = get_gpu_profile()
         self._processor = AutoProcessor.from_pretrained(self._model_id)
-        self._pipe = pipeline(
-            "automatic-speech-recognition",
-            model=model,
-            tokenizer=self._processor.tokenizer,
-            feature_extractor=self._processor.feature_extractor,
-            torch_dtype=torch_dtype,
-            device=device,
-            return_timestamps="word",
-            chunk_length_s=30,
+        self._model = AutoModelForSpeechSeq2Seq.from_pretrained(
+            self._model_id,
+            dtype=self._profile.dtype,
+            device_map="auto",
         )
-        self._profile = profile
+
+    def _generate(self, inputs: Any) -> Any:
+        """呼叫 generate；cuDNN 引擎不相容時改用 PyTorch 原生核心重試（沿用原 notebook）。"""
+        import torch  # noqa: PLC0415
+
+        try:
+            with torch.inference_mode():
+                return self._model.generate(**inputs)
+        except RuntimeError as exc:
+            msg = str(exc).lower()
+            if "unable to find an engine" in msg or "cudnn" in msg:
+                with torch.backends.cudnn.flags(enabled=False), torch.inference_mode():
+                    return self._model.generate(**inputs)
+            raise
 
     def transcribe(
         self,
@@ -81,56 +85,49 @@ class CohereCudaEngine:
         prompt: EnginePrompt | None,
         language: str | None,
     ) -> list[EngineResult]:
-        """對所有 Segment 進行轉錄（cohere 不使用 prompt）。"""
-        # prompt 忽略（cohere 不支援詞彙注入）
-        results: list[EngineResult] = []
-        generate_kwargs: dict[str, Any] = {}
-        if language:
-            generate_kwargs["language"] = language
+        """以批次轉錄所有 Segment（cohere 不使用 prompt）。"""
+        import torch  # noqa: PLC0415
 
-        for seg in segments:
+        batch_size = max(1, int(getattr(self._profile, "cohere_bs", 1)))
+        results: dict[int, EngineResult] = {}
+        for start in range(0, len(segments), batch_size):
+            batch = segments[start : start + batch_size]
+            paths = [str(seg.wav_path) for seg in batch]
+            inputs = outputs = None
             try:
-                out = self._pipe(
-                    seg.wav_path,
-                    generate_kwargs=generate_kwargs,
-                    batch_size=self._profile.cohere_bs,
+                req_kwargs = {"language": [language] * len(paths)} if language else {}
+                inputs = self._processor.apply_transcription_request(paths, **req_kwargs).to(
+                    self._model.device, dtype=self._model.dtype
                 )
-                text: str | None = (out.get("text") or "").strip() or None
-                # 嘗試取 word-level timestamps
-                words_raw = out.get("chunks") or []
-                word_tokens = None
-                if words_raw:
-                    from pipeline.models import WordToken  # noqa: PLC0415
-                    word_tokens = [
-                        WordToken(
-                            word=w.get("text", ""),
-                            start=float(w["timestamp"][0]) if w.get("timestamp") and w["timestamp"][0] is not None else 0.0,
-                            end=float(w["timestamp"][1]) if w.get("timestamp") and w["timestamp"][1] is not None else 0.0,
-                        )
-                        for w in words_raw
-                        if isinstance(w, dict)
-                    ]
-                results.append(EngineResult(segment_id=seg.segment_id, text=text, words=word_tokens, error=None))
+                outputs = self._generate(inputs)
+                decode_kwargs: dict[str, Any] = {"skip_special_tokens": True}
+                if "audio_chunk_index" in inputs:
+                    decode_kwargs["audio_chunk_index"] = inputs["audio_chunk_index"]
+                decoded = self._processor.decode(outputs, **decode_kwargs)
+                if isinstance(decoded, str):
+                    decoded = [decoded]
+                for seg, txt in zip(batch, decoded):
+                    text = str(txt).strip() or None
+                    results[seg.segment_id] = EngineResult(seg.segment_id, text, None, None)
             except Exception as exc:  # noqa: BLE001
-                results.append(EngineResult(segment_id=seg.segment_id, text=None, words=None, error=str(exc)))
-
-        return results
+                for seg in batch:
+                    results[seg.segment_id] = EngineResult(seg.segment_id, None, None, str(exc))
+            finally:
+                del inputs, outputs
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+        return [results[seg.segment_id] for seg in segments]
 
     def release(self) -> None:
-        """釋放 GPU 記憶體（del model + gc + cuda.empty_cache）。"""
+        """釋放 GPU 記憶體（del model/processor + gc + cuda.empty_cache）。"""
         import gc  # noqa: PLC0415
 
-        if self._pipe is not None:
-            if hasattr(self._pipe, "model"):
-                del self._pipe.model
-            del self._pipe
-            self._pipe = None
-        if self._processor is not None:
-            del self._processor
-            self._processor = None
+        self._model = None
+        self._processor = None
         gc.collect()
         try:
             import torch  # noqa: PLC0415
+
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
         except ImportError:
