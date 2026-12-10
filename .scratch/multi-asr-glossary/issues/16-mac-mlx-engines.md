@@ -10,3 +10,4 @@
 
 - [ ] Mac 冒煙測試（`pytest -m mac`）跑完三 Engine + 說話者辨識 + import 後段
 - [ ] 依 M0 結論移除或保留 pyannote 3.x 版本上限，並記錄理由
+- [ ] `meeting_pipeline.py` 改用 `pipeline.cli.add_llm_args`／`resolve_llm_args`，移除重複的 LLM／隱私參數解析（ticket 04 只在新 CLI 使用共用 helper）

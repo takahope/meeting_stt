@@ -394,8 +394,10 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             f"proportional={timing_counts['proportional']}"
         )
 
-    # 結束碼：1 if summary failed, else 0
-    if summary_status == "failed":
+    # 結束碼（spec §10.1）：輸出已保留但有部分失敗（總結失敗、任一 Engine 有失敗段落、
+    # 或有 Segment 因無可用文字而略過）→ 1；全部成功 → 0
+    any_engine_failed = any(s["segments_failed"] > 0 for s in engine_stats.values())
+    if summary_status == "failed" or any_engine_failed or segments_skipped > 0:
         return 1
     return 0
 

@@ -151,8 +151,8 @@ def test_import_raw_display_names_applied(tmp_path: Path):
 def test_import_raw_timing_engine_fallback(tmp_path: Path):
     """Timing Engine 失敗時改用 ensemble 第一個有文字的 Engine，結束碼 1（部分失敗回報）。
 
-    此測試中 cohere 失敗（有 error），breeze 有文字 → 使用 breeze，結束碼 0（無 summary，
-    無其他失敗）。實際 fallback 路徑由 _pick_segment_text 控制。
+    此測試中 cohere 失敗（有 error），breeze 有文字 → 使用 breeze 輸出；cohere 失敗屬於
+    部分失敗，依 spec §10.1 結束碼為 1。實際 fallback 路徑由 _pick_segment_text 控制。
     """
     segs = [
         RawSegment(
@@ -184,8 +184,8 @@ def test_import_raw_timing_engine_fallback(tmp_path: Path):
         ]
     )
 
-    # cohere 有 error 但 breeze 有文字 → 有輸出
-    assert code == 0
+    # cohere 有 error 但 breeze 有文字 → 有輸出，部分失敗回報 1
+    assert code == 1
     assert (out_dir / "meeting.srt").exists()
 
 
@@ -505,3 +505,41 @@ def test_import_raw_multiple_segments_with_capsys(tmp_path: Path, capsys):
     assert obj["segments"]["used"] == 3
     assert obj["segments"]["skipped"] == 0
     assert code == 0
+
+
+def test_import_raw_partial_engine_failure_exit1(tmp_path: Path):
+    """spec §10.1：部分 Engine 失敗但已輸出 → 結束碼 1。"""
+    seg = RawSegment(
+        segment_id=1,
+        start=0.0,
+        end=5.0,
+        speaker="SPEAKER_00",
+        results={
+            "cohere": RawEngineResult(
+                text="我們確認",
+                words=[RawWordResult(word="我們", start=0.5, end=1.0)],
+                error=None,
+            ),
+            "qwen3": RawEngineResult(text=None, words=None, error="timeout"),
+        },
+    )
+    raw_path = _write_fixture(tmp_path, _make_raw_asr(segments=[seg]))
+    out_dir = tmp_path / "out"
+    code = main(["import-raw", str(raw_path), "--output-dir", str(out_dir), "--no-summary"])
+    assert code == 1
+    assert (out_dir / "meeting.srt").exists()
+
+
+def test_import_raw_skipped_segment_exit1(tmp_path: Path):
+    """有 Segment 因所有 Engine 失敗而略過、其餘成功 → 結束碼 1。"""
+    ok = _make_raw_asr().segments[0]
+    dead = RawSegment(
+        segment_id=2,
+        start=6.0,
+        end=9.0,
+        speaker="SPEAKER_01",
+        results={"cohere": RawEngineResult(text=None, words=None, error="boom")},
+    )
+    raw_path = _write_fixture(tmp_path, _make_raw_asr(segments=[ok, dead]))
+    code = main(["import-raw", str(raw_path), "--output-dir", str(tmp_path / "out"), "--no-summary"])
+    assert code == 1
