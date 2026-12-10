@@ -29,3 +29,5 @@ meeting_pipeline.egg-info/
 
 # Claude Code worktree
 .claude/worktrees/
+build/
+dist/

@@ -477,6 +477,25 @@ def project_raw_asr(
     timing_engine: str,
     fused_texts: dict[int, str],
 ) -> list[AlignedWord]:
+    """同 `project_raw_asr_with_report`，只回傳 AlignedWord 清單。"""
+    words, _ = project_raw_asr_with_report(raw_asr, timing_engine, fused_texts)
+    return words
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentTimingReport:
+    """單一 Segment 的計時投影方式，供引擎比對報告標記退回情形。"""
+
+    segment_id: int
+    method: str  # "aligned" | "proportional"
+    ratio: float
+
+
+def project_raw_asr_with_report(
+    raw_asr: RawAsr,
+    timing_engine: str,
+    fused_texts: dict[int, str],
+) -> tuple[list[AlignedWord], list[SegmentTimingReport]]:
     """從 RawAsr 與融合文字字典建立全部 AlignedWord，直接交給 `aligner.chunk_subtitles`。
 
     對每個 Segment 呼叫 `project_timing`，把結果的 WordToken 加上 Segment 的 Speaker Label。
@@ -490,6 +509,7 @@ def project_raw_asr(
         按時間排序的 AlignedWord 清單。
     """
     aligned: list[AlignedWord] = []
+    reports: list[SegmentTimingReport] = []
 
     for seg in raw_asr.segments:
         fused_text = fused_texts.get(seg.segment_id)
@@ -512,6 +532,9 @@ def project_raw_asr(
             segment_end=seg.end,
             language=raw_asr.language,
         )
+        reports.append(
+            SegmentTimingReport(seg.segment_id, projection.method, projection.ratio)
+        )
 
         for w in projection.words:
             aligned.append(
@@ -525,4 +548,4 @@ def project_raw_asr(
 
     # 按時間排序（通常已有序，但防禦性排序）
     aligned.sort(key=lambda w: (w.start, w.end))
-    return aligned
+    return aligned, reports

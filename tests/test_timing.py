@@ -35,6 +35,7 @@ from pipeline.timing import (
     _proportional_projection,
     _split_into_raw_tokens,
     project_raw_asr,
+    project_raw_asr_with_report,
     project_timing,
 )
 
@@ -410,6 +411,14 @@ class TestProjectRawAsr:
         aligned = project_raw_asr(raw_asr, "nonexistent_engine", fused)
         # 應退回比例分配，但仍有輸出
         assert len(aligned) > 0
+
+    def test_report_flags_proportional_fallback_per_segment(self) -> None:
+        raw_asr = _make_raw_asr_two_speakers()
+        fused = {1: "今天開會討論", 2: "資安署防護基準"}
+        words, reports = project_raw_asr_with_report(raw_asr, "nonexistent_engine", fused)
+        assert words == project_raw_asr(raw_asr, "nonexistent_engine", fused)
+        assert [r.segment_id for r in reports] == [1, 2]
+        assert {r.method for r in reports} == {"proportional"}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
