@@ -4,7 +4,7 @@
 
 **Blocked by:** 17（共用 `normalize_for_compare`）、19（`list` 待確認篩選；可平行，最後合併）
 
-**Status:** open
+**Status:** done
 
 **決策來源：** 2026-12-11 grilling Q2、Q3、Q7、Q8、Q9、Q12、Q15、Q16、Q17。
 
@@ -39,13 +39,28 @@
 - README 註明來源與授權。
 
 ## 驗收
-- [ ] 兩個引擎都把「資安署」聽成「治安署」→ 別名自動升級（治安署不是常見詞、3 字）
-- [ ] 只有一個引擎、一份 gold → 列為 pending(not_enough_observations)
-- [ ] 「治安」→「資安」即使多引擎也 pending(common_word 或 too_short)
-- [ ] 同一份 gold 重跑：觀察數不變、無重複升級
-- [ ] 詞典下載失敗 → pending(dict_unavailable)，其餘照常寫入未驗證別名
-- [ ] `--terms-only` 過濾口語改寫
-- [ ] 無 `--reference` 的既有 learn 測試全數通過
+- [x] 兩個引擎都把「資安署」聽成「治安署」→ 別名自動升級（治安署不是常見詞、3 字）
+- [x] 只有一個引擎、一份 gold → 列為 pending(not_enough_observations)
+- [x] 「治安」→「資安」即使多引擎也 pending(common_word 或 too_short)
+- [x] 同一份 gold 重跑：觀察數不變、無重複升級
+- [x] 詞典下載失敗 → pending(dict_unavailable)，其餘照常寫入未驗證別名
+- [x] `--terms-only` 過濾口語改寫
+- [x] 無 `--reference` 的既有 learn 測試全數通過
+
+## 實作摘要
+
+新增檔案：
+- `pipeline/glossary/migrations/local/002_alias_observations.sql`：`alias_observations` 表，UNIQUE(alias_text, canonical_term, domain_tag, recording_hash, engine)，INSERT OR IGNORE 語意。
+- `pipeline/glossary/common_words.py`：下載 jieba 兩個固定 commit 詞典，驗證 sha256，建常見詞 set；`is_common_word(text) -> bool | None`；下載器可注入，測試不連網。
+
+修改檔案：
+- `pipeline/glossary/repo.py`：`JobRepo` 新增 `add_alias_observation` / `count_alias_observations` 抽象方法；`_SqliteJobRepo` 實作（使用 002 migration）。
+- `pipeline/glossary/learn.py`：新增 `ReferenceLearnReport`、`PromotedAlias`、`PendingAlias` 資料結構；`run_learn_from_reference` 函式（逐引擎 diff + 自動升級判斷）。
+- `pipeline/cli/__init__.py`：`_build_learn_parser` 加入 `--reference` / `--terms-only` 旗標，位置參數改名為 `input_path`；`_run_learn` 新增 `--reference` 分支（呼叫 `run_learn_from_reference`）。
+- `README.md`：新增「用正確稿學習（--reference）」章節，含守門規則與詞典說明。
+- `CLAUDE.md`：Commands 新增 `meeting learn ... --reference` 範例行。
+
+測試：`tests/test_ticket18_learn_reference.py`（19 個新測試，全數通過）。
 
 ## 固定來源（2026-12-11 查得）
 | 檔案 | URL | sha256 | 大小 |

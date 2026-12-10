@@ -248,6 +248,50 @@ meeting glossary --url $G --domain 資安 promote SoIC             # candidate �
 - **太短的新詞不自動學**：沒有對應的既有標準詞、而且只是 2 個中文字的修改，不會自動建檔，以免誤改其他句子（例如把「手機和電腦」改成「手稽核電腦」）。這類詞請用 `meeting glossary add` 手動新增。
 - **重跑沒關係**：同一份定稿重跑 `learn` 不會重複寫入。
 
+### 用正確稿學習（--reference）
+
+若你有一份人工確認的正確逐字稿（gold），除了量測外，還可以讓詞庫自動從各引擎的「誤聽」中挖別名：
+
+```bash
+meeting learn raw_asr.json \
+  --reference gold.txt \
+  --glossary-url $G \
+  --domain 資安
+```
+
+這個指令會：
+1. 以正規化後的 gold 文字為基準，逐引擎做字元 diff，找出各引擎的誤聽片段。
+2. 把符合條件的別名寫入詞庫（`is_verified=0`，來源標記 `reference_diff`）。
+3. 在本機觀察紀錄中記錄每個別名被哪個引擎、哪份 gold 見到過。
+4. 若同一別名在同一份 gold 被 ≥ 2 個引擎誤聽，**或**在 ≥ 2 份不同 gold 見到，則自動升級（`is_verified=1`）。
+
+#### 自動升級守門規則
+
+以下任一條件成立時，不自動升級（留待人工 `verify-alias`）：
+
+| 原因碼 | 說明 |
+|---|---|
+| `too_short` | 別名長度 ≤ 2 字（單字或兩字組合，邊界不可靠） |
+| `common_word` | 別名在常見詞詞典中（見下方） |
+| `dict_unavailable` | 詞典下載失敗或雜湊不符（網路問題時） |
+| `not_enough_observations` | 目前只有 1 個引擎 × 1 份 gold |
+
+#### 常見詞詞典
+
+詞典來源（MIT 授權）：
+
+| 檔案 | 來源 |
+|---|---|
+| `dict.txt.big` | [fxsjy/jieba](https://github.com/fxsjy/jieba)（固定 commit） |
+| `dict.txt` | [ldkrsi/jieba-zh_TW](https://github.com/ldkrsi/jieba-zh_TW)（固定 commit） |
+
+首次執行時自動下載到 `~/.cache/meeting_stt/dicts/`（可用環境變數 `MEETING_DICT_DIR` 覆寫）；
+下載後以 sha256 驗證，不合則視為不可用（報告中以 `dict_unavailable` 標記）。
+
+#### --terms-only 旗標
+
+若正確稿非逐字稿（例如摘要），加 `--terms-only` 只收「專業詞層級」差異：音韻相近，且 corrected 一側是詞庫已有詞或含英文／數字。
+
 ### 用正確稿量測
 
 若你有一份人工確認的正確逐字稿（gold），可以用 `meeting eval` 量測各轉錄引擎的字元錯誤率（CER）與詞庫專業詞命中率：

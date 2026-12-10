@@ -31,6 +31,7 @@ meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--s
 meeting summarize out/meeting_transcript.md [--summary-llm SPEC] [--local-only]
 meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary] [--engines cohere,breeze,qwen3] [--timing-engine cohere] [--diarization nemotron3] [--engine-concurrency 3] [--asr-prompts asr_prompts.json] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]  # Mac 多引擎路徑（ticket 16）
 meeting learn out/meeting_transcript.md [--json] [--glossary-url URL] [--jobs-db PATH] [--domain 資安] [--job-id UUID]  # 軌道 B 人工回寫（ticket 14）
+meeting learn raw_asr.json --reference gold.txt [--terms-only] [--json] [--glossary-url URL] [--jobs-db PATH] [--domain 資安]  # 從正確稿挖別名（ticket 18）
 meeting eval raw_asr.json --reference gold.txt [--transcript X_transcript.md | --job-id UUID] [--glossary-url URL] [--jobs-db PATH] [--domain 資安] [--json] [--output PATH]  # 正確稿量測 CER 與命中率（ticket 17）
 meeting serve [--host 127.0.0.1] [--port 8765] [--glossary-url URL] [--jobs-db sqlite:///path] [--config TOML] [--domain 資安] [--jobs-base-dir DIR]  # HTTP 審閱 API（ticket 15；需 pip install -e ".[serve]"）
 meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli

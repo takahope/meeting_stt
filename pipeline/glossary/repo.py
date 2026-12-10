@@ -339,6 +339,43 @@ class JobRepo(ABC):
         """
 
     @abstractmethod
+    def add_alias_observation(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+        recording_hash: str,
+        engine: str,
+    ) -> None:
+        """記錄一筆別名觀察（INSERT OR IGNORE，同一份 gold 重跑不重複計數）。
+
+        Args:
+            alias_text:     誤聽別名（原文片段）。
+            canonical_term: 對應標準詞。
+            domain_tag:     領域標籤。
+            recording_hash: gold 正規化文字的 sha256（hex）。
+            engine:         引擎名稱。
+        """
+
+    @abstractmethod
+    def count_alias_observations(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+    ) -> tuple[int, int]:
+        """回傳 (distinct_engines_count, distinct_recording_hash_count)。
+
+        Args:
+            alias_text:     誤聽別名。
+            canonical_term: 標準詞。
+            domain_tag:     領域標籤。
+
+        Returns:
+            (不同引擎數, 不同錄音雜湊數)
+        """
+
+    @abstractmethod
     def close(self) -> None:
         """關閉連線。"""
 
@@ -1157,6 +1194,43 @@ class _SqliteJobRepo(JobRepo):
             (job_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def add_alias_observation(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+        recording_hash: str,
+        engine: str,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO alias_observations
+                (alias_text, canonical_term, domain_tag, recording_hash, engine)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (alias_text, canonical_term, domain_tag, recording_hash, engine),
+        )
+        self._conn.commit()
+
+    def count_alias_observations(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+    ) -> tuple[int, int]:
+        row = self._conn.execute(
+            """
+            SELECT COUNT(DISTINCT engine) AS distinct_engines,
+                   COUNT(DISTINCT recording_hash) AS distinct_recordings
+              FROM alias_observations
+             WHERE alias_text=? AND canonical_term=? AND domain_tag=?
+            """,
+            (alias_text, canonical_term, domain_tag),
+        ).fetchone()
+        if row is None:
+            return (0, 0)
+        return (row[0], row[1])
 
     def close(self) -> None:
         self._conn.close()

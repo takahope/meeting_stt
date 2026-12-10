@@ -1,9 +1,15 @@
 """
-軌道 B 人工回寫模組（Ticket 14）。
+軌道 B 人工回寫模組（Ticket 14）與從正確稿學習模組（Ticket 18）。
 
-解析人工修改後的 ``_transcript.md``，依 Segment 對齊 LLM 校正稿做 diff，
-過濾長度（>12 字）與贅詞，寫入已驗證別名或新增 candidate 標準詞，
-priority_weight+0.5。
+軌道 B（``run_learn`` / ``run_learn_from_text``）：
+  解析人工修改後的 ``_transcript.md``，依 Segment 對齊 LLM 校正稿做 diff，
+  過濾長度（>12 字）與贅詞，寫入已驗證別名或新增 candidate 標準詞，
+  priority_weight+0.5。
+
+正確稿學習（``run_learn_from_reference``，Ticket 18）：
+  讀取 raw_asr.json 的各引擎原始稿，逐引擎與 gold 正確稿做字元 diff，
+  挖出誤聽別名寫入詞庫（先列未驗證），以本機觀察紀錄判斷自動升級。
+  常見詞、兩字以下、詞典不可用一律留待人工 ``verify-alias``。
 
 反目標（spec §3）：
 - 共用詞庫絕不寫入任何逐字稿內容（上下文片段不超過 12 字）。
@@ -14,6 +20,7 @@ priority_weight+0.5。
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 import unicodedata
@@ -694,4 +701,364 @@ def run_learn(
         skipped=report.skipped,
         exit_code=report.exit_code,
     )
+    return report
+
+
+# ── 從正確稿學習（Ticket 18）─────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class PromotedAlias:
+    """自動升級的別名記錄。"""
+
+    alias_text: str
+    canonical_term: str
+
+
+@dataclass(frozen=True)
+class PendingAlias:
+    """待人工審閱的別名記錄（含原因碼）。"""
+
+    alias_text: str
+    canonical_term: str
+    reason: str  # "common_word" | "too_short" | "dict_unavailable" | "not_enough_observations"
+
+
+@dataclass
+class ReferenceLearnReport:
+    """從正確稿學習的回報。"""
+
+    raw_asr_path: str
+    gold_path: str
+    added_aliases: list[AliasResult] = field(default_factory=list)
+    new_terms: list[str] = field(default_factory=list)
+    skipped: list[SkippedChange] = field(default_factory=list)
+    promoted: list[PromotedAlias] = field(default_factory=list)
+    pending: list[PendingAlias] = field(default_factory=list)
+    exit_code: int = 0
+
+    def to_json(self) -> dict[str, Any]:
+        """序列化為 JSON 可用字典（供 --json 輸出）。"""
+        return {
+            "raw_asr_path": self.raw_asr_path,
+            "gold_path": self.gold_path,
+            "added_aliases": [
+                {
+                    "alias_text": a.alias_text,
+                    "canonical_term": a.canonical_term,
+                    "term_id": a.term_id,
+                    "action": a.action,
+                    "is_new_term": a.is_new_term,
+                }
+                for a in self.added_aliases
+            ],
+            "new_terms": self.new_terms,
+            "skipped": [
+                {
+                    "wrong_span": s.wrong_span,
+                    "corrected_span": s.corrected_span,
+                    "reason": s.reason,
+                }
+                for s in self.skipped
+            ],
+            "promoted": [
+                {"alias_text": p.alias_text, "canonical_term": p.canonical_term}
+                for p in self.promoted
+            ],
+            "pending": [
+                {
+                    "alias_text": p.alias_text,
+                    "canonical_term": p.canonical_term,
+                    "reason": p.reason,
+                }
+                for p in self.pending
+            ],
+            "exit_code": self.exit_code,
+        }
+
+
+def _gold_recording_hash(gold_norm: str) -> str:
+    """計算 gold 正規化文字的 sha256（hex）。"""
+    return hashlib.sha256(gold_norm.encode("utf-8")).hexdigest()
+
+
+def _process_reference_pair(
+    wrong: str,
+    corrected: str,
+    engine: str,
+    domain: str,
+    language: str,
+    created_by: str,
+    glossary_repo: "GlossaryRepo",
+    job_repo: "JobRepo",
+    report: "ReferenceLearnReport",
+    recording_hash: str,
+    terms_only: bool,
+) -> None:
+    """處理單筆通過過濾的 (wrong, corrected) 配對，執行詞庫回寫（reference_diff 來源）。
+
+    ``terms_only`` 模式下，額外要求 corrected 一側是詞庫已有詞，或含英文／數字；
+    且 wrong 與 corrected 音韻相似（與 learn 相同門檻）。
+    """
+    # terms_only 額外過濾
+    if terms_only:
+        in_glossary = glossary_repo.get_term_by_canonical(corrected, domain, language) is not None
+        if not in_glossary and not _has_english_or_number(corrected):
+            report.skipped.append(
+                SkippedChange(wrong, corrected, "--terms-only：corrected 非詞庫詞亦非英數詞")
+            )
+            return
+        if compute_phonetic_similarity(wrong, corrected) < _MIN_PHONETIC_SIM_NEW_TERM:
+            report.skipped.append(
+                SkippedChange(wrong, corrected, "--terms-only：音韻相似度不足")
+            )
+            return
+
+    existing_term = glossary_repo.get_term_by_canonical(corrected, domain, language)
+    is_new_term = False
+
+    if existing_term is not None:
+        term_id = existing_term.id
+        alias_pinyin = "".join(to_syllables(wrong))
+        # upsert：source='reference_diff', is_verified=0，不降級已存在的已驗證別名
+        glossary_repo.upsert_alias(
+            term_id,
+            wrong,
+            "reference_diff",
+            alias_pinyin=alias_pinyin,
+            confidence_score=0.9,
+            is_verified=0,
+            created_by=created_by,
+        )
+        action = "upserted"
+    else:
+        # 潛在新專有名詞
+        is_candidate = (
+            _has_english_or_number(corrected)
+            or compute_phonetic_similarity(wrong, corrected) >= _MIN_PHONETIC_SIM_NEW_TERM
+        )
+        if not is_candidate:
+            report.skipped.append(SkippedChange(wrong, corrected, "非同音/近音改寫，拼音相似度不足"))
+            return
+        if not _is_safe_new_alias(wrong, corrected):
+            report.skipped.append(
+                SkippedChange(
+                    wrong,
+                    corrected,
+                    "詞邊界不明確，不自動建檔；請以 meeting glossary add 手動新增",
+                )
+            )
+            return
+
+        # 建立新詞條（status='candidate'）
+        corrected_pinyin = to_pinyin(corrected)
+        term_id = glossary_repo.add_term(
+            corrected,
+            domain,
+            language,
+            phonetic_pinyin=corrected_pinyin,
+            description="",
+            priority_weight=1.0 + _NEW_TERM_PRIORITY_BUMP,
+            status="candidate",
+            created_by=created_by,
+        )
+        is_new_term = True
+        report.new_terms.append(corrected)
+
+        alias_pinyin = "".join(to_syllables(wrong))
+        glossary_repo.upsert_alias(
+            term_id,
+            wrong,
+            "reference_diff",
+            alias_pinyin=alias_pinyin,
+            confidence_score=0.9,
+            is_verified=0,
+            created_by=created_by,
+        )
+        action = "added"
+
+    # 記錄觀察
+    try:
+        job_repo.add_alias_observation(wrong, corrected, domain, recording_hash, engine)
+    except Exception:
+        pass
+
+    report.added_aliases.append(
+        AliasResult(
+            alias_text=wrong,
+            canonical_term=corrected,
+            term_id=term_id,
+            action=action,
+            is_new_term=is_new_term,
+        )
+    )
+
+
+def run_learn_from_reference(
+    raw_asr: "Any",
+    gold_text: str,
+    glossary_repo: "GlossaryRepo",
+    job_repo: "JobRepo",
+    *,
+    domain: str = "general",
+    language: str = "zh",
+    created_by: str = "system",
+    raw_asr_path: str = "",
+    gold_path: str = "",
+    terms_only: bool = False,
+    dict_dir: "Path | None" = None,
+    downloader: "Any | None" = None,
+    expected_hashes: "dict[str, str] | None" = None,
+) -> "ReferenceLearnReport":
+    """從正確稿挖掘各引擎誤聽別名，寫入詞庫並判斷自動升級。
+
+    Args:
+        raw_asr:          已解析的 RawAsr 物件（含各引擎 Segment 文字）。
+        gold_text:        人工確認的正確逐字稿（原始文字，尚未正規化）。
+        glossary_repo:    共用詞庫 Repository。
+        job_repo:         本機任務 Repository。
+        domain:           領域標籤（預設 ``'general'``）。
+        language:         語言（預設 ``'zh'``）。
+        created_by:       建立者帳號。
+        raw_asr_path:     raw_asr.json 路徑字串（供記錄用）。
+        gold_path:        gold 正確稿路徑字串（供記錄用）。
+        terms_only:       True → 只收「專業詞層級」差異（音韻相近 + corrected 是詞庫詞或含英數）。
+        dict_dir:         常見詞詞典快取目錄（測試用覆寫）。
+        downloader:       下載函式（測試用注入）。
+        expected_hashes:  雜湊覆寫（測試用）。
+
+    Returns:
+        ReferenceLearnReport — 包含回寫結果、升級結果與跳過記錄。
+    """
+    from pipeline.glossary.normalize import normalize_for_compare  # noqa: PLC0415
+    from pipeline.glossary.common_words import is_common_word  # noqa: PLC0415
+
+    report = ReferenceLearnReport(raw_asr_path=raw_asr_path, gold_path=gold_path)
+
+    gold_norm = normalize_for_compare(gold_text)
+    recording_hash = _gold_recording_hash(gold_norm)
+
+    canonical_terms = [
+        t.canonical_term
+        for t in glossary_repo.list_terms(domain_tag=domain, language=language)
+    ]
+
+    # 收集各引擎的串接文字
+    engine_texts: dict[str, str] = {}
+    for seg in raw_asr.segments:
+        for engine_name, result in seg.results.items():
+            if result.text:
+                engine_texts.setdefault(engine_name, "")
+                if engine_texts[engine_name]:
+                    engine_texts[engine_name] += " "
+                engine_texts[engine_name] += result.text
+
+    # 逐引擎做字元 diff
+    # 追蹤本次挖到的 (wrong, corrected) 組合（避免同一組合對多引擎重複 added_aliases）
+    seen_pairs: set[tuple[str, str]] = set()
+
+    for engine_name, engine_concat in engine_texts.items():
+        engine_norm = normalize_for_compare(engine_concat)
+        spans = extract_diff_spans(engine_norm, gold_norm)
+
+        for span in spans:
+            wrong, corrected, _ = refine_span(engine_norm, gold_norm, span, canonical_terms)
+
+            # 建一個臨時 LearnReport 物件只用來收集跳過記錄
+            tmp_report = LearnReport(job_id="", transcript_path="")
+            if _filter_pair(wrong, corrected, tmp_report):
+                report.skipped.extend(tmp_report.skipped)
+                continue
+
+            # 若此 (wrong, corrected) 本次已寫入別名，只需補觀察記錄
+            pair_key = (wrong, corrected)
+            if pair_key in seen_pairs:
+                try:
+                    job_repo.add_alias_observation(wrong, corrected, domain, recording_hash, engine_name)
+                except Exception:
+                    pass
+                continue
+
+            seen_pairs.add(pair_key)
+            _process_reference_pair(
+                wrong,
+                corrected,
+                engine_name,
+                domain,
+                language,
+                created_by,
+                glossary_repo,
+                job_repo,
+                report,
+                recording_hash,
+                terms_only,
+            )
+
+    # 自動升級判斷（對本次所有成功寫入的別名）
+    # 先收集唯一的 (alias_text, canonical_term) 組合
+    written_pairs: set[tuple[str, str]] = {
+        (a.alias_text, a.canonical_term) for a in report.added_aliases
+    }
+
+    # 取得常見詞詞典（一次性，傳入注入參數）
+    dict_ok: bool | None = True  # True = 可用；None = 不可用
+    # 先 probe：查一個必然不是常見詞的字元以確認詞典狀態
+    _probe = is_common_word(
+        "___probe___",
+        dict_dir=dict_dir,
+        downloader=downloader,
+        expected_hashes=expected_hashes,
+    )
+    if _probe is None:
+        dict_ok = None
+
+    for alias_text, canonical_term in written_pairs:
+        # 守門條件 1：別名長度 ≤ 2
+        if len(alias_text) <= 2:
+            report.pending.append(PendingAlias(alias_text, canonical_term, "too_short"))
+            continue
+
+        # 守門條件 2：詞典不可用
+        if dict_ok is None:
+            report.pending.append(PendingAlias(alias_text, canonical_term, "dict_unavailable"))
+            continue
+
+        # 守門條件 3：別名是常見詞
+        common = is_common_word(
+            alias_text,
+            dict_dir=dict_dir,
+            downloader=downloader,
+            expected_hashes=expected_hashes,
+        )
+        if common is None:
+            report.pending.append(PendingAlias(alias_text, canonical_term, "dict_unavailable"))
+            continue
+        if common:
+            report.pending.append(PendingAlias(alias_text, canonical_term, "common_word"))
+            continue
+
+        # 守門條件 4：觀察數不足（同 recording_hash distinct engine ≥ 2，或 distinct recording_hash ≥ 2）
+        try:
+            distinct_engines, distinct_recordings = job_repo.count_alias_observations(
+                alias_text, canonical_term, domain
+            )
+        except Exception:
+            distinct_engines, distinct_recordings = 0, 0
+
+        if distinct_engines >= 2 or distinct_recordings >= 2:
+            # 升級：設 is_verified=1
+            existing = glossary_repo.get_term_by_canonical(canonical_term, domain, language)
+            if existing is not None:
+                try:
+                    glossary_repo.verify_alias(existing.id, alias_text)
+                    report.promoted.append(PromotedAlias(alias_text, canonical_term))
+                except Exception:
+                    report.pending.append(
+                        PendingAlias(alias_text, canonical_term, "not_enough_observations")
+                    )
+        else:
+            report.pending.append(
+                PendingAlias(alias_text, canonical_term, "not_enough_observations")
+            )
+
     return report

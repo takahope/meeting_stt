@@ -796,13 +796,26 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.ArgumentParser":  # type: ignore[type-arg]
     p = sub.add_parser(
         "learn",
-        help="解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）",
+        help="解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）；"
+             "加 --reference 可從正確稿挖掘各引擎誤聽（Ticket 18）",
     )
     p.add_argument(
-        "transcript_path",
+        "input_path",
         type=Path,
-        metavar="TRANSCRIPT",
-        help="人工修改後的 *_transcript.md 路徑",
+        metavar="INPUT",
+        help="無 --reference：人工修改後的 *_transcript.md；"
+             "有 --reference：raw_asr.json 路徑",
+    )
+    p.add_argument(
+        "--reference",
+        type=Path,
+        metavar="GOLD.txt",
+        help="正確稿路徑（有此旗標時 INPUT 為 raw_asr.json，啟用從正確稿學習模式）",
+    )
+    p.add_argument(
+        "--terms-only",
+        action="store_true",
+        help="（搭配 --reference）只收「專業詞層級」差異：音韻相近且 corrected 是詞庫詞或含英數",
     )
     p.add_argument(
         "--json",
@@ -828,20 +841,25 @@ def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.Argument
     p.add_argument(
         "--job-id",
         metavar="UUID",
-        help="明確指定 job ID（若逐字稿無 <!-- meeting-job: ... --> 注釋時必填）",
+        help="（無 --reference）明確指定 job ID（若逐字稿無 <!-- meeting-job: ... --> 注釋時必填）",
     )
     return p
 
 
 def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") -> int:
-    """執行 ``meeting learn`` 軌道 B 回寫。"""
+    """執行 ``meeting learn`` 軌道 B 回寫，或從正確稿學習（--reference）。"""
     from pipeline.config import load_config
-    from pipeline.glossary.learn import run_learn
     from pipeline.glossary.repo import open_glossary_repo, open_job_repo
 
-    transcript: Path = args.transcript_path
-    if not transcript.is_file():
-        parser.error(f"找不到逐字稿：{transcript}")
+    input_path: Path = args.input_path
+    reference: "Path | None" = getattr(args, "reference", None)
+
+    if not input_path.is_file():
+        label = "raw_asr.json" if reference else "逐字稿"
+        parser.error(f"找不到{label}：{input_path}")
+
+    if reference is not None and not reference.is_file():
+        parser.error(f"找不到正確稿：{reference}")
 
     # 讀取設定檔
     try:
@@ -878,9 +896,6 @@ def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") ->
     # 解析 created_by
     created_by: str = getattr(config, "user", None) or "system"
 
-    # 明確 job_id（可覆寫逐字稿注釋）
-    explicit_job_id: str | None = getattr(args, "job_id", None)
-
     json_output: bool = getattr(args, "json_output", False)
 
     try:
@@ -893,6 +908,91 @@ def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") ->
     except Exception as exc:
         glossary_repo.close()
         parser.error(f"任務 Repository 開啟失敗：{exc}")
+
+    # ── 分支：有 --reference → 從正確稿學習（Ticket 18）─────────────────
+    if reference is not None:
+        from pipeline.glossary.learn import run_learn_from_reference  # noqa: PLC0415
+        from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+
+        terms_only: bool = getattr(args, "terms_only", False)
+
+        try:
+            raw_asr = read_raw_asr(input_path)
+        except RawAsrValidationError as exc:
+            glossary_repo.close()
+            job_repo.close()
+            parser.error(f"raw_asr.json schema 驗證失敗：{exc}")
+        except Exception as exc:
+            glossary_repo.close()
+            job_repo.close()
+            parser.error(f"raw_asr.json 讀取失敗：{exc}")
+
+        try:
+            gold_text = reference.read_text(encoding="utf-8")
+        except Exception as exc:
+            glossary_repo.close()
+            job_repo.close()
+            parser.error(f"正確稿讀取失敗：{exc}")
+
+        try:
+            ref_report = run_learn_from_reference(
+                raw_asr,
+                gold_text,
+                glossary_repo,
+                job_repo,
+                domain=domain,
+                language="zh",
+                created_by=created_by,
+                raw_asr_path=str(input_path),
+                gold_path=str(reference),
+                terms_only=terms_only,
+            )
+        except Exception as exc:
+            glossary_repo.close()
+            job_repo.close()
+            if json_output:
+                print(
+                    __import__("json").dumps({"error": str(exc), "exit_code": 1}),
+                    flush=True,
+                )
+            else:
+                print(f"錯誤：{exc}", file=sys.stderr)
+            return 1
+        finally:
+            try:
+                glossary_repo.close()
+            except Exception:
+                pass
+            try:
+                job_repo.close()
+            except Exception:
+                pass
+
+        if json_output:
+            import json as _json
+            print(_json.dumps(ref_report.to_json(), ensure_ascii=False), flush=True)
+        else:
+            n_added = len(ref_report.added_aliases)
+            n_promoted = len(ref_report.promoted)
+            n_pending = len(ref_report.pending)
+            n_skipped = len(ref_report.skipped)
+            print(
+                f"[正確稿學習] 完成：{n_added} 筆別名寫入，"
+                f"{n_promoted} 筆升級，{n_pending} 筆待審，{n_skipped} 筆跳過",
+                file=sys.stderr,
+            )
+            for p in ref_report.promoted:
+                print(f"  ↑ {p.alias_text!r} → {p.canonical_term!r}（已升級）", file=sys.stderr)
+            for p in ref_report.pending:
+                print(f"  ~ {p.alias_text!r} → {p.canonical_term!r}（{p.reason}）", file=sys.stderr)
+
+        return ref_report.exit_code
+
+    # ── 原路徑：軌道 B 人工回寫 ──────────────────────────────────────────
+    from pipeline.glossary.learn import run_learn  # noqa: PLC0415
+
+    transcript: Path = input_path
+    explicit_job_id: str | None = getattr(args, "job_id", None)
 
     try:
         report = run_learn(
