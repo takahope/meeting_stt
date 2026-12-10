@@ -8,6 +8,7 @@ output/
 *_transcript.md
 *_summary.md
 *_summary_*.md
+*_raw_asr.json
 *.tmp
 *.docx
 ~$*

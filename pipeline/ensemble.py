@@ -7,8 +7,13 @@
 若引擎拋錯，該引擎的所有 Segment 結果改為 ``error`` 欄位記錄錯誤訊息，
 其他引擎繼續執行。
 
-``engine_concurrency`` 參數接受但目前僅實作依序執行（= 1 的行為）。
-真正的多子程序 MLX 並行由 ticket 16 實作；此處提供 ``executor`` 介面作為插拔點。
+## engine_concurrency > 1（Mac 多子程序並行，ticket 16）
+
+``engine_concurrency > 1`` 時，每個引擎在獨立子程序執行（``subprocess.Popen``），
+結果以 JSON 暫存檔序列化後合併。Metal GPU 可同時服務多個程序，
+M0 實測三引擎並行節省約 37%（8.22 s → 5.28 s）。
+
+``engine_concurrency = 1``（預設）維持依序執行（非 Mac / 測試路徑）。
 
 ## 後處理
 
@@ -19,7 +24,12 @@
 
 from __future__ import annotations
 
+import json
+import sys
+import tempfile
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from pipeline.engines.base import AsrEngine, EnginePrompt, EngineResult, SegmentAudio
@@ -35,33 +45,171 @@ def run_ensemble(
     language: str | None,
     engine_concurrency: int = 1,
     executor: Callable[[list[AsrEngine], Any], Any] | None = None,
+    timings: dict[str, float] | None = None,
 ) -> dict[str, list[EngineResult]]:
     """以引擎組合對所有 Segment 進行轉錄，回傳各引擎的結果清單。
-
-    目前實作：依序執行所有引擎，``engine_concurrency > 1`` 與 ``executor`` 預留給
-    ticket 16（真正的 MLX 多子程序並行）。當前版本忽略 ``engine_concurrency > 1``
-    與 ``executor`` 並僅做依序執行。
 
     Args:
         segments:           所有待轉錄的 SegmentAudio 清單。
         engines:            引擎組合（AsrEngine 實例清單）。
         prompts:            依引擎 name 鍵入的提示詞；不在表中或值為 None 均不注入。
         language:           語言代碼（``"zh"``、``"en"``、``"ja"`` 或 None）。
-        engine_concurrency: 預留，目前忽略（依序執行）。
-        executor:           預留插拔點，目前忽略（依序執行）。
+        engine_concurrency: 並行子程序數（> 1 → Mac 子程序並行；= 1 → 依序執行）。
+        executor:           預留插拔點，目前忽略。
+        timings:            若提供，填入各引擎 load→transcribe→release 的耗時（秒）。
 
     Returns:
         ``{engine_name: [EngineResult, ...]}`` 字典；
         所有引擎都有條目，失敗引擎的結果以 ``error`` 記錄。
     """
+    if engine_concurrency > 1 and len(engines) > 1:
+        return _run_parallel(segments, engines, prompts, language, engine_concurrency, timings)
+
+    # 依序執行（engine_concurrency == 1 或只有單一引擎）
     results: dict[str, list[EngineResult]] = {}
     for engine in engines:
+        t0 = time.monotonic()
         results[engine.name] = _run_one_engine(
             engine,
             segments,
             prompts.get(engine.name),
             language,
         )
+        if timings is not None:
+            timings[engine.name] = time.monotonic() - t0
+    return results
+
+
+def _run_parallel(
+    segments: list[SegmentAudio],
+    engines: list[AsrEngine],
+    prompts: dict[str, EnginePrompt | None],
+    language: str | None,
+    max_workers: int,
+    timings: dict[str, float] | None = None,
+) -> dict[str, list[EngineResult]]:
+    """以子程序並行執行引擎（Mac 多子程序路徑，M0 §3）。
+
+    每個引擎在獨立子程序中執行，結果透過 JSON 暫存檔傳回。
+    最多同時起 ``max_workers`` 個子程序。
+    """
+    import subprocess  # noqa: PLC0415
+
+    results: dict[str, list[EngineResult]] = {}
+
+    with tempfile.TemporaryDirectory(prefix="ensemble_") as tmpdir:
+        tmp = Path(tmpdir)
+
+        # 序列化共用輸入（segments, prompts, language）
+        segs_data = [
+            {
+                "segment_id": s.segment_id,
+                "start": s.start,
+                "end": s.end,
+                "speaker": s.speaker,
+                "wav_path": str(s.wav_path),
+            }
+            for s in segments
+        ]
+        prompts_data: dict[str, str | None] = {
+            k: (v.text if v is not None else None)
+            for k, v in prompts.items()
+        }
+
+        # 準備各引擎的子程序任務
+        tasks: list[tuple[AsrEngine, Path]] = []  # (engine, result_json_path)
+        for engine in engines:
+            out_path = tmp / f"{engine.name}_result.json"
+            tasks.append((engine, out_path))
+
+        # 以滑動視窗控制並行度
+        active: list[tuple[AsrEngine, Path, Any]] = []  # (engine, out_path, proc)
+        pending = list(tasks)
+
+        def _launch(engine: AsrEngine, out_path: Path) -> Any:
+            """啟動單一引擎子程序。"""
+            engine_cls = type(engine).__module__ + "." + type(engine).__name__
+            engine_model_id = getattr(engine, "_model_id", None)
+            task_data = {
+                "engine_cls": engine_cls,
+                "engine_model_id": engine_model_id,
+                "segments": segs_data,
+                "prompt_text": prompts_data.get(engine.name),
+                "language": language,
+                "out_path": str(out_path),
+            }
+            task_json = tmp / f"{engine.name}_task.json"
+            task_json.write_text(json.dumps(task_data, ensure_ascii=False), encoding="utf-8")
+
+            worker_script = Path(__file__).parent / "_ensemble_worker.py"
+            # stderr 導向檔案而非 PIPE：模型下載進度條等大量輸出會塞滿管線緩衝區，
+            # 造成子程序阻塞、主程序 wait() 永遠等不到（死結）。
+            with open(tmp / f"{engine.name}_stderr.log", "wb") as err_f:
+                proc = subprocess.Popen(  # noqa: S603
+                    [sys.executable, str(worker_script), str(task_json)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_f,
+                )
+            return proc
+
+        # 啟動初始批次
+        while pending and len(active) < max_workers:
+            engine, out_path = pending.pop(0)
+            proc = _launch(engine, out_path)
+            active.append((engine, out_path, proc))
+
+        # 等待完成後補充
+        while active:
+            # 等第一個完成
+            engine, out_path, proc = active.pop(0)
+            proc.wait()
+            seconds_path = out_path.with_suffix(".seconds")
+            if timings is not None and seconds_path.is_file():
+                try:
+                    timings[engine.name] = float(seconds_path.read_text(encoding="utf-8"))
+                except ValueError:
+                    pass
+
+            # 讀取結果
+            if out_path.is_file():
+                try:
+                    raw = json.loads(out_path.read_text(encoding="utf-8"))
+                    results[engine.name] = [
+                        EngineResult(
+                            segment_id=r["segment_id"],
+                            text=r.get("text"),
+                            words=[
+                                WordToken(word=w["word"], start=w["start"], end=w["end"])
+                                for w in (r.get("words") or [])
+                            ] or None,
+                            error=r.get("error"),
+                        )
+                        for r in raw
+                    ]
+                except Exception as exc:  # noqa: BLE001
+                    _err = f"子程序結果讀取失敗：{exc}"
+                    results[engine.name] = [
+                        EngineResult(segment_id=s.segment_id, text=None, words=None, error=_err)
+                        for s in segments
+                    ]
+            else:
+                _log = tmp / f"{engine.name}_stderr.log"
+                _stderr = _log.read_text(encoding="utf-8", errors="replace")[-200:] if _log.is_file() else ""
+                _err = f"子程序未產生結果（exit {proc.returncode}）：{_stderr}"
+                results[engine.name] = [
+                    EngineResult(segment_id=s.segment_id, text=None, words=None, error=_err)
+                    for s in segments
+                ]
+
+            # 後處理（幻覺過濾 + OpenCC）
+            results[engine.name] = [_postprocess(r, language) for r in results[engine.name]]
+
+            # 補充下一個任務
+            if pending:
+                next_engine, next_path = pending.pop(0)
+                next_proc = _launch(next_engine, next_path)
+                active.append((next_engine, next_path, next_proc))
+
     return results
 
 

@@ -450,10 +450,12 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:  # type: ignore[type-arg]
     p = sub.add_parser(
         "transcribe",
-        help="單引擎轉錄（mlx-whisper + pyannote；多引擎路徑在票號 16 實作）",
+        help="多引擎轉錄（Mac：Cohere / Breeze / Qwen3 並行；非 Mac：CUDA 路徑）",
         description=(
-            "目前委派給既有 meeting_pipeline.py 的完整流程（mlx-whisper ASR + pyannote 說話者辨識）。"
-            "多引擎並行路徑（Cohere / Breeze / Qwen3）將在票號 16 加入。"
+            "Mac 本機多引擎路徑：正規化音訊 → 說話者辨識 → Segments → 多引擎 Ensemble（並行）"
+            " → raw_asr.json → 匯出字幕與逐字稿（與 import-raw 後段共用）。\n\n"
+            "引擎預設：cohere、breeze、qwen3（Mac）。\n"
+            "說話者辨識預設：nemotron3（Mac MPS，無需 HF_TOKEN）。"
         ),
     )
     p.add_argument("audio_path", type=Path, metavar="AUDIO", help="會議錄音（.m4a/.mp3/.mp4/.wav）")
@@ -463,45 +465,131 @@ def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.Argume
     p.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
     p.add_argument("--output-dir", type=Path)
     p.add_argument("--hf-token")
-    p.add_argument("-l", "--language")
+    p.add_argument("-l", "--language", default="zh")
     p.add_argument("--no-summary", action="store_true")
+    p.add_argument(
+        "--engines",
+        default="cohere,breeze,qwen3",
+        metavar="ENGINE,...",
+        help="使用的 ASR 引擎（逗號分隔，預設：cohere,breeze,qwen3）",
+    )
+    p.add_argument(
+        "--timing-engine",
+        default="cohere",
+        metavar="ENGINE",
+        help="Timing Engine 名稱（預設：cohere）",
+    )
+    p.add_argument(
+        "--diarization",
+        default="nemotron3",
+        metavar="BACKEND",
+        help="說話者辨識後端（預設：nemotron3）",
+    )
+    p.add_argument(
+        "--engine-concurrency",
+        type=int,
+        default=3,
+        metavar="N",
+        help="並行引擎數（預設：3，=1 為依序執行）",
+    )
+    p.add_argument(
+        "--asr-prompts",
+        type=Path,
+        metavar="JSON",
+        help="asr_prompts.json 路徑（選填）",
+    )
+    p.add_argument("--json", action="store_true", dest="json_output", help="stdout 只輸出 JSON；進度至 stderr")
     add_llm_args(p)
     return p
 
 
-def _run_transcribe(args: argparse.Namespace) -> int:
-    """委派給既有 meeting_pipeline.main（重組 argv）。"""
-    import meeting_pipeline
+def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Mac 多引擎轉錄路徑：正規化 → 說話者辨識 → Ensemble → import-raw 後段。"""
+    from pipeline.audio import SUPPORTED_EXTENSIONS  # noqa: PLC0415
+    from pipeline.diarization_backends import get_backend  # noqa: PLC0415
+    from pipeline.engines.mac import get_engine  # noqa: PLC0415
+    from pipeline.outputs import allocate_output_set  # noqa: PLC0415
+    from pipeline.raw_asr import write_raw_asr  # noqa: PLC0415
+    from pipeline.speakers import parse_display_names  # noqa: PLC0415
+    from pipeline.transcription import run_transcription  # noqa: PLC0415
 
-    # 重組 argv：把 Namespace 轉回 list
-    argv: list[str] = [str(args.audio_path)]
-    if args.num_speakers is not None:
-        argv += ["--num-speakers", str(args.num_speakers)]
-    if args.min_speakers is not None:
-        argv += ["--min-speakers", str(args.min_speakers)]
-    if args.max_speakers is not None:
-        argv += ["--max-speakers", str(args.max_speakers)]
-    if args.speakers:
-        argv += ["--speakers", args.speakers]
-    if args.agy_model:
-        argv += ["--agy-model", args.agy_model]
-    if args.output_dir:
-        argv += ["--output-dir", str(args.output_dir)]
-    if args.hf_token:
-        argv += ["--hf-token", args.hf_token]
-    if args.language:
-        argv += ["-l", args.language]
-    if args.no_summary:
-        argv.append("--no-summary")
-    if getattr(args, "config", None):
-        argv += ["--config", str(args.config)]
-    if getattr(args, "llm", None):
-        argv += ["--llm", args.llm]
-    if getattr(args, "summary_llm", None):
-        argv += ["--summary-llm", args.summary_llm]
-    if getattr(args, "local_only", False):
-        argv.append("--local-only")
-    return meeting_pipeline.main(argv)
+    audio_path: Path = args.audio_path
+    if audio_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        parser.error(f"不支援的錄音格式：{audio_path.suffix}（支援 {', '.join(sorted(SUPPORTED_EXTENSIONS))}）")
+    if not audio_path.is_file():
+        parser.error(f"找不到錄音：{audio_path}")
+
+    try:
+        display_names = parse_display_names(args.speakers)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    # 解析 LLM 旗標
+    effective_summary_llm, summary_llm_explicit = resolve_llm_args(args, parser)
+
+    # 解析引擎清單
+    engine_names = [e.strip() for e in args.engines.split(",") if e.strip()]
+    if not engine_names:
+        parser.error("--engines 至少需指定一個引擎")
+
+    language = args.language or "zh"
+    output_dir = args.output_dir or audio_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    json_output: bool = getattr(args, "json_output", False)
+    warnings_list: list[str] = []
+
+    def _log(msg: str) -> None:
+        print(msg, file=sys.stderr, flush=True)
+
+    # 建立引擎清單（平台自動偵測，darwin arm64 → mac）
+    engine_list = [get_engine(name) for name in engine_names]
+
+    # 建立說話者辨識後端
+    try:
+        backend = get_backend(args.diarization)
+    except KeyError as exc:
+        parser.error(str(exc))
+
+    if not json_output:
+        _log(f"[1/4] 多引擎轉錄（{', '.join(engine_names)}）→ 說話者辨識（{args.diarization}）")
+
+    # 步驟 1-5：正規化 → 說話者辨識 → Segments → Ensemble → raw_asr.json
+    raw_asr_path = run_transcription(
+        audio_path=audio_path,
+        engine_list=engine_list,
+        backend=backend,
+        language=language,
+        num_speakers=args.num_speakers,
+        output_dir=output_dir,
+        asr_prompts_path=getattr(args, "asr_prompts", None),
+        engine_concurrency=args.engine_concurrency,
+        runtime_label="mlx (mac)",
+    )
+
+    if not json_output:
+        _log(f"[2/4] raw_asr.json → {raw_asr_path}")
+
+    # 步驟 6-8：與 import-raw 後段共用（讀取 raw_asr.json → 匯出 srt + transcript）
+    # 重組 args 給 _run_import_raw
+    import argparse as _argparse  # noqa: PLC0415
+
+    import_args = _argparse.Namespace(
+        raw_asr_path=raw_asr_path,
+        output_dir=output_dir,
+        timing_engine=args.timing_engine,
+        speakers=args.speakers,
+        language=language,
+        no_summary=args.no_summary,
+        json_output=json_output,
+        # LLM 相關
+        config=getattr(args, "config", None),
+        llm=getattr(args, "llm", None),
+        summary_llm=getattr(args, "summary_llm", None),
+        local_only=getattr(args, "local_only", False),
+        agy_model=getattr(args, "agy_model", None),
+    )
+    return _run_import_raw(import_args, parser)
 
 
 # ── glossary 子指令 ────────────────────────────────────────────────────────────
@@ -580,7 +668,13 @@ def main(argv: list[str] | None = None) -> int:
         return _run_summarize(args, sub_parser or parser)
 
     if args.subcommand == "transcribe":
-        return _run_transcribe(args)
+        sub_parser = None
+        for action in parser._subparsers._group_actions:  # type: ignore[attr-defined]
+            for name, p in action.choices.items():
+                if name == "transcribe":
+                    sub_parser = p
+                    break
+        return _run_transcribe(args, sub_parser or parser)
 
     # glossary は上で処理済み
     parser.print_help(sys.stderr)

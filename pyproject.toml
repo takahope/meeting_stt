@@ -9,17 +9,23 @@ requires-python = ">=3.11"
 dependencies = ["opencc-python-reimplemented>=0.1.7", "pypinyin>=0.50"]
 
 [project.optional-dependencies]
-# pyannote.audio 3.x 的相容上限（2026-10-19 Mac 實測，docs/notes/2026-10-19-mac-environment-findings.md）：
-# torch 2.6 起 torch.load 預設 weights_only=True，載不了 pyannote 3.1 權重；
-# torchaudio 2.9 移除 AudioMetaData；huggingface_hub 1.0 移除 use_auth_token；speechbrain 1.1 要求 torch>=2.7
+# Mac extras 依 M0 實測結論（2026-12-10）更新至 §6.2 相容套件集
+# （docs/notes/2026-12-10-m0-mac-engine-findings.md §6）：
+# - pyannote.audio 4.x + torch 2.15 + torchaudio 2.11 無衝突
+# - pyannote 4.x 不再依賴 speechbrain，所有舊版本上限均可移除
+# - 使用者需在 HuggingFace 接受 pyannote/speaker-diarization-community-1 條款
 mac = [
-    "mlx>=0.20",
-    "mlx-whisper>=0.4",
-    "torch>=2.2,<2.6",
-    "torchaudio>=2.2,<2.6",
-    "huggingface_hub<1.0",
-    "speechbrain<1.1",
-    "pyannote.audio>=3.3,<4",
+    "mlx>=0.32.5",
+    "mlx-whisper>=0.4.3",
+    "mlx-audio>=0.6.10",
+    "qwen3-asr-mlx>=0.3.0",
+    "torch>=2.15.0",
+    "torchaudio>=2.11.0",
+    "transformers>=5.27.0",
+    "huggingface_hub>=2.6.0",
+    "pyannote.audio>=4.2.0",
+    "accelerate",
+    "soundfile",
 ]
 glossary-pg = ["psycopg[binary]>=3.2"]
 # Colab CUDA 環境依賴（pip install meeting-pipeline[colab]）

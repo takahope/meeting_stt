@@ -203,3 +203,30 @@ def test_colab_records_per_engine_seconds(tmp_path):
     assert raw.engines["slow"].seconds >= 0.2
     assert raw.engines["fast"].seconds < 0.1
     assert raw.engines["slow"].model == "model/slow"
+
+
+def test_parallel_ensemble_records_per_engine_seconds(tmp_path, monkeypatch):
+    """engine_concurrency>1 的子程序路徑：大量 stderr 不死結、各自計時。"""
+    import os
+    import sys
+
+    tests_dir = str(Path(__file__).parent)
+    monkeypatch.setenv("PYTHONPATH", tests_dir + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    sys.path.insert(0, tests_dir)
+    try:
+        from helpers.fake_engines import SleepyEngine
+    finally:
+        sys.path.remove(tests_dir)
+    from pipeline.ensemble import run_ensemble
+
+    wav = tmp_path / "s0.wav"
+    _make_wav(wav)
+    seg = SegmentAudio(0, 0.0, 1.0, "SPEAKER_00", str(wav))
+    fast, slow = SleepyEngine("0.0"), SleepyEngine("0.5")
+    timings: dict[str, float] = {}
+    res = run_ensemble([seg], [fast, slow], {}, "zh", engine_concurrency=2, timings=timings)
+
+    assert res[slow.name][0].error is None, res[slow.name][0].error
+    assert res[slow.name][0].text.endswith(str(wav))
+    assert timings[slow.name] >= 0.5
+    assert timings[fast.name] < 0.4
