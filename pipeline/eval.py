@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import difflib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -336,19 +337,15 @@ def compute_rule_overcorrections(
     gold_norm: str,
     replacements: list[Any],
 ) -> list[RuleOvercorrection]:
-    """計算規則替換誤改（alias → canonical，但 gold 中本來就已經正確的位置）。
+    """計算規則替換誤改：別名被換成標準詞，但正確稿在對齊位置寫的正是別名本身。
 
-    策略：
-    1. 以 ``apply_verified_aliases`` 回傳的 Replacement 記錄，
-       取得各替換的 position（在 hyp_text 中的索引）。
-    2. 以 difflib 建立正規化 hyp → 正規化 gold 的字元對齊。
-    3. 若原始 alias（在 hyp_text 中的位置）正規化後，在 gold 對應位置
-       的文字與 canonical 正規化結果相同，則計為誤改。
+    做法：整份假設文字正規化後與 gold **只對齊一次**（避免短片段對到錯位置），
+    再以「前綴正規化長度」把每筆替換的原始位置換算成正規化索引。
 
     Args:
-        hyp_text:     規則替換**前**的原始假設文字（即 alias 仍未替換的版本）。
+        hyp_text:     規則替換**前**的假設文字（可為多段串接）。
         gold_norm:    正規化 gold 文字。
-        replacements: ``apply_verified_aliases`` 回傳的 Replacement 物件清單。
+        replacements: Replacement 清單，``position`` 為在 ``hyp_text`` 中的索引。
 
     Returns:
         誤改記錄清單。
@@ -356,86 +353,43 @@ def compute_rule_overcorrections(
     if not replacements:
         return []
 
-    overcorrections: list[RuleOvercorrection] = []
-
-    # 正規化 hyp_text（規則替換前的原始文字）
     hyp_norm = normalize_for_compare(hyp_text)
-
-    # 建立字元對齊映射（原始 hyp 字元位置 → 正規化 hyp 字元位置）
-    # 策略：先計算每個原始字元在正規化串中的對應索引
-    hyp_to_norm: dict[int, int] = {}
-    norm_idx = 0
-    temp_norm_chars: list[str] = []
-    temp_norm = normalize_for_compare(hyp_text)  # 預先計算
-
-    # 重新逐字元計算（與 normalize_for_compare 邏輯對應）
-    import unicodedata as _ud  # noqa: PLC0415
-    orig_idx = 0
-
-    # 為了建立映射，我們對原始文字逐字元檢查是否會出現在正規化結果中
-    # 此映射為近似值，用於找到 alias 在 norm 中的大致位置
-    norm_pos = 0
-    for orig_pos, ch in enumerate(hyp_text):
-        # 判斷此字元是否會被保留（與 normalize_for_compare 一致）
-        # 控制行的字元整行跳過（這裡用簡單判斷：標點和空白不保留）
-        cat = _ud.category(ch)
-        if cat[0] in ("P", "S") or ch.isspace():
-            continue
-        # 此字元在 norm 中存在（位置 norm_pos）
-        if norm_pos < len(temp_norm):
-            hyp_to_norm[orig_pos] = norm_pos
-            norm_pos += 1
-
-    # 建立 norm_hyp → norm_gold 對齊
     matcher = difflib.SequenceMatcher(None, hyp_norm, gold_norm, autojunk=False)
-    hyp_norm_to_gold_norm: dict[int, int] = {}
+    hyp_to_gold: dict[int, int] = {}
     for hyp_i, gold_j, size in matcher.get_matching_blocks():
         for k in range(size):
-            hyp_norm_to_gold_norm[hyp_i + k] = gold_j + k
+            hyp_to_gold[hyp_i + k] = gold_j + k
 
+    overcorrections: list[RuleOvercorrection] = []
     for rep in replacements:
-        alias: str = rep.alias
-        canonical: str = rep.canonical
-        pos: int = rep.position  # 在 hyp_text 中的起始字元索引
-
-        # 取得 alias 在原始 hyp_text 中的結束位置
-        alias_end = pos + len(alias)
-
-        # 建立 context snippet（≤ 12 字）
-        ctx_start = max(0, pos - 6)
-        ctx_end = min(len(hyp_text), alias_end + 6)
-        context = hyp_text[ctx_start:ctx_end]
-        context = _truncate(context)
-
-        # 找到 alias 在 norm_hyp 中的大致起始位置
-        norm_start = hyp_to_norm.get(pos)
+        alias_norm = normalize_for_compare(rep.alias)
+        if not alias_norm:
+            continue
+        guess = len(normalize_for_compare(hyp_text[: rep.position]))
+        # 正規化可能讓前綴長度差一兩個字，在附近找別名實際位置
+        norm_start = None
+        for delta in (0, -1, 1, -2, 2, -3, 3):
+            i = guess + delta
+            if 0 <= i and hyp_norm[i : i + len(alias_norm)] == alias_norm:
+                norm_start = i
+                break
         if norm_start is None:
             continue
-
-        # 正規化 alias 與 canonical
-        alias_norm = normalize_for_compare(alias)
-        canonical_norm = normalize_for_compare(canonical)
-        if not alias_norm or not canonical_norm:
-            continue
-
-        # 找到 gold 中對應位置
-        gold_start = hyp_norm_to_gold_norm.get(norm_start)
+        gold_start = hyp_to_gold.get(norm_start)
         if gold_start is None:
             continue
-
-        # 取 gold 對應位置的字元片段（長度與 alias_norm 相同）
-        gold_fragment = gold_norm[gold_start : gold_start + len(alias_norm)]
-
-        # 若 gold 位置的文字就是 alias（即 hyp 原本就正確，被規則改錯），計為誤改
-        if gold_fragment == alias_norm:
-            overcorrections.append(
-                RuleOvercorrection(
-                    alias=_truncate(alias),
-                    canonical=_truncate(canonical),
-                    context=context,
-                )
+        if gold_norm[gold_start : gold_start + len(alias_norm)] != alias_norm:
+            continue
+        side = max(0, (_MAX_FRAGMENT_LEN - len(rep.alias)) // 2)
+        lo = max(0, rep.position - side)
+        context = hyp_text[lo : rep.position + len(rep.alias) + side]
+        overcorrections.append(
+            RuleOvercorrection(
+                alias=_truncate(rep.alias),
+                canonical=_truncate(rep.canonical),
+                context=_truncate(context),
             )
-
+        )
     return overcorrections
 
 
@@ -530,15 +484,19 @@ def run_eval(
         # rule:<engine>
         if glossary_repo is not None:
             rule_parts: list[str] = []
-            all_replacements: list[Any] = []
+            shifted: list[Any] = []
+            offset = 0
             for seg_id, raw_text in ordered:
                 replaced_text, reps = apply_verified_aliases(
                     raw_text, glossary_repo, domain_tag=domain, language="zh"
                 )
-                # 收集誤改（需要原始文字與 gold 對比）
-                overcorr = compute_rule_overcorrections(raw_text, gold_norm, reps)
-                all_replacements.extend(overcorr)
+                # 位置換算到串接文字（與 raw_concat 的 " " 分隔一致）
+                shifted.extend(
+                    dataclasses.replace(r, position=r.position + offset) for r in reps
+                )
+                offset += len(raw_text) + 1
                 rule_parts.append(replaced_text)
+            all_replacements = compute_rule_overcorrections(raw_concat, gold_norm, shifted)
 
             rule_concat = " ".join(rule_parts)
             rule_norm = normalize_for_compare(rule_concat)

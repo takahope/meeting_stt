@@ -850,3 +850,32 @@ class TestAllocateEvalPath:
         custom = tmp_path / "my_report.json"
         path = allocate_eval_path(raw_p, custom)
         assert path == custom
+
+
+# ── 主線程審查補充（2026-12-11）─────────────────────────────────────────
+
+
+def test_normalize_keeps_long_prefix_before_colon():
+    """冒號前超過 6 字的不是說話者名稱，不得刪除。"""
+    from pipeline.glossary.normalize import normalize_for_compare
+
+    assert normalize_for_compare("今年的工作目標是：年底完成") == "今年的工作目標是年底完成"
+    assert normalize_for_compare("王經理：年底完成") == "年底完成"
+
+
+def test_overcorrection_aligns_whole_text_not_per_segment():
+    """多段串接：別名的位置要對到 gold 的同一處，不能對到別段出現的同字。"""
+    from pipeline.eval import compute_rule_overcorrections
+    from pipeline.glossary.replace import Replacement
+
+    seg0 = "社會治安很好大家放心"      # gold 這裡真的是「治安」→ 被改成資安是誤改
+    seg1 = "今天討論治安署的公文"      # gold 是「資安署」→ 這裡的替換是正確的
+    hyp = seg0 + " " + seg1
+    gold = "社會治安很好大家放心今天討論資安署的公文"
+    reps = [
+        Replacement(alias="治安", canonical="資安", position=2),
+        Replacement(alias="治安署", canonical="資安署", position=len(seg0) + 1 + 4),
+    ]
+    out = compute_rule_overcorrections(hyp, gold, reps)
+    assert [(o.alias, o.canonical) for o in out] == [("治安", "資安")]
+    assert all(len(o.context) <= 12 for o in out)

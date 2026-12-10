@@ -24,7 +24,7 @@ _SRT_TIME_RE = re.compile(
 
 # 行首說話者標籤，例如：[SPEAKER_00] 或 王經理：或 王經理:
 _INLINE_SPEAKER_RE = re.compile(
-    r"^\[SPEAKER_\w+\]\s*|^[一-鿿\w]+[：:]\s*"
+    r"^\[SPEAKER_\w+\]\s*|^[一-鿿A-Za-z0-9_]{1,6}[：:]\s*"
 )
 
 # HTML 注釋（<!-- ... -->，可跨行；此處僅處理單行版本）
