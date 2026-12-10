@@ -1,0 +1,544 @@
+"""HTTP 審閱 API（Ticket 15）。
+
+提供以下端點（``/api/v1``）：
+- ``POST   /api/v1/jobs``             上傳 raw_asr.json 建立任務
+- ``GET    /api/v1/jobs/{id}``        任務狀態與輸出路徑
+- ``GET    /api/v1/jobs/{id}/segments`` 逐段原文、校正稿、applied_corrections
+- ``PUT    /api/v1/jobs/{id}/final``  送出人工定稿，觸發軌道 B
+- ``GET    /api/v1/glossary/terms``   詞庫查詢
+- ``GET    /health``                  健康檢查
+
+選填 Bearer 認證：非 loopback ``--host`` 時必設 ``SERVICE_API_KEY``。
+所有做阻塞性 I/O 的端點均使用同步 ``def``（FastAPI 放到 threadpool）。
+
+注意：本模組刻意不使用 ``from __future__ import annotations``。
+FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 create_app() 內延遲 import 的
+區域名稱；字串化註記會讓 pydantic 找不到它們。
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+# ── 預設值 ────────────────────────────────────────────────────────────────
+_DEFAULT_JOBS_BASE = Path.home() / ".local" / "share" / "meeting-stt" / "jobs"
+
+
+def create_app(
+    *,
+    glossary_url: str | None = None,
+    jobs_db_url: str | None = None,
+    config_path: Path | None = None,
+    domain: str | None = None,
+    jobs_base_dir: Path | None = None,
+) -> Any:
+    """建立並回傳 FastAPI 審閱 API 應用實例。
+
+    參數全部為選填，以便測試注入不同的 SQLite 路徑。
+
+    Args:
+        glossary_url:  詞庫 DB URL（``sqlite:///...`` 或 ``postgresql://...``）。
+        jobs_db_url:   本機任務 DB URL（``sqlite:///...``）。
+        config_path:   設定檔路徑（TOML）。
+        domain:        詞庫領域標籤（預設 ``'資安'``）。
+        jobs_base_dir: API 任務輸出根目錄（預設 ``~/.local/share/meeting-stt/jobs/``）。
+
+    Returns:
+        FastAPI 應用實例。
+
+    Raises:
+        ImportError: fastapi 未安裝時。
+    """
+    from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, UploadFile, status  # noqa: PLC0415
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
+    from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
+
+    app = FastAPI(
+        title="Meeting Pipeline 審閱 API",
+        description="會議轉錄任務管理與詞庫審閱 HTTP API（Ticket 15）",
+        version="1.0.0",
+    )
+
+    _bearer_scheme = HTTPBearer(auto_error=False)
+    _api_key: str = os.environ.get("SERVICE_API_KEY", "").strip()
+
+    def _check_auth(
+        credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    ) -> None:
+        """驗證 Bearer token（僅在設定了 SERVICE_API_KEY 時）。"""
+        if not _api_key:
+            return
+        if credentials is None or credentials.credentials != _api_key:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="需要有效的 Bearer token（SERVICE_API_KEY）",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    # ── Repository 工廠（延遲開啟，每次請求各自開關）─────────────────────
+
+    def _resolve_config() -> Any:
+        """讀取設定檔，回傳 config 物件。"""
+        from pipeline.config import load_config  # noqa: PLC0415
+        try:
+            return load_config(config_path)
+        except ValueError:
+            from pipeline.config import MeetingConfig  # noqa: PLC0415
+            return MeetingConfig()
+
+    def _effective_glossary_url(cfg: Any) -> str | None:
+        return glossary_url or getattr(cfg, "glossary_url", None)
+
+    def _effective_jobs_db_url(cfg: Any) -> str:
+        url = jobs_db_url or getattr(cfg, "jobs_db", None)
+        if not url:
+            default = Path.home() / ".local" / "share" / "meeting-stt" / "jobs.db"
+            default.parent.mkdir(parents=True, exist_ok=True)
+            url = f"sqlite:///{default}"
+        return url
+
+    def _effective_domain(cfg: Any) -> str:
+        return domain or getattr(cfg, "domain", None) or "資安"
+
+    def _open_repos(cfg: Any) -> tuple[Any, Any]:
+        """開啟詞庫與任務 Repository；詞庫開啟失敗時返回 None。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        g_url = _effective_glossary_url(cfg)
+        g_repo = None
+        if g_url:
+            try:
+                from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+                g_repo = open_glossary_repo(g_url)
+            except Exception:
+                pass
+
+        j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+        return g_repo, j_repo
+
+    # ── 健康檢查 ──────────────────────────────────────────────────────────
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        """健康檢查端點。"""
+        return {"status": "ok"}
+
+    # ── POST /api/v1/jobs ─────────────────────────────────────────────────
+
+    @app.post("/api/v1/jobs")
+    def create_job(
+        raw_asr: UploadFile = File(..., description="raw_asr.json 檔案"),
+        speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
+        timing_engine: str = Form("cohere"),
+        language: str | None = Form(None),
+        no_summary: bool = Form(True),
+        correction_llm: str | None = Form(None),
+        summary_llm: str | None = Form(None),
+        local_only: bool = Form(False),
+        domain_override: str | None = Form(None, alias="domain"),
+        _auth: None = Depends(_check_auth),
+    ) -> JSONResponse:
+        """上傳 raw_asr.json 建立任務，執行融合校正並匯出輸出。
+
+        刻意用同步 ``def``：FastAPI 放到 threadpool，不阻塞事件迴圈。
+
+        Returns:
+            ``{job_id, outputs, engines, segments, timing, fusion, summary, warnings, exit_code}``
+        """
+        import uuid as _uuid  # noqa: PLC0415
+        from pipeline.import_service import ImportRawError, ImportRawRequest, run_import_raw  # noqa: PLC0415
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = domain_override or _effective_domain(cfg)
+        created_by: str = getattr(cfg, "user", None) or "system"
+
+        # 隱私檢查（exit 2 鏡像，HTTP 400）
+        privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        for label, spec in [("correction_llm", correction_llm), ("summary_llm", summary_llm)]:
+            if spec:
+                try:
+                    p = parse_provider(spec)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
+                if privacy == "local-only" and p.locality == "cloud":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"local_only=true 下不能使用雲端 Provider（{label}={spec}）",
+                    )
+
+        job_id = str(_uuid.uuid4())
+        base_dir = (jobs_base_dir or _DEFAULT_JOBS_BASE) / job_id
+        base_dir.mkdir(parents=True, exist_ok=True)
+
+        # 儲存上傳的 raw_asr.json
+        raw_asr_path = base_dir / "raw_asr.json"
+        try:
+            raw_asr_path.write_bytes(raw_asr.file.read())
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"檔案儲存失敗：{exc}") from exc
+
+        request = ImportRawRequest(
+            raw_asr_path=raw_asr_path,
+            output_dir=base_dir,
+            timing_engine=timing_engine,
+            speakers=speakers,
+            language=language,
+            no_summary=no_summary,
+            effective_summary_llm=summary_llm,
+            effective_correction_llm=correction_llm,
+            no_correction=correction_llm is None,
+            domain=dom,
+            glossary_url=_effective_glossary_url(cfg),
+            jobs_db_url=_effective_jobs_db_url(cfg),
+            created_by=created_by,
+            privacy=privacy,
+            agy_model=None,
+            docx=False,
+            json_output=True,
+            job_id=job_id,
+        )
+
+        try:
+            result = run_import_raw(request)
+        except ImportRawError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"任務執行失敗：{exc}") from exc
+
+        return JSONResponse(
+            content={
+                "job_id": result.job_id,
+                "outputs": result.outputs,
+                "engines": result.engines,
+                "segments": result.segments,
+                "timing": result.timing,
+                "fusion": result.fusion,
+                "summary": result.summary,
+                "warnings": result.warnings,
+                "exit_code": result.exit_code,
+            },
+            status_code=200,
+        )
+
+    # ── GET /api/v1/jobs/{id} ─────────────────────────────────────────────
+
+    @app.get("/api/v1/jobs/{job_id}")
+    def get_job(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> JSONResponse:
+        """回傳任務狀態與輸出路徑。"""
+        cfg = _resolve_config()
+        _, j_repo = _open_repos(cfg)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        return JSONResponse(content=_sanitize_job(record))
+
+    # ── GET /api/v1/jobs/{id}/segments ───────────────────────────────────
+
+    @app.get("/api/v1/jobs/{job_id}/segments")
+    def get_job_segments(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> JSONResponse:
+        """回傳逐段原文、校正稿與已套用的校正紀錄。"""
+        import json as _json  # noqa: PLC0415
+        from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        _, j_repo = _open_repos(cfg)
+        try:
+            record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+            corrections = j_repo.list_corrections(job_id)
+        finally:
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+
+        # 解析 llm_corrected_text
+        llm_texts: dict[str, str] = {}
+        raw_text = record.get("llm_corrected_text")
+        if raw_text:
+            try:
+                llm_texts = _json.loads(raw_text)
+            except Exception:
+                pass
+
+        # 建立 corrections 依 segment_id 分組
+        corr_by_seg: dict[str, list[dict[str, Any]]] = {}
+        for c in corrections:
+            sid = str(c.get("segment_id", ""))
+            corr_by_seg.setdefault(sid, []).append({
+                "wrong_span": c.get("wrong_span", ""),
+                "corrected_span": c.get("corrected_span", ""),
+                "correction_source": c.get("correction_source", ""),
+                "confidence": c.get("confidence", 0.0),
+            })
+
+        # 讀取 raw_asr.json 取得各引擎原文
+        raw_asr_path = record.get("raw_asr_path")
+        engine_texts_by_seg: dict[str, dict[str, str | None]] = {}
+        if raw_asr_path:
+            try:
+                raw_asr = read_raw_asr(Path(raw_asr_path))
+                for seg in raw_asr.segments:
+                    sid = str(seg.segment_id)
+                    engine_texts_by_seg[sid] = {
+                        engine: (r.text if not r.error else None)
+                        for engine, r in seg.results.items()
+                    }
+            except (RawAsrValidationError, Exception):
+                pass
+
+        # 彙整各 segment
+        all_seg_ids = sorted(
+            set(llm_texts.keys()) | set(engine_texts_by_seg.keys()),
+            key=lambda x: int(x) if x.isdigit() else 0,
+        )
+        segments_out = []
+        for sid in all_seg_ids:
+            segments_out.append({
+                "segment_id": sid,
+                "engine_texts": engine_texts_by_seg.get(sid, {}),
+                "llm_corrected_text": llm_texts.get(sid),
+                "applied_corrections": corr_by_seg.get(sid, []),
+            })
+
+        return JSONResponse(content={"job_id": job_id, "segments": segments_out})
+
+    # ── PUT /api/v1/jobs/{id}/final ───────────────────────────────────────
+
+    @app.put("/api/v1/jobs/{job_id}/final")
+    def put_job_final(
+        job_id: str,
+        body: dict[str, Any] = Body(...),
+        _auth: None = Depends(_check_auth),
+    ) -> JSONResponse:
+        """送出人工定稿，觸發軌道 B 回寫。
+
+        body 格式（二擇一）：
+        - ``{"segments": {"<segment_id>": "final text", ...}}``
+        - ``{"transcript": "<full transcript.md text>"}``
+
+        透過與 ``meeting learn`` 相同的 ``run_learn_from_text`` 函式產生詞庫變更，
+        確保二者對同一份編輯產生完全相同的結果。
+        """
+        from pipeline.glossary.learn import run_learn_from_text  # noqa: PLC0415
+
+        # 解析 body：支援 segments dict 或全文 transcript
+        if "transcript" in body:
+            final_text: str = body["transcript"]
+            if not isinstance(final_text, str):
+                raise HTTPException(status_code=422, detail="transcript 欄位需為字串")
+        elif "segments" in body:
+            segs: dict[str, str] = body["segments"]
+            if not isinstance(segs, dict):
+                raise HTTPException(status_code=422, detail="segments 欄位需為物件")
+            # 以 segment_id 升序拼接成逐字稿文字（供 run_learn_from_text 使用）
+            ordered = sorted(segs.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)
+            final_text = " ".join(v for _, v in ordered)
+        else:
+            raise HTTPException(status_code=422, detail="body 需含 'transcript' 或 'segments' 欄位")
+
+        cfg = _resolve_config()
+        dom = _effective_domain(cfg)
+        created_by: str = getattr(cfg, "user", None) or "system"
+        g_url = _effective_glossary_url(cfg)
+
+        if not g_url:
+            raise HTTPException(
+                status_code=400,
+                detail="詞庫 URL 未設定，請在 meeting_stt.toml 或 --glossary-url 指定",
+            )
+
+        g_repo, j_repo = _open_repos(cfg)
+        if g_repo is None:
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+            raise HTTPException(status_code=500, detail="詞庫 Repository 開啟失敗")
+
+        try:
+            report = run_learn_from_text(
+                final_text,
+                g_repo,
+                j_repo,
+                domain=dom,
+                language="zh",
+                created_by=created_by,
+                job_id=job_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"軌道 B 回寫失敗：{exc}") from exc
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+
+        return JSONResponse(content=report.to_json())
+
+    # ── GET /api/v1/glossary/terms ────────────────────────────────────────
+
+    @app.get("/api/v1/glossary/terms")
+    def list_glossary_terms(
+        domain: str | None = None,
+        status: str | None = None,
+        q: str | None = None,
+        _auth: None = Depends(_check_auth),
+    ) -> JSONResponse:
+        """查詢詞庫詞條（含別名；只回傳 verified 旗標與 source，不含會議內容）。"""
+        cfg = _resolve_config()
+        g_url = _effective_glossary_url(cfg)
+        if not g_url:
+            return JSONResponse(content={"terms": [], "total": 0})
+
+        try:
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+            g_repo = open_glossary_repo(g_url)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
+
+        try:
+            dom = domain or _effective_domain(cfg)
+            terms_with_aliases = g_repo.list_terms_with_aliases(
+                domain_tag=dom,
+                language="zh",
+                status=status or "active",
+            )
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+
+        result = []
+        for term, aliases in terms_with_aliases:
+            # 可選關鍵字過濾
+            if q and q.lower() not in term.canonical_term.lower():
+                continue
+            result.append({
+                "id": term.id,
+                "canonical_term": term.canonical_term,
+                "domain_tag": term.domain_tag,
+                "language": term.language,
+                "status": term.status,
+                "priority_weight": term.priority_weight,
+                "hit_count": term.hit_count,
+                "aliases": [
+                    {
+                        "alias_text": a.alias_text,
+                        "source": a.source,
+                        "is_verified": bool(a.is_verified),
+                    }
+                    for a in aliases
+                ],
+            })
+
+        return JSONResponse(content={"terms": result, "total": len(result)})
+
+    return app
+
+
+# ── 輔助函式 ──────────────────────────────────────────────────────────────
+
+
+def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
+    """移除含會議內容的欄位後回傳任務記錄。"""
+    _PRIVATE_FIELDS = {"llm_corrected_text", "human_final_text"}
+    return {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+
+
+# ── serve CLI 入口（供 pipeline.cli 呼叫）────────────────────────────────
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    glossary_url: str | None = None,
+    jobs_db_url: str | None = None,
+    config_path: Path | None = None,
+    domain: str | None = None,
+    jobs_base_dir: Path | None = None,
+) -> None:
+    """以 uvicorn 啟動審閱 API 服務。
+
+    Args:
+        host:          監聽位址，預設 ``"127.0.0.1"``（loopback）。
+        port:          監聽埠，預設 ``8765``。
+        glossary_url:  詞庫 DB URL。
+        jobs_db_url:   本機任務 DB URL。
+        config_path:   設定檔路徑。
+        domain:        詞庫領域標籤。
+        jobs_base_dir: API 任務輸出根目錄。
+
+    Raises:
+        SystemExit: host 非 loopback 且未設定 SERVICE_API_KEY 時以 exit 2 拒絕。
+    """
+    import ipaddress  # noqa: PLC0415
+
+    # ── 安全性：非 loopback 必須設定 SERVICE_API_KEY ─────────────────────
+    _LOOPBACK_NETWORKS = (
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("::1/128"),
+    )
+    try:
+        host_addr = ipaddress.ip_address(host)
+        is_loopback = any(host_addr in net for net in _LOOPBACK_NETWORKS)
+    except ValueError:
+        is_loopback = (host in ("localhost", "::1"))
+
+    if not is_loopback:
+        api_key = os.environ.get("SERVICE_API_KEY", "").strip()
+        if not api_key:
+            print(
+                f"錯誤：--host {host} 為非 loopback 位址，必須設定環境變數 SERVICE_API_KEY",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        print(
+            f"警告：監聽非 loopback 位址 {host}，請確認已設定 SERVICE_API_KEY",
+            file=sys.stderr,
+        )
+
+    try:
+        import uvicorn  # noqa: PLC0415
+    except ImportError as exc:
+        print(
+            "錯誤：uvicorn 未安裝，請執行 pip install meeting-pipeline[serve]",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from exc
+
+    app = create_app(
+        glossary_url=glossary_url,
+        jobs_db_url=jobs_db_url,
+        config_path=config_path,
+        domain=domain,
+        jobs_base_dir=jobs_base_dir,
+    )
+    uvicorn.run(app, host=host, port=port)

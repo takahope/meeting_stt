@@ -1148,6 +1148,44 @@ def _emit_json(obj: Any) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2), flush=True)
 
 
+# ── serve 子指令 ─────────────────────────────────────────────────────────────
+
+
+def _build_serve_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:  # type: ignore[type-arg]
+    p = sub.add_parser(
+        "serve",
+        help="啟動 HTTP 審閱 API（FastAPI + uvicorn）",
+        description=(
+            "在本機啟動 FastAPI 審閱 API，提供任務管理、逐段審閱與詞庫查詢端點。\n"
+            "預設只綁 127.0.0.1（loopback）；非 loopback 位址需設定 SERVICE_API_KEY。"
+        ),
+    )
+    p.add_argument("--host", default="127.0.0.1", help="監聽位址（預設：127.0.0.1）")
+    p.add_argument("--port", type=int, default=8765, help="監聽埠（預設：8765）")
+    p.add_argument("--glossary-url", metavar="URL", help="詞庫 DB URL（sqlite:///... 或 postgresql://...）")
+    p.add_argument("--jobs-db", metavar="PATH", help="本機任務 DB URL（sqlite:///...）")
+    p.add_argument("--config", type=Path, metavar="TOML", help="設定檔路徑")
+    p.add_argument("--domain", metavar="TAG", help="詞庫領域標籤（預設讀設定檔，再退到 資安）")
+    p.add_argument("--jobs-base-dir", type=Path, metavar="DIR", help="API 任務輸出根目錄（預設：~/.local/share/meeting-stt/jobs/）")
+    return p
+
+
+def _run_serve(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
+    """執行 ``meeting serve``：啟動 FastAPI 審閱 API。"""
+    from pipeline.review_api import run_server  # noqa: PLC0415
+
+    run_server(
+        host=args.host,
+        port=args.port,
+        glossary_url=getattr(args, "glossary_url", None),
+        jobs_db_url=getattr(args, "jobs_db", None),
+        config_path=getattr(args, "config", None),
+        domain=getattr(args, "domain", None),
+        jobs_base_dir=getattr(args, "jobs_base_dir", None),
+    )
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meeting",
@@ -1158,6 +1196,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  summarize    根據既有逐字稿產生總結\n"
             "  transcribe   多引擎轉錄（mlx-whisper；含 LLM 融合校正）\n"
             "  learn        解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）\n"
+            "  serve        啟動 HTTP 審閱 API（FastAPI + uvicorn）\n"
             "  glossary     詞庫管理"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1167,6 +1206,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _build_summarize_parser(sub)
     _build_learn_parser(sub)
     _build_transcribe_parser(sub)
+    _build_serve_parser(sub)
     _build_glossary_parser(sub)
     return parser
 
@@ -1223,6 +1263,15 @@ def main(argv: list[str] | None = None) -> int:
                     sub_parser = p
                     break
         return _run_learn(args, sub_parser or parser)
+
+    if args.subcommand == "serve":
+        sub_parser = None
+        for action in parser._subparsers._group_actions:  # type: ignore[attr-defined]
+            for name, p in action.choices.items():
+                if name == "serve":
+                    sub_parser = p
+                    break
+        return _run_serve(args, sub_parser or parser)
 
     # glossary は上で処理済み
     parser.print_help(sys.stderr)

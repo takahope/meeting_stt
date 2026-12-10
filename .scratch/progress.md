@@ -108,7 +108,7 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 12 軌道 A 回寫 | done | 11、08 |
 | 13 引擎報告、docx、融合接線 | done | 11、12、16 |
 | 14 learn 軌道 B | done | 12 |
-| 15 HTTP 審閱 API | open | 14 |
+| 15 HTTP 審閱 API | done | 14 |
 | 16 Mac MLX Engine | done | 01、05 |
 
 可立即平行開工（不需 Mac 實測）：06、08。
