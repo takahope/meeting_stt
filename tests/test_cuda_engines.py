@@ -234,3 +234,76 @@ def test_parallel_ensemble_records_per_engine_seconds(tmp_path, monkeypatch):
     assert res[slow.name][0].text.endswith(str(wav))
     assert timings[slow.name] >= 0.5
     assert timings[fast.name] < 0.4
+
+
+def _install_fake_nemotron(monkeypatch, fail_first_with: str | None):
+    """以假的 processor/model 取代 transformers，回傳呼叫紀錄。"""
+    import sys
+    import types
+
+    import torch
+
+    calls = {"forward": 0, "cudnn_enabled": []}
+
+    class _Batch(dict):
+        def to(self, *a, **k):
+            return self
+
+    class _Proc:
+        feature_extractor = SimpleNamespace(sampling_rate=16000)
+
+        @classmethod
+        def from_pretrained(cls, *_a, **_k):
+            return cls()
+
+        def __call__(self, audio, sampling_rate, return_tensors):
+            return _Batch(input_values="x")
+
+        def extract_speaker_dict(self, logits, mask):
+            return [[{"Speaker": 1, "Start": 0.0, "End": 1.0}]]
+
+    class _Model:
+        device = "cpu"
+        dtype = torch.float32
+
+        @classmethod
+        def from_pretrained(cls, *_a, **_k):
+            return cls()
+
+        def __call__(self, **inputs):
+            calls["forward"] += 1
+            calls["cudnn_enabled"].append(torch.backends.cudnn.enabled)
+            if fail_first_with and calls["forward"] == 1:
+                raise RuntimeError(fail_first_with)
+            return SimpleNamespace(logits="logits")
+
+    fake = types.ModuleType("transformers")
+    fake.AutoProcessor = _Proc
+    fake.AutoModelForAudioFrameClassification = _Model
+    monkeypatch.setitem(sys.modules, "transformers", fake)
+    return calls
+
+
+def test_nemotron_cuda_retries_without_cudnn(tmp_path, monkeypatch):
+    """cuDNN 找不到引擎時，關閉 cuDNN 重試一次（沿用原 notebook）。"""
+    from pipeline.diarization_backends import get_backend
+
+    calls = _install_fake_nemotron(monkeypatch, "cuDNN error: unable to find an engine")
+    wav = tmp_path / "a.wav"
+    _make_wav(wav)
+    turns = get_backend("nemotron3-cuda").diarize(wav)
+
+    assert calls["forward"] == 2
+    assert calls["cudnn_enabled"][1] is False
+    assert [(t.speaker, t.start, t.end) for t in turns] == [("SPEAKER_01", 0.0, 1.0)]
+
+
+def test_nemotron_cuda_other_errors_propagate(tmp_path, monkeypatch):
+    from pipeline.diarization_backends import get_backend
+
+    calls = _install_fake_nemotron(monkeypatch, "CUDA out of memory")
+    wav = tmp_path / "a.wav"
+    _make_wav(wav)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        get_backend("nemotron3-cuda").diarize(wav)
+    assert calls["forward"] == 1

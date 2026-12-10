@@ -279,6 +279,8 @@ class _Nemotron3CudaBackend:
         model_id = "nvidia/Nemotron-3-Diarization"
         processor = None
         model = None
+        inputs = None
+        logits = None
         try:
             processor = AutoProcessor.from_pretrained(model_id)
             model = AutoModelForAudioFrameClassification.from_pretrained(
@@ -298,8 +300,18 @@ class _Nemotron3CudaBackend:
                 audio_arr, sampling_rate=sr, return_tensors="pt"
             ).to(model.device, dtype=model.dtype)
 
-            with torch.inference_mode():
-                logits = model(**inputs).logits
+            try:
+                with torch.inference_mode():
+                    logits = model(**inputs).logits
+            except RuntimeError as exc:
+                # 部分 GPU／驅動組合找不到相容的 cuDNN 引擎；改用 PyTorch 原生核心重試
+                # （沿用原 notebook 的作法，Cohere 引擎同樣處理）
+                msg = str(exc).lower()
+                if "unable to find an engine" in msg or "cudnn" in msg:
+                    with torch.backends.cudnn.flags(enabled=False), torch.inference_mode():
+                        logits = model(**inputs).logits
+                else:
+                    raise
 
             raw_segments = processor.extract_speaker_dict(logits, inputs.get("attention_mask"))
             if raw_segments and isinstance(raw_segments[0], list):
@@ -322,6 +334,9 @@ class _Nemotron3CudaBackend:
             return sorted(turns, key=lambda t: t.start)
 
         finally:
+            # 明確釋放整段錄音的輸入與輸出張量，否則 empty_cache() 時仍被引用、
+            # 顯示卡記憶體要等函式返回後才真正釋放
+            del inputs, logits
             if model is not None:
                 del model
             if processor is not None:
