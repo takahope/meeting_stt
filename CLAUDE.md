@@ -30,6 +30,7 @@ python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-mod
 meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--speakers "SPEAKER_00=王經理"] [-l zh] [--no-summary] [--json] [--summary-llm SPEC] [--local-only] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]
 meeting summarize out/meeting_transcript.md [--summary-llm SPEC] [--local-only]
 meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary] [--engines cohere,breeze,qwen3] [--timing-engine cohere] [--diarization nemotron3] [--engine-concurrency 3] [--asr-prompts asr_prompts.json] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]  # Mac 多引擎路徑（ticket 16）
+meeting learn out/meeting_transcript.md [--json] [--glossary-url URL] [--jobs-db PATH] [--domain 資安] [--job-id UUID]  # 軌道 B 人工回寫（ticket 14）
 meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli
 ```
 

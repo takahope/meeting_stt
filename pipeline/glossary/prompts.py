@@ -204,10 +204,16 @@ def build_pre_asr_prompts(
             terms=[],
         )
 
-    # ── 取得全部 active 詞條 ──────────────────────────────────────────
-    terms_with_aliases = repo.list_terms_with_aliases(
-        domain_tag=domain_tag, language=language, status="active"
-    )
+    # ── 取得 active 與 candidate 詞條 ─────────────────────────────────
+    # candidate 只由軌道 B（人工定稿）建立（軌道 A 不建新詞），屬人工確認過的詞，
+    # 應立即進入下次轉錄的提示詞（spec §9.3、ticket 14 跨次演進驗收）。
+    terms_with_aliases = [
+        pair
+        for status in ("active", "candidate")
+        for pair in repo.list_terms_with_aliases(
+            domain_tag=domain_tag, language=language, status=status
+        )
+    ]
 
     # ── 計算排序分數 ──────────────────────────────────────────────────
     def _score(term) -> float:

@@ -616,10 +616,16 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     if not json_output:
         _log(f"[{next_step}/{total_steps}] 匯出字幕、逐字稿與引擎比對報告…")
     export_srt(cues, outputs.srt, display_names)
-    export_transcript_md(cues, outputs.transcript, display_names)
+    export_transcript_md(cues, outputs.transcript, display_names, job_id=job_id)
     if not json_output:
         _log(f"已輸出 {outputs.srt}")
         _log(f"已輸出 {outputs.transcript}")
+    # 記錄逐字稿路徑至任務 DB（供 meeting learn 查詢）
+    if job_repo is not None and job_id is not None:
+        try:
+            job_repo.update_transcript_path(job_id, str(outputs.transcript.resolve()))
+        except Exception:
+            pass
 
     # ── 引擎比對報告 ─────────────────────────────────────────────────────────
     from pipeline.ensemble_report import build_ensemble_report  # noqa: PLC0415
@@ -781,6 +787,161 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
     else:
         ok = generate_meeting_summary(transcript, target, agy_model=getattr(args, "agy_model", None))
     return 0 if ok else 1
+
+
+# ── learn 子指令 ─────────────────────────────────────────────────────────────
+
+
+def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.ArgumentParser":  # type: ignore[type-arg]
+    p = sub.add_parser(
+        "learn",
+        help="解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）",
+    )
+    p.add_argument(
+        "transcript_path",
+        type=Path,
+        metavar="TRANSCRIPT",
+        help="人工修改後的 *_transcript.md 路徑",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="stdout 只輸出一個 JSON 物件（寫入別名、新詞、跳過原因）",
+    )
+    p.add_argument(
+        "--glossary-url",
+        metavar="URL",
+        help="詞庫 DB 連線字串（預設讀 meeting_stt.toml 或環境變數 MEETING_GLOSSARY_URL）",
+    )
+    p.add_argument(
+        "--jobs-db",
+        metavar="PATH",
+        help="任務 DB 路徑（sqlite:///... 或 ~/.local/share/meeting-stt/jobs.db）",
+    )
+    p.add_argument(
+        "--domain",
+        metavar="DOMAIN",
+        help="領域標籤（預設讀設定檔，再 fallback 為 'general'）",
+    )
+    p.add_argument(
+        "--job-id",
+        metavar="UUID",
+        help="明確指定 job ID（若逐字稿無 <!-- meeting-job: ... --> 注釋時必填）",
+    )
+    return p
+
+
+def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") -> int:
+    """執行 ``meeting learn`` 軌道 B 回寫。"""
+    from pipeline.config import load_config
+    from pipeline.glossary.learn import run_learn
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+
+    transcript: Path = args.transcript_path
+    if not transcript.is_file():
+        parser.error(f"找不到逐字稿：{transcript}")
+
+    # 讀取設定檔
+    try:
+        config = load_config(getattr(args, "config", None))
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    # 解析詞庫 URL
+    import os
+    glossary_url: str | None = (
+        getattr(args, "glossary_url", None)
+        or os.environ.get("MEETING_GLOSSARY_URL")
+        or getattr(config, "glossary_url", None)
+    )
+    if not glossary_url:
+        parser.error(
+            "找不到詞庫連線字串，請使用 --glossary-url 或在 meeting_stt.toml 設定 glossary_url"
+        )
+
+    # 解析任務 DB
+    jobs_db: str | None = getattr(args, "jobs_db", None) or getattr(config, "jobs_db", None)
+    if not jobs_db:
+        from pathlib import Path as _Path
+        _default = _Path.home() / ".local" / "share" / "meeting-stt" / "jobs.db"
+        jobs_db = f"sqlite:///{_default}"
+
+    # 解析 domain
+    domain: str = (
+        getattr(args, "domain", None)
+        or getattr(config, "domain", None)
+        or "general"
+    )
+
+    # 解析 created_by
+    created_by: str = getattr(config, "user", None) or "system"
+
+    # 明確 job_id（可覆寫逐字稿注釋）
+    explicit_job_id: str | None = getattr(args, "job_id", None)
+
+    json_output: bool = getattr(args, "json_output", False)
+
+    try:
+        glossary_repo = open_glossary_repo(glossary_url)
+    except Exception as exc:
+        parser.error(f"詞庫 Repository 開啟失敗：{exc}")
+
+    try:
+        job_repo = open_job_repo(jobs_db)
+    except Exception as exc:
+        glossary_repo.close()
+        parser.error(f"任務 Repository 開啟失敗：{exc}")
+
+    try:
+        report = run_learn(
+            transcript,
+            glossary_repo,
+            job_repo,
+            domain=domain,
+            language="zh",
+            created_by=created_by,
+            job_id=explicit_job_id,
+        )
+    except ValueError as exc:
+        glossary_repo.close()
+        job_repo.close()
+        if json_output:
+            print(
+                __import__("json").dumps({"error": str(exc), "exit_code": 2}),
+                flush=True,
+            )
+        else:
+            print(f"錯誤：{exc}", file=sys.stderr)
+        return 2
+    finally:
+        try:
+            glossary_repo.close()
+        except Exception:
+            pass
+        try:
+            job_repo.close()
+        except Exception:
+            pass
+
+    if json_output:
+        import json as _json
+        print(_json.dumps(report.to_json(), ensure_ascii=False), flush=True)
+    else:
+        n_added = len(report.added_aliases)
+        n_new = len(report.new_terms)
+        n_skipped = len(report.skipped)
+        print(
+            f"[軌道 B] 完成：{n_added} 筆別名寫入"
+            + (f"（含 {n_new} 個新標準詞）" if n_new else "")
+            + f"，{n_skipped} 筆跳過",
+            file=sys.stderr,
+        )
+        for a in report.added_aliases:
+            tag = "（新詞）" if a.is_new_term else ""
+            print(f"  + {a.alias_text!r} → {a.canonical_term!r}{tag}", file=sys.stderr)
+
+    return report.exit_code
 
 
 # ── transcribe 子指令 ──────────────────────────────────────────────────────────
@@ -996,6 +1157,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  import-raw   從 raw_asr.json 產生字幕、逐字稿與引擎比對報告\n"
             "  summarize    根據既有逐字稿產生總結\n"
             "  transcribe   多引擎轉錄（mlx-whisper；含 LLM 融合校正）\n"
+            "  learn        解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）\n"
             "  glossary     詞庫管理"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1003,6 +1165,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="subcommand", metavar="<子指令>")
     _build_import_raw_parser(sub)
     _build_summarize_parser(sub)
+    _build_learn_parser(sub)
     _build_transcribe_parser(sub)
     _build_glossary_parser(sub)
     return parser
@@ -1051,6 +1214,15 @@ def main(argv: list[str] | None = None) -> int:
                     sub_parser = p
                     break
         return _run_transcribe(args, sub_parser or parser)
+
+    if args.subcommand == "learn":
+        sub_parser = None
+        for action in parser._subparsers._group_actions:  # type: ignore[attr-defined]
+            for name, p in action.choices.items():
+                if name == "learn":
+                    sub_parser = p
+                    break
+        return _run_learn(args, sub_parser or parser)
 
     # glossary は上で処理済み
     parser.print_help(sys.stderr)
