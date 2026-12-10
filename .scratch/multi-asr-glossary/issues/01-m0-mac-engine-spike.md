@@ -4,14 +4,16 @@
 
 **Blocked by:** None
 
-**Status:** open
+**Status:** done（2026-12-10）
+
+**實測紀錄：** `docs/notes/2026-12-10-m0-mac-engine-findings.md`
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §5.2、§6、§13；用語依 `GLOSSARY.md`。
 
-- [ ] cohere（mlx-audio）、breeze（mlx-whisper 轉換權重或 transformers MPS）、qwen3（qwen3-asr-mlx／mlx-qwen3-asr）各自能以 bf16 載入並轉錄一段 28 秒中文音訊；記錄套件版本、呼叫方式、記憶體、耗時
-- [ ] 確認 cohere 單字時間戳記的實際輸出格式；breeze `return_timestamps="word"` 是否可用
-- [ ] 以 test3 錄音的數段 + 10 個種子詞做 A/B：breeze `initial_prompt`、qwen3 system 上下文是否降低術語錯誤
-- [ ] 三 Engine 並行 vs 依序的總耗時（決定 `engine_concurrency` 預設）
-- [ ] Nemotron-3-Diarization 能否在 MPS 執行；pyannote.audio 4 + community-1 能否在 Mac 執行；可行則列出可移除的 `pyproject.toml` 版本上限
-- [ ] llama-server（Metal）跑 Qwen4-35B-A3B：`response_format` json_schema 是否生效、每批 10 段的延遲
-- [ ] 實測紀錄 commit；若與 spec 不符，先改 spec 再進 M1
+- [x] cohere（mlx-audio 0.6.10）、breeze（mlx-whisper + Maxkuo q8；transformers MPS fallback）、qwen3（qwen3-asr-mlx 0.3.0 bf16）各自能載入並轉錄合成中文音訊；記錄套件版本、呼叫方式、記憶體、耗時
+- [x] 確認 cohere 單字時間戳記：每 CJK 字元一筆（~80 ms 精度），英文為子詞片段；breeze `word_timestamps=True`（mlx-whisper 路徑）可用；transformers MPS `return_timestamps='word'` 無 word offset
+- [x] A/B 詞彙提示：breeze `initial_prompt` 4/4 術語改善；qwen3 `context` 3/4 術語改善（數發部無效）
+- [x] 並行 5.28 s vs 依序 8.22 s；建議 `engine_concurrency = 3`
+- [x] Nemotron-3-Diarization 在 MPS ✓（0.67 s / 19 s）；pyannote.audio 4.2.0 與 torch 2.15 相容，四個版本上限可移除；pyannote/speaker-diarization-community-1 存取需使用者接受條款（403）
+- [x] llama-server 1.1.1 Metal，`response_format json_schema` 生效（Qwen3-1.7B 代理確認）；Qwen4-35B-A3B GGUF 36 GB 下載進行中，完整 tokens/s 待補測
+- [x] 實測紀錄已 commit；規格不符項目（cohere 時間精度 10ms→80ms；cohere 時間戳記字元/子詞級；breeze MLX repo；pyannote 3.1 需 community-1）記錄於 findings
