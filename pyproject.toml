@@ -40,6 +40,7 @@ colab = [
     "pyannote.audio>=4.0",
     "numpy<2.5",
 ]
+docx = ["pypandoc_binary>=1.13"]
 dev = ["pytest>=8"]
 
 [project.scripts]

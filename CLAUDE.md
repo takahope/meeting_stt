@@ -26,10 +26,10 @@ MEETING_SMOKE_AUDIO=/path/short.m4a pytest -m mac   # real-model end-to-end (mac
 python meeting_pipeline.py meeting.m4a [--speakers "SPEAKER_00=王經理"] [--num-speakers N] [-l zh|en|ja|auto] [--no-summary]
 python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-model "..."]
 
-# meeting umbrella CLI (ticket 04+)
-meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--speakers "SPEAKER_00=王經理"] [-l zh] [--no-summary] [--json] [--summary-llm SPEC] [--local-only]
+# meeting umbrella CLI (ticket 04+, 13)
+meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--speakers "SPEAKER_00=王經理"] [-l zh] [--no-summary] [--json] [--summary-llm SPEC] [--local-only] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]
 meeting summarize out/meeting_transcript.md [--summary-llm SPEC] [--local-only]
-meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary] [--engines cohere,breeze,qwen3] [--timing-engine cohere] [--diarization nemotron3] [--engine-concurrency 3] [--asr-prompts asr_prompts.json]  # Mac 多引擎路徑（ticket 16）
+meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary] [--engines cohere,breeze,qwen3] [--timing-engine cohere] [--diarization nemotron3] [--engine-concurrency 3] [--asr-prompts asr_prompts.json] [--correction-llm SPEC] [--glossary-url URL] [--jobs-db sqlite:///path] [--domain 資安] [--no-correction] [--docx]  # Mac 多引擎路徑（ticket 16）
 meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli
 ```
 
