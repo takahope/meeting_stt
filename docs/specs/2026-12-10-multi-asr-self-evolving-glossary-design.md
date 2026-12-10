@@ -319,5 +319,5 @@ jobs_db = "~/.local/share/meeting-stt/jobs.db"
 M0 已確認 Engine 可用性、詞彙提示、並行策略、Nemotron-3 與 pyannote 4（見實測紀錄）。仍待確認：
 
 - **真實會議音訊的品質**：M0 只用 macOS `say` 合成語音（每段 15–20 秒），術語正確率與 Nemotron-3 的切換點準確度不能代表真實會議；須以一段本機真實錄音（不進版控）重做 A/B。
-- **Qwen4-35B-A3B（36 GB GGUF）在 Mac llama-server 的速度與校正品質**：M0 只以 Qwen3-1.7B 代理確認 `response_format` json_schema 生效（約 245 tokens/s）。
+- **Qwen4-35B-A3B 在真實會議批次上的校正品質**：M0 已確認 Mac llama-server（Metal）可跑，53 t/s（冷）／88 t/s（暖），json_schema 生效；但只用合成短句測過。
 - **Breeze bf16 自行轉換**是否比現成 Q8 版準確，值不值得多佔記憶體。
