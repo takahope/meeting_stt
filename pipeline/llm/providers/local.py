@@ -1,4 +1,5 @@
 """本機 llama-server GGUF Provider（以子程序啟動 llama-server，支援 context manager）。"""
+import atexit
 import socket
 import subprocess
 import time
@@ -23,12 +24,13 @@ class LocalProvider:
     等待 ``/health`` 就緒後以 openai-compat 委派。關閉時停止 server。
 
     可作為 context manager 使用（server 在 ``__enter__`` 啟動，``__exit__`` 停止）；
-    也可直接呼叫 ``complete()``（首次呼叫時懶啟動，每次呼叫完停止）。
+    也可直接呼叫 ``complete()``：首次呼叫時懶啟動，server 持續執行到程式結束（以 atexit 停止），
+    避免每次呼叫都重新載入模型，也避免留下孤兒程序。
     """
 
     locality: Literal["local", "cloud"] = "local"
     max_prompt_bytes: int | None = None
-    _HEALTH_TIMEOUT_SEC = 60
+    _HEALTH_TIMEOUT_SEC = 900  # 35B 等級 GGUF 冷啟動載入可能需要數分鐘
     _STOP_TIMEOUT_SEC = 10
 
     def __init__(self, model_path: str, model: str = "default") -> None:
@@ -98,4 +100,5 @@ class LocalProvider:
         """呼叫本機 llama-server；尚未啟動則懶啟動。"""
         if self._delegate is None:
             self._start()
+            atexit.register(self._stop)
         return self._delegate.complete(system, user, json_schema)
