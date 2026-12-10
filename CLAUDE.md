@@ -25,6 +25,12 @@ MEETING_SMOKE_AUDIO=/path/short.m4a pytest -m mac   # real-model end-to-end (mac
 
 python meeting_pipeline.py meeting.m4a [--speakers "SPEAKER_00=王經理"] [--num-speakers N] [-l zh|en|ja|auto] [--no-summary]
 python meeting_pipeline.py --summarize-only out/meeting_transcript.md [--agy-model "..."]
+
+# meeting umbrella CLI (ticket 04+)
+meeting import-raw raw_asr.json [--output-dir DIR] [--timing-engine cohere] [--speakers "SPEAKER_00=王經理"] [-l zh] [--no-summary] [--json] [--summary-llm SPEC] [--local-only]
+meeting summarize out/meeting_transcript.md [--summary-llm SPEC] [--local-only]
+meeting transcribe meeting.m4a [--speakers "..."] [--num-speakers N] [-l zh] [--no-summary]   # delegates to meeting_pipeline.py; multi-engine in ticket 16
+meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli
 ```
 
 On the Mac use Homebrew `python3.12` (system Python is 3.9). Don't loosen the upper bounds in the `mac` extras (`torch<2.6`, `torchaudio<2.6`, `huggingface_hub<1.0`, `speechbrain<1.1`) — each one breaks pyannote 3.x; see `docs/notes/2026-10-19-mac-environment-findings.md`. pyannote needs `HF_TOKEN` (or `--hf-token` / `huggingface-cli login`) and acceptance of the gated `pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0` models.
