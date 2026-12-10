@@ -4,10 +4,10 @@
 
 **Blocked by:** None
 
-**Status:** open
+**Status:** done（2026-12-10；SQLite 78 passed，PostgreSQL 17 實機 80 passed）
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §9.1、§9.2、§9.4；用語依 `GLOSSARY.md`。
 
-- [ ] 同一組 repository 測試在 SQLite 與 PostgreSQL（docker）都通過
-- [ ] 任務與稽核紀錄只寫本機 jobs.db，共用庫無會議內容（驗收 5 的資料層部分）
-- [ ] `seeds/資安.csv` 進 git，不含會議內容
+- [x] 同一組 repository 測試在 SQLite 與 PostgreSQL（docker）都通過
+- [x] 任務與稽核紀錄只寫本機 jobs.db，共用庫無會議內容（驗收 5 的資料層部分）
+- [x] `seeds/資安.csv` 進 git，不含會議內容
