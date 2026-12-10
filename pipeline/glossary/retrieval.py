@@ -286,3 +286,30 @@ def _sliding_window_similarity(
                 break  # 完全匹配，不必繼續掃描
 
     return best
+
+
+def compute_phonetic_similarity(text_a: str, text_b: str) -> float:
+    """計算兩個字串之間的音節級拼音相似度。
+
+    使用滑動視窗演算法（以 ``text_b`` 的音節序列為「詞條」，
+    在 ``text_a`` 的音節序列上滑動），回傳最大相似度（0.0 ～ 1.0）。
+
+    若 ``text_b`` 的音節序列長度為 0，回傳 0.0。
+    若 ``text_a`` 的音節序列短於 ``text_b``，
+    則改以 ``text_a`` 為「詞條」在 ``text_b`` 上滑動（取較長者為文字端）。
+
+    Args:
+        text_a: 第一個字串（通常為誤聽詞 wrong_span）。
+        text_b: 第二個字串（通常為標準詞 canonical_term）。
+
+    Returns:
+        最大音節相似度（0.0 ～ 1.0）。
+    """
+    syl_a = to_syllables(text_a)
+    syl_b = to_syllables(text_b)
+    if not syl_a or not syl_b:
+        return 0.0
+    # 以較長者為「文字端」、較短者為「詞條端」
+    if len(syl_a) >= len(syl_b):
+        return _sliding_window_similarity(syl_a, syl_b)
+    return _sliding_window_similarity(syl_b, syl_a)

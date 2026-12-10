@@ -262,6 +262,96 @@ def _cmd_export_prompts(args: Namespace, use_json: bool) -> int:
     return 0
 
 
+# ── 子指令：revoke ─────────────────────────────────────────────────────────
+
+
+def _cmd_revoke(args: Namespace, use_json: bool) -> int:
+    """撤回指定使用者自動回寫的別名（軌道 A）。"""
+    from datetime import datetime
+
+    from pipeline.glossary.repo import open_glossary_repo
+
+    url = _resolve_url(args)
+    if not url:
+        _err("未指定資料庫 URL")
+        return 2
+
+    created_by: str = args.user
+    since_dt: datetime | None = None
+    if getattr(args, "since", None):
+        try:
+            since_dt = datetime.fromisoformat(args.since)
+        except ValueError:
+            _err(f"--since 格式錯誤（請用 YYYY-MM-DD）：{args.since!r}")
+            return 2
+
+    source: str = getattr(args, "source", "llm_auto")
+
+    repo = open_glossary_repo(url)
+    try:
+        if args.dry_run:
+            # Dry-run：列出將被刪除的別名，不真正刪除
+            aliases_to_remove: list[Any] = _list_revocable_aliases(
+                repo, created_by=created_by, since=since_dt, source=source
+            )
+            if use_json:
+                print(json.dumps(
+                    [{"alias_text": a.alias_text, "term_id": a.term_id, "last_seen_at": a.last_seen_at}
+                     for a in aliases_to_remove],
+                    ensure_ascii=False,
+                ))
+            else:
+                print(f"（dry-run）將刪除 {len(aliases_to_remove)} 筆別名：", file=sys.stderr)
+                for a in aliases_to_remove:
+                    print(f"  term_id={a.term_id}  alias={a.alias_text!r}  last_seen={a.last_seen_at}",
+                          file=sys.stderr)
+            return 0
+        else:
+            count = repo.revoke_aliases(created_by=created_by, since=since_dt, source=source)
+    finally:
+        repo.close()
+
+    result: dict[str, Any] = {"deleted": count, "created_by": created_by, "source": source}
+    if since_dt:
+        result["since"] = args.since
+    if use_json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(f"已刪除 {count} 筆由 {created_by!r} 建立的 {source!r} 別名。", file=sys.stderr)
+    return 0
+
+
+def _list_revocable_aliases(
+    repo: Any,
+    *,
+    created_by: str,
+    since: "datetime | None",
+    source: str,
+) -> list[Any]:
+    """列出符合 revoke 條件的別名（dry-run 輔助）。"""
+    from datetime import datetime
+
+    # 掃描所有詞條的別名
+    result = []
+    all_terms = repo.list_terms()
+    for term in all_terms:
+        for alias in repo.list_aliases(term.id):
+            if alias.created_by != created_by or alias.source != source:
+                continue
+            if since is not None:
+                # last_seen_at 可能是字串（SQLite）或 datetime（PG）
+                last_seen = alias.last_seen_at
+                if isinstance(last_seen, str):
+                    try:
+                        last_seen = datetime.fromisoformat(last_seen)
+                    except ValueError:
+                        continue
+                if last_seen < since:
+                    continue
+            result.append(alias)
+    return result
+
+
 # ── 子指令：stats ──────────────────────────────────────────────────────────
 
 
@@ -341,6 +431,19 @@ def build_parser() -> ArgumentParser:
     p_export.add_argument("-o", "--output", metavar="FILE", help="輸出檔案路徑（不指定則印至 stdout）")
     p_export.add_argument("--limit", type=int, default=30, metavar="N", help="最多取幾個詞條（預設 30）")
 
+    # revoke
+    p_revoke = sub.add_parser("revoke", help="撤回自動回寫的別名（軌道 A）")
+    p_revoke.add_argument("--by", dest="user", required=True, metavar="USER", help="建立者帳號")
+    p_revoke.add_argument("--since", metavar="YYYY-MM-DD", help="只撤回此日期之後建立的別名")
+    p_revoke.add_argument(
+        "--source", default="llm_auto", metavar="SRC",
+        help="別名來源（預設 llm_auto）"
+    )
+    p_revoke.add_argument(
+        "--dry-run", action="store_true",
+        help="試跑：列出將被刪除的別名，不真正刪除"
+    )
+
     return parser
 
 
@@ -356,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
         "add": _cmd_add,
         "stats": _cmd_stats,
         "export-prompts": _cmd_export_prompts,
+        "revoke": _cmd_revoke,
     }
 
     handler = dispatch.get(args.subcmd)
