@@ -878,10 +878,7 @@ def _process_reference_pair(
         action = "added"
 
     # 記錄觀察
-    try:
-        job_repo.add_alias_observation(wrong, corrected, domain, recording_hash, engine)
-    except Exception:
-        pass
+    job_repo.add_alias_observation(wrong, corrected, domain, recording_hash, engine)
 
     report.added_aliases.append(
         AliasResult(
@@ -973,10 +970,14 @@ def run_learn_from_reference(
             # 若此 (wrong, corrected) 本次已寫入別名，只需補觀察記錄
             pair_key = (wrong, corrected)
             if pair_key in seen_pairs:
-                try:
-                    job_repo.add_alias_observation(wrong, corrected, domain, recording_hash, engine_name)
-                except Exception:
-                    pass
+                # 只有已成功寫入的配對才補觀察紀錄；被過濾掉的配對不計數
+                if any(
+                    a.alias_text == wrong and a.canonical_term == corrected
+                    for a in report.added_aliases
+                ):
+                    job_repo.add_alias_observation(
+                        wrong, corrected, domain, recording_hash, engine_name
+                    )
                 continue
 
             seen_pairs.add(pair_key)
@@ -1012,7 +1013,13 @@ def run_learn_from_reference(
     if _probe is None:
         dict_ok = None
 
-    for alias_text, canonical_term in written_pairs:
+    for alias_text, canonical_term in sorted(written_pairs):
+        # 已是已驗證別名（人工種子、先前已升級）：不重複升級，也不列為待確認
+        _term = glossary_repo.get_term_by_canonical(canonical_term, domain, language)
+        _alias = glossary_repo.get_alias(_term.id, alias_text) if _term is not None else None
+        if _alias is not None and _alias.is_verified == 1:
+            continue
+
         # 守門條件 1：別名長度 ≤ 2
         if len(alias_text) <= 2:
             report.pending.append(PendingAlias(alias_text, canonical_term, "too_short"))
@@ -1038,24 +1045,16 @@ def run_learn_from_reference(
             continue
 
         # 守門條件 4：觀察數不足（同 recording_hash distinct engine ≥ 2，或 distinct recording_hash ≥ 2）
-        try:
-            distinct_engines, distinct_recordings = job_repo.count_alias_observations(
-                alias_text, canonical_term, domain
-            )
-        except Exception:
-            distinct_engines, distinct_recordings = 0, 0
+        distinct_engines, distinct_recordings = job_repo.count_alias_observations(
+            alias_text, canonical_term, domain
+        )
 
         if distinct_engines >= 2 or distinct_recordings >= 2:
             # 升級：設 is_verified=1
             existing = glossary_repo.get_term_by_canonical(canonical_term, domain, language)
             if existing is not None:
-                try:
-                    glossary_repo.verify_alias(existing.id, alias_text)
-                    report.promoted.append(PromotedAlias(alias_text, canonical_term))
-                except Exception:
-                    report.pending.append(
-                        PendingAlias(alias_text, canonical_term, "not_enough_observations")
-                    )
+                glossary_repo.verify_alias(existing.id, alias_text)
+                report.promoted.append(PromotedAlias(alias_text, canonical_term))
         else:
             report.pending.append(
                 PendingAlias(alias_text, canonical_term, "not_enough_observations")

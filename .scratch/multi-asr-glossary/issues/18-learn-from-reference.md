@@ -67,3 +67,5 @@
 |---|---|---|---|
 | dict.txt.big | `https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/extra_dict/dict.txt.big` | `b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad` | 8,583,143 |
 | jieba-zh_TW dict.txt | `https://raw.githubusercontent.com/ldkrsi/jieba-zh_TW/38694b9d6d306f1338351a97f2ef942ba6759e75/jieba/dict.txt` | `72250ef62afd80f56044befbcaaa39a8450c4efbf61ca1f70f45cc92fb654ac5` | 4,154,480 |
+
+**主線程審查修正（2026-12-11）：** 已驗證別名（人工種子或先前已升級）不再重複列入 promoted／pending；被過濾掉的配對不再替後續引擎寫觀察紀錄；移除吞掉例外的 try/except；補 3 個回歸測試（重跑不重複升級、兩份不同正確稿各一引擎即升級、種子已驗證別名不列出）。真實詞典端到端：治安署、自通系統 自動升級，治安 pending(too_short)。

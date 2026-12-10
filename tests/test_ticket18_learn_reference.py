@@ -731,3 +731,69 @@ class TestLearnReferenceCLI:
         assert "promoted" in output
         assert "pending" in output
         assert "skipped" in output
+
+
+# ── 主線程審查補充（2026-12-11）─────────────────────────────────────────
+
+
+def _ref_env(tmp_path):
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+
+    g = open_glossary_repo(f"sqlite:///{tmp_path / 'g.db'}")
+    g.add_term("資安署", "general", "zh", status="active")
+    j = open_job_repo(f"sqlite:///{tmp_path / 'j.db'}")
+    (tmp_path / "d").mkdir(exist_ok=True)
+    dict_dir, hashes = _make_fixture_dict_dir(tmp_path / "d", [])
+    kw = dict(domain="general", language="zh", created_by="test",
+              dict_dir=dict_dir, expected_hashes=hashes)
+    return g, j, kw
+
+
+def _raw(tmp_path, texts, stem):
+    from pipeline.raw_asr import read_raw_asr
+
+    return read_raw_asr(_make_raw_asr_json(tmp_path, texts, stem=stem))
+
+
+def test_rerun_does_not_report_promotion_twice(tmp_path):
+    """已升級的別名，同一份正確稿重跑不再出現在 promoted。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    raw = _raw(tmp_path, {"cohere": "治安署宣布", "breeze": "治安署宣布"}, "a")
+    r1 = run_learn_from_reference(raw, "資安署宣布", g, j, **kw)
+    r2 = run_learn_from_reference(raw, "資安署宣布", g, j, **kw)
+    g.close(); j.close()
+    assert [p.alias_text for p in r1.promoted] == ["治安署"]
+    assert r2.promoted == []
+    assert all(p.alias_text != "治安署" for p in r2.pending)
+
+
+def test_two_different_recordings_one_engine_each_promotes(tmp_path):
+    """各只有一個引擎聽錯，但出現在兩份不同的正確稿 → 第二次升級。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    r1 = run_learn_from_reference(
+        _raw(tmp_path, {"cohere": "治安署宣布"}, "a"), "資安署宣布", g, j, **kw)
+    r2 = run_learn_from_reference(
+        _raw(tmp_path, {"cohere": "今天治安署來函"}, "b"), "今天資安署來函", g, j, **kw)
+    g.close(); j.close()
+    assert [p.reason for p in r1.pending if p.alias_text == "治安署"] == ["not_enough_observations"]
+    assert [p.alias_text for p in r2.promoted] == ["治安署"]
+
+
+def test_seeded_verified_alias_is_not_reported(tmp_path):
+    """人工種子已驗證的別名，不列入 promoted 也不列入 pending。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    t = g.get_term_by_canonical("資安署", "general", "zh")
+    g.upsert_alias(t.id, "治安署", "manual_seed", is_verified=1, created_by="test")
+    r = run_learn_from_reference(
+        _raw(tmp_path, {"cohere": "治安署宣布", "breeze": "治安署宣布"}, "a"),
+        "資安署宣布", g, j, **kw)
+    alias = g.get_alias(t.id, "治安署")
+    g.close(); j.close()
+    assert r.promoted == [] and r.pending == []
+    assert alias.is_verified == 1 and alias.source == "manual_seed"
