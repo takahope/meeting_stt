@@ -95,14 +95,14 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 |---|---|---|
 | 00 保護公開 repo | done | — |
 | 01 M0 Mac 實測 | done | — |
-| 02 Engine 介面、Segment、raw_asr.json | open | 01 |
+| 02 Engine 介面、Segment、raw_asr.json | done | 01 |
 | 03 計時投影 | open | 02 |
 | 04 import-raw 端到端 | open | 03 |
 | 05 Colab 薄化 | open | 04 |
 | 06 LLM Provider 與隱私開關 | done | — |
 | 07 Prompt 集中 | open | 06 |
 | 08 詞庫 repository 與種子 | done | — |
-| 09 拼音檢索 | open | 08 |
+| 09 拼音檢索 | done | 08 |
 | 10 事前提示詞與 export-prompts | open | 09 |
 | 11 批次融合校正 | open | 06、07、09 |
 | 12 軌道 A 回寫 | open | 11、08 |
