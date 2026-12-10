@@ -4,11 +4,11 @@
 
 **Blocked by:** 03
 
-**Status:** open
+**Status:** done
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §4、§10.1、§11；用語依 `GLOSSARY.md`。
 
-- [ ] `--json` 時 stdout 只有一個 JSON 物件，進度在 stderr
-- [ ] 參數錯誤在建立輸出目錄前以 2 結束；所有 Engine 失敗以 3 結束
-- [ ] 防覆寫規則延伸到新輸出組
-- [ ] 既有測試全數通過（`meeting_pipeline.py <錄音>`、`--summarize-only`）
+- [x] `--json` 時 stdout 只有一個 JSON 物件，進度在 stderr
+- [x] 參數錯誤在建立輸出目錄前以 2 結束；所有 Engine 失敗以 3 結束
+- [x] 防覆寫規則延伸到新輸出組
+- [x] 既有測試全數通過（`meeting_pipeline.py <錄音>`、`--summarize-only`）

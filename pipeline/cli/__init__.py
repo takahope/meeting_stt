@@ -1,0 +1,589 @@
+"""``meeting`` 傘型 CLI：統一入口，分派至各子指令。
+
+子指令：
+  import-raw <raw_asr.json>  從 Colab 帶回的 raw_asr.json 產生字幕與逐字稿（無 LLM 融合）
+  summarize <transcript.md>  根據既有逐字稿產生會議總結（等同舊 --summarize-only）
+  transcribe <錄音>           單引擎轉錄（呼叫既有 mlx-whisper + pyannote 流程）
+  glossary ...               詞庫管理（委派給 pipeline.glossary.cli）
+
+結束碼：
+  0  成功
+  1  部分失敗（總結失敗、或部分 Segment 失敗）但輸出已寫入
+  2  參數 / 設定 / 隱私錯誤（在建立輸出目錄前拒絕）
+  3  所有 Engine 均失敗，無任何 Segment 可用（不寫入輸出目錄）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+# 模組級匯入，允許測試 patch（pipeline.cli.generate_meeting_summary）
+from pipeline.summarizer import generate_meeting_summary
+
+# ── 共用 LLM/隱私參數解析 ──────────────────────────────────────────────────────
+
+
+def add_llm_args(parser: argparse.ArgumentParser) -> None:
+    """把 --llm / --summary-llm / --local-only / --config 加到 parser。"""
+    parser.add_argument(
+        "--config",
+        type=Path,
+        metavar="TOML",
+        help="設定檔路徑（預設依序讀 ./meeting_stt.toml 或 ~/.config/meeting-stt/config.toml）",
+    )
+    parser.add_argument(
+        "--llm",
+        metavar="SPEC",
+        help="LLM Provider 規格（例如 agy、claude、local:/path.gguf）",
+    )
+    parser.add_argument(
+        "--summary-llm",
+        metavar="SPEC",
+        help="總結專用 Provider（覆寫 --llm）",
+    )
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="隱私模式：拒絕所有 cloud Provider",
+    )
+    parser.add_argument(
+        "--agy-model",
+        metavar="MODEL",
+        help="agy 模型名稱（向後相容，等同 --summary-llm agy:<MODEL>）",
+    )
+
+
+def resolve_llm_args(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+) -> tuple[str | None, bool]:
+    """
+    解析 LLM 相關旗標，回傳 (effective_summary_llm, summary_llm_explicit)。
+
+    同時驗證 Provider 規格合法性與隱私限制；不符則呼叫 parser.error（exit 2）。
+    """
+    from pipeline.config import load_config
+    from pipeline.llm.registry import parse_provider
+
+    try:
+        config = load_config(getattr(args, "config", None))
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    # privacy
+    args.privacy = "local-only" if args.local_only else (config.privacy or "allow-cloud")
+
+    # 決定有效 summary_llm
+    summary_llm_explicit = False
+    effective_summary_llm: str | None = None
+
+    if args.summary_llm is not None:
+        effective_summary_llm = args.summary_llm
+        summary_llm_explicit = True
+    elif args.llm is not None:
+        effective_summary_llm = args.llm
+        summary_llm_explicit = True
+    elif config.summary_llm is not None:
+        effective_summary_llm = config.summary_llm
+        summary_llm_explicit = True
+    elif config.llm is not None:
+        effective_summary_llm = config.llm
+        summary_llm_explicit = True
+
+    # agy_model 向後相容（只在未明確指定 provider 時）
+    if not summary_llm_explicit and not hasattr(args, "agy_model"):
+        args.agy_model = getattr(config, "agy_model", None)
+    elif not summary_llm_explicit:
+        if getattr(args, "agy_model", None) is None:
+            args.agy_model = getattr(config, "agy_model", None)
+
+    # 驗證 Provider 規格 & 隱私限制
+    to_check: list[tuple[str, str]] = []
+    if summary_llm_explicit and effective_summary_llm:
+        to_check.append(("--summary-llm / --llm", effective_summary_llm))
+
+    for flag_name, spec in to_check:
+        try:
+            p = parse_provider(spec)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.privacy == "local-only" and p.locality == "cloud":
+            parser.error(
+                f"--local-only 模式下不能使用雲端 Provider（{flag_name}={spec}）；"
+                f"請改用 local: 或 openai-compat:http://localhost:... 等本機 Provider"
+            )
+
+    return effective_summary_llm, summary_llm_explicit
+
+
+# ── import-raw 子指令 ──────────────────────────────────────────────────────────
+
+
+def _build_import_raw_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:  # type: ignore[type-arg]
+    p = sub.add_parser(
+        "import-raw",
+        help="從 raw_asr.json 產生字幕與逐字稿（無 LLM 融合，直接取 Timing Engine 文字）",
+        description=(
+            "讀取 Colab 轉錄結果（raw_asr.json），選取各 Segment 最佳文字，"
+            "套用計時投影後輸出 .srt 與 _transcript.md，並可選地產生 _summary.md。\n\n"
+            "票號 04：此版本不做 LLM 融合（票號 11）；"
+            "文字選取順序：Timing Engine > Ensemble 第一個有文字的 Engine > 跳過 Segment。"
+        ),
+    )
+    p.add_argument("raw_asr_path", type=Path, metavar="raw_asr.json", help="raw_asr.json 路徑")
+    p.add_argument("--output-dir", type=Path, help="輸出目錄（預設：raw_asr.json 所在目錄）")
+    p.add_argument(
+        "--timing-engine",
+        metavar="ENGINE",
+        help="Timing Engine 名稱（預設：設定檔 timing_engine，再退到 cohere）",
+    )
+    p.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
+    p.add_argument("-l", "--language", help="語言覆寫（預設：raw_asr.json 中的語言）")
+    p.add_argument("--no-summary", action="store_true", help="不產生 _summary.md")
+    p.add_argument("--json", action="store_true", dest="json_output", help="stdout 只輸出一個 JSON 物件；進度訊息至 stderr")
+    add_llm_args(p)
+    return p
+
+
+def _pick_segment_text(seg: Any, timing_engine: str) -> tuple[str | None, str | None]:
+    """選取 Segment 的最佳文字。
+
+    回傳 (text, source_engine) 或 (None, None)。
+    優先序：Timing Engine → Ensemble 第一個有文字的 Engine → None。
+    """
+    results = seg.results
+
+    # 1. Timing Engine
+    te_result = results.get(timing_engine)
+    if te_result and te_result.text:
+        return te_result.text, timing_engine
+
+    # 2. 第一個有文字的 Engine（ensemble 順序依 dict 插入序）
+    for engine_name, result in results.items():
+        if result.text:
+            return result.text, engine_name
+
+    return None, None
+
+
+def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """import-raw 子指令的執行邏輯。回傳結束碼。"""
+    from pipeline.aligner import chunk_subtitles
+    from pipeline.exporters import export_srt, export_transcript_md
+    from pipeline.llm.registry import parse_provider
+    from pipeline.outputs import allocate_output_set, summary_path_for
+    from pipeline.raw_asr import RawAsrValidationError, read_raw_asr
+    from pipeline.speakers import parse_display_names, unknown_labels
+    from pipeline.timing import project_raw_asr_with_report
+
+    json_output: bool = args.json_output
+    warnings: list[str] = []
+
+    def _log(msg: str) -> None:
+        print(msg, file=sys.stderr, flush=True)
+
+    # ── 解析 LLM 旗標（exit 2 在輸出目錄建立前）──────────────────────────────
+    effective_summary_llm, summary_llm_explicit = resolve_llm_args(args, parser)
+
+    # ── 驗證輸入 ──────────────────────────────────────────────────────────────
+    raw_asr_path: Path = args.raw_asr_path
+    if not raw_asr_path.is_file():
+        parser.error(f"找不到 raw_asr.json：{raw_asr_path}")
+
+    try:
+        display_names = parse_display_names(args.speakers)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    # ── 讀取 RawAsr（exit 2 on schema error）─────────────────────────────────
+    try:
+        raw_asr = read_raw_asr(raw_asr_path)
+    except RawAsrValidationError as exc:
+        parser.error(f"raw_asr.json schema 驗證失敗：{exc}")
+    except Exception as exc:
+        parser.error(f"raw_asr.json 讀取失敗：{exc}")
+
+    # ── 決定 timing_engine ───────────────────────────────────────────────────
+    timing_engine = args.timing_engine
+    if not timing_engine:
+        # 嘗試從設定檔讀取
+        try:
+            import tomllib
+
+            for cfg_path in [
+                Path("meeting_stt.toml"),
+                Path.home() / ".config" / "meeting-stt" / "config.toml",
+            ]:
+                if cfg_path.is_file():
+                    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+                    timing_engine = data.get("timing_engine")
+                    if timing_engine:
+                        break
+        except Exception:
+            pass
+        if not timing_engine:
+            timing_engine = "cohere"
+
+    # ── 語言（CLI 覆寫 > raw_asr 中的語言）──────────────────────────────────
+    language = args.language or raw_asr.language
+
+    # ── 選取各 Segment 文字 ───────────────────────────────────────────────────
+    # 收集各 engine 的成功/失敗統計
+    engine_stats: dict[str, dict[str, int]] = {}
+    for seg in raw_asr.segments:
+        for engine_name, result in seg.results.items():
+            if engine_name not in engine_stats:
+                engine_stats[engine_name] = {"segments_ok": 0, "segments_failed": 0}
+            if result.error:
+                engine_stats[engine_name]["segments_failed"] += 1
+            else:
+                engine_stats[engine_name]["segments_ok"] += 1
+
+    fused_texts: dict[int, str] = {}
+    segment_sources: list[dict[str, Any]] = []  # for --json report
+    segments_skipped = 0
+
+    for seg in raw_asr.segments:
+        text, source_engine = _pick_segment_text(seg, timing_engine)
+        if text is None:
+            segments_skipped += 1
+            segment_sources.append(
+                {"segment_id": seg.segment_id, "engine": None, "skipped": True}
+            )
+            continue
+        fused_texts[seg.segment_id] = text
+        segment_sources.append(
+            {"segment_id": seg.segment_id, "engine": source_engine, "skipped": False}
+        )
+
+    total_segments = len(raw_asr.segments)
+    segments_used = total_segments - segments_skipped
+
+    # ── 全部 Segment 失敗 → exit 3 ───────────────────────────────────────────
+    if segments_used == 0:
+        msg = "所有 Segment 均無可用文字，無法產生輸出（結束碼 3）"
+        if json_output:
+            _emit_json(
+                {
+                    "outputs": None,
+                    "engines": engine_stats,
+                    "segments": {
+                        "used": 0,
+                        "skipped": segments_skipped,
+                        "per_segment": segment_sources,
+                    },
+                    "timing": {"aligned": 0, "proportional": 0},
+                    "summary": "skipped",
+                    "warnings": [msg],
+                }
+            )
+        else:
+            _log(msg)
+        return 3
+
+    # ── 建立輸出目錄 & 配置輸出路徑 ─────────────────────────────────────────
+    output_dir = args.output_dir or raw_asr_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # stem 取錄音 basename 去副檔名
+    stem = Path(raw_asr.recording).stem
+    outputs = allocate_output_set(output_dir, stem)
+
+    # ── 計時投影 → AlignedWord ───────────────────────────────────────────────
+    if not json_output:
+        _log("[1/3] 計時投影…")
+    aligned_words, timing_reports = project_raw_asr_with_report(raw_asr, timing_engine, fused_texts)
+
+    # 整理計時方式統計
+    timing_counts = {"aligned": 0, "proportional": 0}
+    for tr in timing_reports:
+        timing_counts[tr.method] = timing_counts.get(tr.method, 0) + 1
+
+    # 把 timing_method 加入 per_segment 資訊
+    timing_by_seg = {tr.segment_id: tr.method for tr in timing_reports}
+    for entry in segment_sources:
+        if not entry.get("skipped"):
+            entry["timing_method"] = timing_by_seg.get(entry["segment_id"], "unknown")
+
+    # ── 字幕分塊 ─────────────────────────────────────────────────────────────
+    cues = chunk_subtitles(aligned_words)
+
+    # 警告：--speakers 中有不存在於輸出的 Speaker Label
+    if display_names:
+        for label in unknown_labels(display_names, {cue.speaker for cue in cues}):
+            w = f"警告：--speakers 指定的 {label} 不存在於本次錄音的說話者標籤中，已忽略"
+            warnings.append(w)
+            if not json_output:
+                _log(w)
+
+    # ── 匯出 ─────────────────────────────────────────────────────────────────
+    if not json_output:
+        _log("[2/3] 匯出字幕與逐字稿…")
+    export_srt(cues, outputs.srt, display_names)
+    export_transcript_md(cues, outputs.transcript, display_names)
+    if not json_output:
+        _log(f"已輸出 {outputs.srt}")
+        _log(f"已輸出 {outputs.transcript}")
+
+    # ── 總結 ─────────────────────────────────────────────────────────────────
+    summary_status: str
+    summary_path_out: Path | None = None
+
+    if args.no_summary:
+        summary_status = "skipped"
+    elif args.privacy == "local-only" and not summary_llm_explicit:
+        # local-only + 未指定 Provider → 跳過（不視為錯誤）
+        w = "注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留字幕與逐字稿）"
+        warnings.append(w)
+        if not json_output:
+            _log(w)
+        summary_status = "skipped"
+    else:
+        if not json_output:
+            _log("[3/3] 會議總結…")
+        summary_path_out = outputs.summary
+        if effective_summary_llm:
+            provider = parse_provider(effective_summary_llm)
+            ok = generate_meeting_summary(outputs.transcript, summary_path_out, provider=provider)
+        else:
+            ok = generate_meeting_summary(
+                outputs.transcript,
+                summary_path_out,
+                agy_model=getattr(args, "agy_model", None),
+            )
+        if ok:
+            summary_status = "ok"
+            if not json_output:
+                _log(f"已輸出 {summary_path_out}")
+        else:
+            summary_status = "failed"
+            summary_path_out = None
+
+    # ── 輸出 JSON 或人類可讀訊息 ─────────────────────────────────────────────
+    result_obj: dict[str, Any] = {
+        "outputs": {
+            "srt": str(outputs.srt),
+            "transcript": str(outputs.transcript),
+            "summary": str(outputs.summary) if summary_status == "ok" else None,
+        },
+        "engines": {
+            name: {"status": "ok" if s["segments_failed"] == 0 else "partial", **s}
+            for name, s in engine_stats.items()
+        },
+        "segments": {
+            "used": segments_used,
+            "skipped": segments_skipped,
+            "per_segment": segment_sources,
+        },
+        "timing": timing_counts,
+        "summary": summary_status,
+        "warnings": warnings,
+    }
+
+    if json_output:
+        _emit_json(result_obj)
+    else:
+        if warnings:
+            pass  # already logged above
+        _log(
+            f"完成：{segments_used}/{total_segments} 個 Segment，"
+            f"aligned={timing_counts['aligned']}，"
+            f"proportional={timing_counts['proportional']}"
+        )
+
+    # 結束碼：1 if summary failed, else 0
+    if summary_status == "failed":
+        return 1
+    return 0
+
+
+# ── summarize 子指令 ───────────────────────────────────────────────────────────
+
+
+def _build_summarize_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:  # type: ignore[type-arg]
+    p = sub.add_parser(
+        "summarize",
+        help="根據既有逐字稿重新產生會議總結（等同舊 --summarize-only）",
+    )
+    p.add_argument(
+        "transcript_path",
+        type=Path,
+        metavar="TRANSCRIPT",
+        help="*_transcript.md 路徑",
+    )
+    add_llm_args(p)
+    return p
+
+
+def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from pipeline.llm.registry import parse_provider
+    from pipeline.outputs import summary_path_for
+
+    transcript: Path = args.transcript_path
+    if not transcript.is_file():
+        parser.error(f"找不到逐字稿：{transcript}")
+
+    effective_summary_llm, summary_llm_explicit = resolve_llm_args(args, parser)
+
+    # local-only + 未設定 Provider → 跳過
+    if args.privacy == "local-only" and not summary_llm_explicit:
+        print("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留逐字稿）", file=sys.stderr)
+        return 0
+
+    target = summary_path_for(transcript)
+    if effective_summary_llm:
+        provider = parse_provider(effective_summary_llm)
+        ok = generate_meeting_summary(transcript, target, provider=provider)
+    else:
+        ok = generate_meeting_summary(transcript, target, agy_model=getattr(args, "agy_model", None))
+    return 0 if ok else 1
+
+
+# ── transcribe 子指令 ──────────────────────────────────────────────────────────
+
+
+def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:  # type: ignore[type-arg]
+    p = sub.add_parser(
+        "transcribe",
+        help="單引擎轉錄（mlx-whisper + pyannote；多引擎路徑在票號 16 實作）",
+        description=(
+            "目前委派給既有 meeting_pipeline.py 的完整流程（mlx-whisper ASR + pyannote 說話者辨識）。"
+            "多引擎並行路徑（Cohere / Breeze / Qwen3）將在票號 16 加入。"
+        ),
+    )
+    p.add_argument("audio_path", type=Path, metavar="AUDIO", help="會議錄音（.m4a/.mp3/.mp4/.wav）")
+    p.add_argument("--num-speakers", type=int)
+    p.add_argument("--min-speakers", type=int)
+    p.add_argument("--max-speakers", type=int)
+    p.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
+    p.add_argument("--output-dir", type=Path)
+    p.add_argument("--hf-token")
+    p.add_argument("-l", "--language")
+    p.add_argument("--no-summary", action="store_true")
+    add_llm_args(p)
+    return p
+
+
+def _run_transcribe(args: argparse.Namespace) -> int:
+    """委派給既有 meeting_pipeline.main（重組 argv）。"""
+    import meeting_pipeline
+
+    # 重組 argv：把 Namespace 轉回 list
+    argv: list[str] = [str(args.audio_path)]
+    if args.num_speakers is not None:
+        argv += ["--num-speakers", str(args.num_speakers)]
+    if args.min_speakers is not None:
+        argv += ["--min-speakers", str(args.min_speakers)]
+    if args.max_speakers is not None:
+        argv += ["--max-speakers", str(args.max_speakers)]
+    if args.speakers:
+        argv += ["--speakers", args.speakers]
+    if args.agy_model:
+        argv += ["--agy-model", args.agy_model]
+    if args.output_dir:
+        argv += ["--output-dir", str(args.output_dir)]
+    if args.hf_token:
+        argv += ["--hf-token", args.hf_token]
+    if args.language:
+        argv += ["-l", args.language]
+    if args.no_summary:
+        argv.append("--no-summary")
+    if getattr(args, "config", None):
+        argv += ["--config", str(args.config)]
+    if getattr(args, "llm", None):
+        argv += ["--llm", args.llm]
+    if getattr(args, "summary_llm", None):
+        argv += ["--summary-llm", args.summary_llm]
+    if getattr(args, "local_only", False):
+        argv.append("--local-only")
+    return meeting_pipeline.main(argv)
+
+
+# ── glossary 子指令 ────────────────────────────────────────────────────────────
+
+
+def _build_glossary_parser(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
+    sub.add_parser(
+        "glossary",
+        help="詞庫管理（委派給 pipeline.glossary.cli）",
+        add_help=False,  # glossary 子指令自有 --help
+    )
+
+
+# ── 主程式 ─────────────────────────────────────────────────────────────────────
+
+
+def _emit_json(obj: Any) -> None:
+    """把單一 JSON 物件輸出到 stdout。"""
+    print(json.dumps(obj, ensure_ascii=False, indent=2), flush=True)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="meeting",
+        description=(
+            "會議錄音處理工具\n\n"
+            "子指令：\n"
+            "  import-raw   從 raw_asr.json 產生字幕與逐字稿（Colab 結果帶回）\n"
+            "  summarize    根據既有逐字稿產生總結\n"
+            "  transcribe   單引擎轉錄（mlx-whisper；多引擎為票號 16）\n"
+            "  glossary     詞庫管理"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="subcommand", metavar="<子指令>")
+    _build_import_raw_parser(sub)
+    _build_summarize_parser(sub)
+    _build_transcribe_parser(sub)
+    _build_glossary_parser(sub)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+
+    # 特別處理 glossary：把剩餘引數交給 pipeline.glossary.cli.main
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "glossary":
+        from pipeline.glossary.cli import main as glossary_main
+
+        return glossary_main(argv[1:])
+
+    args = parser.parse_args(argv)
+    if args.subcommand is None:
+        parser.print_help(sys.stderr)
+        return 2
+
+    if args.subcommand == "import-raw":
+        # 找到對應的 subparser 以便呼叫 parser.error
+        sub_parser = None
+        for action in parser._subparsers._group_actions:  # type: ignore[attr-defined]
+            for name, p in action.choices.items():
+                if name == "import-raw":
+                    sub_parser = p
+                    break
+        return _run_import_raw(args, sub_parser or parser)
+
+    if args.subcommand == "summarize":
+        sub_parser = None
+        for action in parser._subparsers._group_actions:  # type: ignore[attr-defined]
+            for name, p in action.choices.items():
+                if name == "summarize":
+                    sub_parser = p
+                    break
+        return _run_summarize(args, sub_parser or parser)
+
+    if args.subcommand == "transcribe":
+        return _run_transcribe(args)
+
+    # glossary は上で処理済み
+    parser.print_help(sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
