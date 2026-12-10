@@ -203,21 +203,35 @@ cohere 無詞彙偏置介面（不支援）。
 
 ### 5.1 目標模型下載狀況
 
-`unsloth/Qwen4-35B-A3B-GGUF`（UD-Q4\_K\_XL）兩個分片合計 **36.24 GB**（Part 1: 24.72 GB / Part 2: 11.52 GB）。在 spike 時間窗口（≈ 25 分鐘）內僅下載 ~8.8 GB（Part 1 約 36%），未能完成完整速度測試。
+`unsloth/Qwen4-35B-A3B-GGUF`（UD-Q4\_K\_XL）兩個分片合計 **36.24 GB**（Part 1: 23 GB / Part 2: 11 GB），下載於 spike 後背景完成（Part 1: 1239 s、Part 2: 471 s，合計 1710 s）。
 
 ### 5.2 API 相容性測試（Qwen3-1.7B Q4\_K\_M 代理）
 
 | 項目 | 值 |
 |---|---|
 | 工具 | Homebrew llama.cpp v1.1.1（build 12977），Metal 後端 |
-| 命令 | `llama-server -m MODEL --port 8081 -ngl 99 --ctx-size 8192 --jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0` |
+| 命令 | `llama-server -m MODEL --port 8081 -ngl 99 --ctx-size 4096 --jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0` |
 | 代理模型 | `unsloth/Qwen3-1.7B-GGUF`（Qwen3-1.7B-Q4\_K\_M，1.11 GB） |
 | `response_format: {"type":"json_schema",...}` | **生效** ✓：`finish_reason: stop`，回傳 JSON 有效且符合 schema |
 | schema 結構（spec §8.1） | `segments[].{segment_id, corrected_text, applied_corrections[].{term_id, wrong_span, canonical_term, confidence, reason}}` |
 | 推論速度（Qwen3-1.7B Q4\_K\_M Metal） | **243–249 tokens/s** |
 | 術語校正品質（1.7B 模型） | 多數術語方向正確，但偶有混淆（1.7B 語意理解有限）；35B 預期更佳 |
 
-> Qwen4-35B-A3B 是 MoE 架構（35B 總參數，3B 活躍）；實際 tokens/s 預估 15–40 t/s（待下載完成後補測）。
+### 5.3 實際目標模型測試（Qwen4-35B-A3B UD-Q4\_K\_XL）
+
+下載完成後，以同一組 llama-server 參數（`-ngl 99`，Metal 全卸載）啟動並執行三引擎融合校正任務。
+
+| 項目 | 值 |
+|---|---|
+| 模型 | `unsloth/Qwen4-35B-A3B-GGUF`（UD-Q4\_K\_XL，兩片合計 ~34 GB） |
+| 模型載入時間 | **~1.6 s**（Metal mmap，兩片分片自動串接） |
+| 推論速度（冷啟動，114 prompt tokens → 114 completion tokens） | **53.0 tokens/s** |
+| 推論速度（暖快取，KV cache 命中，114 prompt tokens → 128 completion tokens） | **87.8 tokens/s** |
+| 融合校正品質 | 正確融合「生成式 AI（Generative AI）」，理解語境優於 1.7B |
+| 警告 | `blk.40.*` 一批未用張量（`hc_attn_*`、`nextn.*` 等）被略過；llama.cpp 1.1.1 尚未支援 Qwen4 MLA/nextn 架構，但推論功能正常 |
+| JSON schema | `response_format json_schema` 在 35B 模型上同樣生效 ✓ |
+
+> Qwen4-35B-A3B 實際 tokens/s（53–88 t/s）遠超原預估（15–40 t/s）；M5 Max 128 GB 統一記憶體可全卸載 34 GB 模型至 GPU，記憶體頻寬（546 GB/s）是關鍵優勢。
 
 ---
 
@@ -293,7 +307,7 @@ psutil
 | `timing_engine` | **cohere**（維持 §5.3 建議）：0.22 s / 15 s 音訊，字元級時間戳記（~80 ms），速度最快 |
 | pyannote 版本上限 | **全部移除**（需使用者接受 community-1 條款後更新 `pyproject.toml`，升級至 `pyannote.audio>=4`） |
 | 預設說話者辨識後端 | **nemotron3**：無需 HF\_TOKEN，MPS 下可運作，0.67 s / 19 s |
-| Qwen4-35B 本機 LLM | JSON schema API 已驗證；36 GB 下載需額外時間，建議補測 tokens/s |
+| Qwen4-35B 本機 LLM | **53 t/s（冷）/ 88 t/s（暖）**，遠超預估；JSON schema 在 35B 亦生效；建議生產採用此模型 |
 
 ---
 
