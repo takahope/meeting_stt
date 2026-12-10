@@ -123,6 +123,10 @@ class GlossaryRepo(ABC):
         """詞條命中次數 +1，同時更新 updated_at。"""
 
     @abstractmethod
+    def bump_priority_weight(self, term_id: int, delta: float = 0.5) -> None:
+        """詞條優先權重增加 delta（預設 +0.5），同時更新 updated_at。"""
+
+    @abstractmethod
     def update_phonetic_pinyin(self, term_id: int, phonetic_pinyin: str) -> None:
         """更新詞條的 phonetic_pinyin 欄位（供重新索引使用）。"""
 
@@ -260,6 +264,32 @@ class JobRepo(ABC):
             correction_source: ``'llm_auto'`` 或 ``'human_diff'``。
             confidence:        LLM 信心度。
             engine_votes:      各引擎在該位置的原文（``{engine_name: text}``）。
+        """
+
+    @abstractmethod
+    def update_transcript_path(self, job_id: str, transcript_path: str) -> None:
+        """更新任務的逐字稿路徑欄位（供 meeting learn 查詢用）。
+
+        Args:
+            job_id:          任務 ID。
+            transcript_path: 逐字稿 ``_transcript.md`` 的絕對路徑。
+        """
+
+    @abstractmethod
+    def update_final_text(self, job_id: str, final_text: str) -> None:
+        """更新 human_final_text 欄位並記錄 reviewed_at，同時將狀態改為 human_reviewed。
+
+        Args:
+            job_id:     任務 ID。
+            final_text: 人工定稿文字（逐字稿全文）。
+        """
+
+    @abstractmethod
+    def find_job_by_transcript(self, transcript_path: str) -> dict[str, Any] | None:
+        """依逐字稿路徑查詢任務記錄；不存在時回傳 None。
+
+        Args:
+            transcript_path: 逐字稿 ``_transcript.md`` 的絕對路徑。
         """
 
     @abstractmethod
@@ -441,6 +471,14 @@ class _SqliteGlossaryRepo(GlossaryRepo):
             "UPDATE glossary_terms SET hit_count = hit_count + 1, "
             "updated_at = CURRENT_TIMESTAMP WHERE id=?",
             (term_id,),
+        )
+        self._conn.commit()
+
+    def bump_priority_weight(self, term_id: int, delta: float = 0.5) -> None:
+        self._conn.execute(
+            "UPDATE glossary_terms SET priority_weight = priority_weight + ?, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id=?",
+            (delta, term_id),
         )
         self._conn.commit()
 
@@ -715,6 +753,15 @@ class _PgGlossaryRepo(GlossaryRepo):
         )
         self._conn.commit()
 
+    def bump_priority_weight(self, term_id: int, delta: float = 0.5) -> None:
+        cur = self._cur()
+        cur.execute(
+            "UPDATE glossary_terms SET priority_weight = priority_weight + %s, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id=%s",
+            (delta, term_id),
+        )
+        self._conn.commit()
+
     def update_phonetic_pinyin(self, term_id: int, phonetic_pinyin: str) -> None:
         cur = self._cur()
         cur.execute(
@@ -960,6 +1007,33 @@ class _SqliteJobRepo(JobRepo):
             ),
         )
         self._conn.commit()
+
+    def update_transcript_path(self, job_id: str, transcript_path: str) -> None:
+        self._conn.execute(
+            "UPDATE transcription_jobs SET transcript_path=? WHERE job_id=?",
+            (transcript_path, job_id),
+        )
+        self._conn.commit()
+
+    def update_final_text(self, job_id: str, final_text: str) -> None:
+        self._conn.execute(
+            """
+            UPDATE transcription_jobs
+               SET human_final_text=?,
+                   job_status='human_reviewed',
+                   reviewed_at=CURRENT_TIMESTAMP
+             WHERE job_id=?
+            """,
+            (final_text, job_id),
+        )
+        self._conn.commit()
+
+    def find_job_by_transcript(self, transcript_path: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM transcription_jobs WHERE transcript_path=?",
+            (transcript_path,),
+        ).fetchone()
+        return dict(row) if row else None
 
     def close(self) -> None:
         self._conn.close()

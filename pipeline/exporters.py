@@ -24,6 +24,7 @@ def export_transcript_md(
     output_path: Path,
     display_names: dict[str, str] | None = None,
     max_paragraph_sec: float = 60.0,
+    job_id: str | None = None,
 ) -> Path:
     names = display_names or {}
     paragraphs: list[list[SubtitleCue]] = []
@@ -46,5 +47,8 @@ def export_transcript_md(
         )
         text = join_word_tokens([token for cue in para for token in cue.tokens])
         blocks.append(f"{header}\n{text}\n")
-    output_path.write_text("\n".join(blocks), encoding="utf-8")
+    content = "\n".join(blocks)
+    if job_id is not None:
+        content = f"<!-- meeting-job: {job_id} -->\n{content}"
+    output_path.write_text(content, encoding="utf-8")
     return output_path

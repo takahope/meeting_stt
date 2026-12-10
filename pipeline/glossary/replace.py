@@ -141,22 +141,28 @@ def _load_from_repo(
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """從 repo 載入 is_verified=1 的別名與全部標準詞。
 
+    同時載入 ``active`` 與 ``candidate`` 狀態的詞條：
+    - ``is_verified=1`` 的別名無論詞條狀態均參與規則式替換（spec §9.3：
+      軌道 B 建立的 candidate 詞條其已驗證別名應立即生效）。
+    - ``canonical_terms_set`` 保護集合含兩種狀態的標準詞，
+      避免已正確的詞被反覆替換。
+
     Returns:
         (alias_pairs, canonical_terms_set)
         alias_pairs: [(alias_text, canonical_term), ...]，只含已驗證別名。
-        canonical_terms_set: 全部 active 標準詞集合。
+        canonical_terms_set: 全部 active/candidate 標準詞集合。
     """
-    terms_with_aliases = repo.list_terms_with_aliases(
-        domain_tag=domain_tag, language=language, status="active"
-    )
     alias_pairs: list[tuple[str, str]] = []
     canonical_terms_set: set[str] = set()
 
-    for term, aliases in terms_with_aliases:
-        canonical_terms_set.add(term.canonical_term)
-        for alias in aliases:
-            if alias.is_verified == 1:
-                alias_pairs.append((alias.alias_text, term.canonical_term))
+    for status in ("active", "candidate"):
+        for term, aliases in repo.list_terms_with_aliases(
+            domain_tag=domain_tag, language=language, status=status
+        ):
+            canonical_terms_set.add(term.canonical_term)
+            for alias in aliases:
+                if alias.is_verified == 1:
+                    alias_pairs.append((alias.alias_text, term.canonical_term))
 
     return alias_pairs, canonical_terms_set
 
