@@ -46,3 +46,9 @@
 - [ ] 詞典下載失敗 → pending(dict_unavailable)，其餘照常寫入未驗證別名
 - [ ] `--terms-only` 過濾口語改寫
 - [ ] 無 `--reference` 的既有 learn 測試全數通過
+
+## 固定來源（2026-12-11 查得）
+| 檔案 | URL | sha256 | 大小 |
+|---|---|---|---|
+| dict.txt.big | `https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/extra_dict/dict.txt.big` | `b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad` | 8,583,143 |
+| jieba-zh_TW dict.txt | `https://raw.githubusercontent.com/ldkrsi/jieba-zh_TW/38694b9d6d306f1338351a97f2ef942ba6759e75/jieba/dict.txt` | `72250ef62afd80f56044befbcaaa39a8450c4efbf61ca1f70f45cc92fb654ac5` | 4,154,480 |
