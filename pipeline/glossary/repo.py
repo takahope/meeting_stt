@@ -188,6 +188,41 @@ class GlossaryRepo(ABC):
             source:     別名來源（預設 ``'llm_auto'``）。
         """
 
+    @abstractmethod
+    def verify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 1（人工確認）。
+
+        Args:
+            term_id:    詞條 id。
+            alias_text: 別名文字。
+
+        Raises:
+            ValueError: 若別名不存在（找不到別名：{alias_text}）。
+        """
+
+    @abstractmethod
+    def set_term_status(self, term_id: int, status: str) -> None:
+        """設定詞條狀態（供 promote 等操作使用）。
+
+        允許的轉態：
+          - candidate → active（promote）
+          - active → active（no-op）
+          - active → deprecated（停用）
+          - candidate → deprecated
+
+        不允許的轉態：
+          - deprecated → 任何狀態（已停用詞條不可復原）
+
+        Args:
+            term_id: 詞條 id。
+            status:  目標狀態（active / candidate / deprecated）。
+
+        Raises:
+            ValueError: 若詞條不存在（找不到詞條：{term_id}）。
+            ValueError: 若目前狀態為 deprecated 且目標狀態不同（包含 deprecated 本身
+                        以外的任何值），訊息包含 ``"deprecated"``。
+        """
+
     # ── 統計 ──────────────────────────────────────────────────────────
 
     @abstractmethod
@@ -599,6 +634,38 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         self._conn.commit()
         return cur.rowcount
 
+    def verify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 1。"""
+        row = self._conn.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        self._conn.execute(
+            "UPDATE glossary_aliases SET is_verified=1 WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def set_term_status(self, term_id: int, status: str) -> None:
+        """設定詞條狀態。deprecated 詞條不可重新啟用。"""
+        row = self._conn.execute(
+            "SELECT status FROM glossary_terms WHERE id=?", (term_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"找不到詞條：{term_id}")
+        current_status: str = row["status"]
+        if current_status == "deprecated" and status != "deprecated":
+            raise ValueError(
+                f"詞條 {term_id} 目前狀態為 deprecated，不允許轉為 {status!r}"
+            )
+        self._conn.execute(
+            "UPDATE glossary_terms SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (status, term_id),
+        )
+        self._conn.commit()
+
     def stats(self, domain_tag: str | None = None) -> GlossaryStats:
         where = "WHERE domain_tag=?" if domain_tag else ""
         params: list[Any] = [domain_tag] if domain_tag else []
@@ -893,6 +960,42 @@ class _PgGlossaryRepo(GlossaryRepo):
         count = cur.rowcount
         self._conn.commit()
         return count
+
+    def verify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 1（PostgreSQL）。"""
+        cur = self._cur()
+        cur.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        cur.execute(
+            "UPDATE glossary_aliases SET is_verified=1 WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def set_term_status(self, term_id: int, status: str) -> None:
+        """設定詞條狀態（PostgreSQL）。deprecated 詞條不可重新啟用。"""
+        cur = self._cur()
+        cur.execute(
+            "SELECT status FROM glossary_terms WHERE id=%s", (term_id,)
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise ValueError(f"找不到詞條：{term_id}")
+        current_status: str = row[0]
+        if current_status == "deprecated" and status != "deprecated":
+            raise ValueError(
+                f"詞條 {term_id} 目前狀態為 deprecated，不允許轉為 {status!r}"
+            )
+        cur.execute(
+            "UPDATE glossary_terms SET status=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+            (status, term_id),
+        )
+        self._conn.commit()
 
     def stats(self, domain_tag: str | None = None) -> GlossaryStats:
         cur = self._cur()

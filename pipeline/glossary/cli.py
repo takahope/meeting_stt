@@ -130,6 +130,10 @@ def _cmd_import(args: Namespace, use_json: bool) -> int:
 
 
 def _cmd_list(args: Namespace, use_json: bool) -> int:
+    # --pending 走獨立路徑
+    if getattr(args, "pending", False):
+        return _cmd_list_pending(args, use_json)
+
     from pipeline.glossary.repo import open_glossary_repo
 
     url = _resolve_url(args)
@@ -352,6 +356,223 @@ def _list_revocable_aliases(
     return result
 
 
+# ── 子指令：verify-alias ──────────────────────────────────────────────────
+
+
+def _cmd_verify_alias(args: Namespace, use_json: bool) -> int:
+    """將別名 is_verified 設為 1（人工確認）。"""
+    from pipeline.glossary.repo import open_glossary_repo
+
+    url = _resolve_url(args)
+    if not url:
+        _err("未指定資料庫 URL")
+        return 2
+
+    alias_text: str = args.alias
+    term_filter: str | None = getattr(args, "term", None)
+    domain_tag: str = args.domain
+
+    repo = open_glossary_repo(url)
+    try:
+        # 搜尋包含此別名的所有詞條
+        all_terms = repo.list_terms(
+            domain_tag=domain_tag if domain_tag != "general" else None,
+        )
+        matched_terms = []
+        for term in all_terms:
+            alias_obj = repo.get_alias(term.id, alias_text)
+            if alias_obj is not None:
+                matched_terms.append(term)
+
+        if not matched_terms:
+            _err(f"找不到別名：{alias_text!r}（領域：{domain_tag}）")
+            return 2
+
+        if len(matched_terms) > 1 and not term_filter:
+            _err(
+                f"別名 {alias_text!r} 對應多個詞條，請用 --term 指定標準詞：\n"
+                + "\n".join(f"  [{t.id}] {t.canonical_term}" for t in matched_terms)
+            )
+            return 2
+
+        # 以 --term 消歧義
+        if term_filter:
+            target_terms = [t for t in matched_terms if t.canonical_term == term_filter]
+            if not target_terms:
+                _err(
+                    f"別名 {alias_text!r} 在詞條 {term_filter!r} 下找不到"
+                )
+                return 2
+            term = target_terms[0]
+        else:
+            term = matched_terms[0]
+
+        try:
+            repo.verify_alias(term.id, alias_text)
+        except ValueError as exc:
+            _err(str(exc))
+            return 2
+
+    finally:
+        repo.close()
+
+    output: dict[str, Any] = {
+        "action": "verify_alias",
+        "term_id": term.id,
+        "canonical_term": term.canonical_term,
+        "alias_text": alias_text,
+        "is_verified": 1,
+    }
+    if use_json:
+        print(json.dumps(output, ensure_ascii=False))
+    else:
+        print(
+            f"已驗證別名 {alias_text!r} → [{term.id}] {term.canonical_term}",
+            file=sys.stderr,
+        )
+    return 0
+
+
+# ── 子指令：promote ────────────────────────────────────────────────────────
+
+
+def _cmd_promote(args: Namespace, use_json: bool) -> int:
+    """將候選詞條狀態從 candidate 升格為 active。"""
+    from pipeline.glossary.repo import open_glossary_repo
+
+    url = _resolve_url(args)
+    if not url:
+        _err("未指定資料庫 URL")
+        return 2
+
+    canonical_term: str = args.term_name
+    domain_tag: str = args.domain
+    language: str = args.language
+
+    repo = open_glossary_repo(url)
+    try:
+        term = repo.get_term_by_canonical(canonical_term, domain_tag, language)
+        if term is None:
+            _err(f"找不到詞條：{canonical_term!r}（領域：{domain_tag}，語言：{language}）")
+            return 2
+
+        if term.status == "active":
+            msg = f"詞條 {canonical_term!r} 已是 active 狀態，無需 promote。"
+            if use_json:
+                print(json.dumps({
+                    "action": "promote",
+                    "canonical_term": canonical_term,
+                    "new_status": "active",
+                    "noop": True,
+                }, ensure_ascii=False))
+            else:
+                print(msg, file=sys.stderr)
+            return 0
+
+        try:
+            repo.set_term_status(term.id, "active")
+        except ValueError as exc:
+            _err(str(exc))
+            return 2
+
+    finally:
+        repo.close()
+
+    output: dict[str, Any] = {
+        "action": "promote",
+        "term_id": term.id,
+        "canonical_term": canonical_term,
+        "previous_status": term.status,
+        "new_status": "active",
+    }
+    if use_json:
+        print(json.dumps(output, ensure_ascii=False))
+    else:
+        print(
+            f"已升格詞條 [{term.id}] {canonical_term!r}：{term.status} → active",
+            file=sys.stderr,
+        )
+    return 0
+
+
+# ── 子指令：list --pending（新增至 _cmd_list）─────────────────────────────
+
+
+def _cmd_list_pending(args: Namespace, use_json: bool) -> int:
+    """列出 candidate 詞條與 is_verified=0 的別名（含 source、occurrence_count）。"""
+    from pipeline.glossary.repo import open_glossary_repo
+
+    url = _resolve_url(args)
+    if not url:
+        _err("未指定資料庫 URL")
+        return 2
+
+    domain_filter: str | None = args.domain if args.domain != "general" else None
+
+    repo = open_glossary_repo(url)
+    try:
+        # 1. candidate 詞條
+        pending_terms = repo.list_terms(domain_tag=domain_filter, status="candidate")
+
+        # 2. is_verified=0 別名（來自所有狀態的詞條）
+        all_terms = repo.list_terms(domain_tag=domain_filter)
+        pending_aliases_rows = []
+        for term in all_terms:
+            for alias in repo.list_aliases(term.id):
+                if alias.is_verified == 0:
+                    pending_aliases_rows.append((term, alias))
+
+    finally:
+        repo.close()
+
+    if use_json:
+        output: dict[str, Any] = {
+            "pending_terms": [
+                {
+                    "id": t.id,
+                    "canonical_term": t.canonical_term,
+                    "domain_tag": t.domain_tag,
+                    "language": t.language,
+                    "status": t.status,
+                    "hit_count": t.hit_count,
+                }
+                for t in pending_terms
+            ],
+            "pending_aliases": [
+                {
+                    "id": a.id,
+                    "term_id": a.term_id,
+                    "canonical_term": t.canonical_term,
+                    "alias_text": a.alias_text,
+                    "source": a.source,
+                    "occurrence_count": a.occurrence_count,
+                    "confidence_score": a.confidence_score,
+                    "is_verified": a.is_verified,
+                }
+                for t, a in pending_aliases_rows
+            ],
+            "total_pending_terms": len(pending_terms),
+            "total_pending_aliases": len(pending_aliases_rows),
+        }
+        print(json.dumps(output, ensure_ascii=False))
+    else:
+        if pending_terms:
+            print("── 候選詞條（candidate）──")
+            for t in pending_terms:
+                print(f"  [{t.id}] {t.canonical_term}  ({t.domain_tag}/{t.language})")
+        if pending_aliases_rows:
+            print("── 待驗證別名（is_verified=0）──")
+            for t, a in pending_aliases_rows:
+                print(
+                    f"  [{a.id}] {a.alias_text!r} → {t.canonical_term}"
+                    f"  source={a.source}  出現:{a.occurrence_count}"
+                )
+        if not pending_terms and not pending_aliases_rows:
+            print("（無待確認項目）")
+
+    return 0
+
+
 # ── 子指令：stats ──────────────────────────────────────────────────────────
 
 
@@ -417,6 +638,10 @@ def build_parser() -> ArgumentParser:
     # list
     p_list = sub.add_parser("list", help="列出詞條")
     p_list.add_argument("--status", metavar="STATUS", help="篩選狀態（active/candidate/deprecated）")
+    p_list.add_argument(
+        "--pending", action="store_true",
+        help="只列 candidate 詞條與 is_verified=0 的別名（待確認項目）",
+    )
 
     # add
     p_add = sub.add_parser("add", help="新增單一詞條")
@@ -430,6 +655,18 @@ def build_parser() -> ArgumentParser:
     p_export = sub.add_parser("export-prompts", help="編譯並輸出 asr_prompts.json")
     p_export.add_argument("-o", "--output", metavar="FILE", help="輸出檔案路徑（不指定則印至 stdout）")
     p_export.add_argument("--limit", type=int, default=30, metavar="N", help="最多取幾個詞條（預設 30）")
+
+    # verify-alias
+    p_verify = sub.add_parser("verify-alias", help="人工確認別名（is_verified → 1）")
+    p_verify.add_argument("alias", metavar="ALIAS", help="別名文字")
+    p_verify.add_argument(
+        "--term", metavar="TERM", dest="term",
+        help="標準詞（同一別名對應多個詞條時用於消歧義）",
+    )
+
+    # promote
+    p_promote = sub.add_parser("promote", help="將候選詞條（candidate）升格為 active")
+    p_promote.add_argument("term_name", metavar="TERM", help="標準詞")
 
     # revoke
     p_revoke = sub.add_parser("revoke", help="撤回自動回寫的別名（軌道 A）")
@@ -460,6 +697,8 @@ def main(argv: list[str] | None = None) -> int:
         "stats": _cmd_stats,
         "export-prompts": _cmd_export_prompts,
         "revoke": _cmd_revoke,
+        "verify-alias": _cmd_verify_alias,
+        "promote": _cmd_promote,
     }
 
     handler = dispatch.get(args.subcmd)

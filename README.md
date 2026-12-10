@@ -212,7 +212,15 @@ meeting glossary --url $G --domain 資安 list                     # 列出詞�
 meeting glossary --url $G --domain 資安 add --term SoIC --description "台積電先進封裝"  # 手動新增
 meeting glossary --url $G --domain 資安 stats                    # 統計
 meeting glossary --url $G revoke --by kih --since 2026-12-01 --dry-run             # 撤銷某人自動學到的別名（先試跑）
+
+# 人工確認
+meeting glossary --url $G --domain 資安 list --pending           # 列出待確認：candidate 詞條、未驗證別名
+meeting glossary --url $G --domain 資安 verify-alias 治安署       # 把別名升為已驗證（之後會觸發規則式替換）
+meeting glossary --url $G --domain 資安 verify-alias 治安 --term 資安  # 同一別名對應多個詞時用 --term 指定
+meeting glossary --url $G --domain 資安 promote SoIC             # candidate → active（之後 LLM 校正時看得到）
 ```
+
+`candidate` 詞條只會進 ASR 提示詞，LLM 校正的候選詞只取 `active` 詞條；確認無誤後用 `promote` 升格。
 
 種子 CSV 格式：`canonical_term,description,aliases`，多個別名以 `|` 分隔。
 
