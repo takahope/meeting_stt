@@ -23,7 +23,7 @@ import os
 import sqlite3
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -620,7 +620,9 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         source: str = "llm_auto",
     ) -> int:
         if since is not None:
-            since_str = since.isoformat()
+            # SQLite CURRENT_TIMESTAMP 存的是 UTC「YYYY-MM-DD HH:MM:SS」字串；
+            # 先轉成同格式的 UTC 再比較（naive datetime 視為本機時間）。
+            since_str = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             cur = self._conn.execute(
                 "DELETE FROM glossary_aliases "
                 "WHERE created_by=? AND source=? AND last_seen_at >= ?",
