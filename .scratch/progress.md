@@ -94,7 +94,7 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | Ticket | 狀態 | 依賴 |
 |---|---|---|
 | 00 保護公開 repo | done | — |
-| 01 M0 Mac 實測（需本人於 Mac 操作） | open | — |
+| 01 M0 Mac 實測 | done | — |
 | 02 Engine 介面、Segment、raw_asr.json | open | 01 |
 | 03 計時投影 | open | 02 |
 | 04 import-raw 端到端 | open | 03 |

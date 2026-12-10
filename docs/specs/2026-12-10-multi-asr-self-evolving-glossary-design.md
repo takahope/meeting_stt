@@ -89,13 +89,13 @@ class AsrEngine(Protocol):
 
 `EngineResult(segment_id, text, words: list[WordToken] | None, error: str | None)`。重型 import 延遲在 `load()` 內（沿用現有慣例，非目標平台也能 import 套件、測試以替身 Engine 隔離）。
 
-### 5.2 Engine 一覽（2026-12-10 調查，待 M0 實測確認）
+### 5.2 Engine 一覽（M0 實測確認，見 `docs/notes/2026-12-10-m0-mac-engine-findings.md`）
 
 | Engine | Mac 路徑 | Colab 路徑 | 詞彙提示 | 時間戳記 |
 |---|---|---|---|---|
-| `cohere`（`CohereLabs/cohere-transcribe-2.0`） | `mlx-audio>=0.6.10`（`nativ-community/cohere-transcribe-2.0-bf16`） | transformers `AutoModelForSpeechSeq2Seq` | **不支援** | 原生單字級（10 ms） |
-| `breeze`（`MediaTek-Research/Breeze-ASR-25`） | `mlx-whisper`（MLX 轉換權重）或 transformers MPS | transformers pipeline | Whisper `initial_prompt`／`prompt_ids`（≤ 200 tokens） | 單字級（`return_timestamps="word"`，待實測） |
-| `qwen3`（`Qwen/Qwen3-ASR-1.7B`） | `qwen3-asr-mlx` 或 `mlx-qwen3-asr` | transformers `Qwen3ASRForConditionalGeneration` | system 訊息上下文（訓練過的 context biasing） | 段落級；單字級需 `Qwen3-ForcedAligner-0.6B` |
+| `cohere`（`CohereLabs/cohere-transcribe-2.0`） | `mlx-audio>=0.6.10`（`nativ-community/cohere-transcribe-2.0-bf16`） | transformers `AutoModelForSpeechSeq2Seq` | **不支援**（`generate()` 無 prompt 參數） | 原生**字元級**（CJK 每字一筆、英文字母各一筆，約 80 ms 精度）；輸出簡體 |
+| `breeze`（`MediaTek-Research/Breeze-ASR-25`） | `mlx-whisper` + `Maxkuo/Breeze-ASR-25-mlx-q8`（現成版為 Q8；bf16 需以 mlx-whisper convert 自行轉換，ticket 16 評估）；transformers MPS 慢約 2× | transformers pipeline | Whisper `initial_prompt`（≤ 200 tokens；M0 A/B 4/4 術語改善） | 單字級（僅 mlx-whisper `word_timestamps=True`；transformers MPS 不回傳 word offset）；原生繁體 |
+| `qwen3`（`Qwen/Qwen3-ASR-1.7B`） | `qwen3-asr-mlx>=0.3.0` + `mlx-community/Qwen3-ASR-1.7B-bf16`（`transcribe(path, language=, context=)`） | transformers `Qwen3ASRForConditionalGeneration` | `context` 參數（M0 A/B 3/4 術語改善，同音的「數發部」無效） | 無（只有全文）；輸出簡體 |
 | `whisper`（`mlx-community/whisper-large-v3-turbo`） | `mlx-whisper`（現行） | 不提供 | `initial_prompt` | 單字級 |
 
 授權皆為 Apache 2.0（Whisper 為 MIT）。
@@ -103,7 +103,7 @@ class AsrEngine(Protocol):
 ### 5.3 執行策略
 
 - 設定檔 `ensemble = ["cohere", "breeze", "qwen3"]`（預設）、`timing_engine = "cohere"`。
-- Mac（M5 Max 128 GB）：MLX 原生 bf16、不量化；每個 Engine 跑完全部 Segment 才釋放。三個 Engine 並行或依序由 M0 實測決定（設定 `engine_concurrency = 1 | N`）。
+- Mac（M5 Max 128 GB）：MLX 原生 bf16、不量化；每個 Engine 跑完全部 Segment 才釋放。三個 Engine 以獨立子程序並行（`engine_concurrency = 3` 為 Mac 預設；M0 實測並行比依序快約 37%，三模型合計約 12 GB）；`engine_concurrency = 1` 為依序。
 - Colab：依 VRAM 選 dtype 與 batch size（沿用 notebook `_get_gpu_profile`），依序載入與釋放。
 - 所有 Engine 輸出一律經 OpenCC `s2twp` 轉繁（`language` 為 zh 時），並套用 `hallucination.is_hallucination` 過濾。
 
@@ -119,7 +119,8 @@ class AsrEngine(Protocol):
 
 ## 6. 說話者辨識與計時
 
-- 後端可切換：`nemotron3`（預設，`nvidia/Nemotron-3-Diarization`，無需 token）、`pyannote-community-1`（`pyannote.audio>=4`，需 `HF_TOKEN`）、`pyannote-3.1`（現行，待 M0 後決定是否移除）、`none`。
+- 後端可切換：`nemotron3`（預設，`nvidia/Nemotron-3-Diarization`，無需 token）、`pyannote-community-1`（`pyannote.audio>=4`，需 `HF_TOKEN`）、`none`。舊的 `pyannote-3.1`（pyannote 3.x）後端移除：M0 確認 pyannote 4 在 Mac 可用，且 4.x 下 3.1 的 PLDA 同樣需要 community-1 授權，保留無益；`pyproject.toml` 的 `torch<2.6`、`torchaudio<2.6`、`huggingface_hub<1.0`、`speechbrain<1.1` 上限隨之移除（ticket 16）。
+- Nemotron-3 在 Mac 以 `.to("mps")` 載入（`device_map` 不可用），transformers 5.x 用 `dtype=` 取代已棄用的 `torch_dtype=`。
 - Speaker Label 格式沿用 `SPEAKER_XX`；Display Name 只在匯出時套用（沿用）。
 - **計時投影**：Segment 的融合文字與 Timing Engine 的 Words 做字元級對齊（兩者先 OpenCC 正規化、去標點，以 `difflib.SequenceMatcher`）：
   - 相同或替換的字元繼承對應 Word 的時間；插入的字元在前後已知時間之間線性內插。
@@ -313,9 +314,10 @@ jobs_db = "~/.local/share/meeting-stt/jobs.db"
 6. **計時投影**：融合文字比 Timing Engine 多／少字時，所有 Word 時間單調不減且落在 Segment 起訖內；SRT 符合舊規格的字幕條規則。
 7. **Colab 薄化**：notebook 不含 pipeline 邏輯，只有安裝、設定與呼叫 cell。
 
-## 13. 待 M0 實測確認
+## 13. M0 實測後仍待確認
 
-- 三個 Engine 的 MLX 路徑實際可用性、速度、記憶體；Breeze 單字時間戳記；Qwen3 與 Breeze 詞彙提示的實際效果（用 test3 錄音 + 種子詞庫 A/B）。
-- Nemotron-3 與 pyannote 4 在 Mac MPS 能否執行；可行則移除 `pyproject.toml` 的 3.x 版本上限（`torch<2.6` 等）。
-- 三 Engine 並行 vs 依序的總耗時。
-- Mac 上 llama-server（Metal）跑 Qwen4-35B-A3B 的 JSON Schema 輸出與速度。
+M0 已確認 Engine 可用性、詞彙提示、並行策略、Nemotron-3 與 pyannote 4（見實測紀錄）。仍待確認：
+
+- **真實會議音訊的品質**：M0 只用 macOS `say` 合成語音（每段 15–20 秒），術語正確率與 Nemotron-3 的切換點準確度不能代表真實會議；須以一段本機真實錄音（不進版控）重做 A/B。
+- **Qwen4-35B-A3B（36 GB GGUF）在 Mac llama-server 的速度與校正品質**：M0 只以 Qwen3-1.7B 代理確認 `response_format` json_schema 生效（約 245 tokens/s）。
+- **Breeze bf16 自行轉換**是否比現成 Q8 版準確，值不值得多佔記憶體。
