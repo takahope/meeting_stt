@@ -4,10 +4,10 @@
 
 **Blocked by:** 08
 
-**Status:** open
+**Status:** done
 
 **參考：** spec `docs/specs/2026-12-10-multi-asr-self-evolving-glossary-design.md` §8.1、code_artifact §4.3；用語依 `GLOSSARY.md`。
 
-- [ ] 冷啟動測試：詞庫只有 `CPO`（拼音含 xipiou），初稿「西批歐」可召回
-- [ ] 1 個中文字或 ≤ 2 個英文字母的詞不做模糊匹配
-- [ ] 未驗證別名可進候選清單（但不觸發替換，見 ticket 10）
+- [x] 冷啟動測試：詞庫只有 `CPO`（拼音含 xipiou），初稿「西批歐」可召回
+- [x] 1 個中文字或 ≤ 2 個英文字母的詞不做模糊匹配
+- [x] 未驗證別名可進候選清單（但不觸發替換，見 ticket 10）
