@@ -204,6 +204,44 @@ class JobRepo(ABC):
         """更新任務狀態。"""
 
     @abstractmethod
+    def update_llm_corrected_text(
+        self, job_id: str, corrected_texts: dict[str, str]
+    ) -> None:
+        """更新 llm_corrected_text 欄位（segment_id 字串鍵 → 校正文字的 JSON）。
+
+        Args:
+            job_id:          任務 ID。
+            corrected_texts: ``{str(segment_id): corrected_text}`` 字典。
+        """
+
+    @abstractmethod
+    def add_correction_log(
+        self,
+        job_id: str,
+        segment_id: int,
+        term_id: int | None,
+        wrong_span: str,
+        corrected_span: str,
+        context_snippet: str,
+        correction_source: str,
+        confidence: float,
+        engine_votes: dict[str, str | None],
+    ) -> None:
+        """新增校正稽核紀錄至 correction_logs 資料表。
+
+        Args:
+            job_id:            任務 ID。
+            segment_id:        對應 Segment 編號。
+            term_id:           對應詞條 ID（無詞條時為 None）。
+            wrong_span:        修改前片段。
+            corrected_span:    修改後片段（即 canonical_term）。
+            context_snippet:   前後各 15 字上下文（由程式計算）。
+            correction_source: ``'llm_auto'`` 或 ``'human_diff'``。
+            confidence:        LLM 信心度。
+            engine_votes:      各引擎在該位置的原文（``{engine_name: text}``）。
+        """
+
+    @abstractmethod
     def close(self) -> None:
         """關閉連線。"""
 
@@ -795,6 +833,48 @@ class _SqliteJobRepo(JobRepo):
         self._conn.execute(
             "UPDATE transcription_jobs SET job_status=? WHERE job_id=?",
             (status, job_id),
+        )
+        self._conn.commit()
+
+    def update_llm_corrected_text(
+        self, job_id: str, corrected_texts: dict[str, str]
+    ) -> None:
+        self._conn.execute(
+            "UPDATE transcription_jobs SET llm_corrected_text=? WHERE job_id=?",
+            (json.dumps(corrected_texts, ensure_ascii=False), job_id),
+        )
+        self._conn.commit()
+
+    def add_correction_log(
+        self,
+        job_id: str,
+        segment_id: int,
+        term_id: int | None,
+        wrong_span: str,
+        corrected_span: str,
+        context_snippet: str,
+        correction_source: str,
+        confidence: float,
+        engine_votes: dict[str, str | None],
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO correction_logs
+                (job_id, segment_id, term_id, wrong_span, corrected_span,
+                 context_snippet, correction_source, confidence, engine_votes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                segment_id,
+                term_id,
+                wrong_span,
+                corrected_span,
+                context_snippet,
+                correction_source,
+                confidence,
+                json.dumps(engine_votes, ensure_ascii=False),
+            ),
         )
         self._conn.commit()
 
