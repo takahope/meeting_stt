@@ -616,3 +616,21 @@ class TestSpanBoundaries:
         prompts = build_pre_asr_prompts(sqlite_glossary_repo, domain_tag="資安", language="zh")
         assert "SoIC" in prompts.prompts["qwen3"]
         assert "SoIC" in prompts.prompts["breeze"]
+
+
+def test_cli_learn_default_domain_matches_import_raw(tmp_path):
+    """meeting learn 未給 --domain 時與 import-raw 同為「資安」，學到的詞才進得了下次提示詞。"""
+    from pipeline.cli import main
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+
+    g_url = f"sqlite:///{tmp_path / 'g.db'}"
+    j_url = f"sqlite:///{tmp_path / 'j.db'}"
+    jobs = open_job_repo(j_url)
+    job_id = _make_job(jobs, {1: "搜艾西的技術非常重要"}, domain="資安")
+    jobs.close()
+    transcript = _make_transcript(tmp_path, ["SoIC的技術非常重要"], job_id=job_id)
+
+    assert main(["learn", str(transcript), "--glossary-url", g_url, "--jobs-db", j_url, "--json"]) == 0
+    repo = open_glossary_repo(g_url)
+    assert repo.get_term_by_canonical("SoIC", "資安", "zh") is not None
+    repo.close()
