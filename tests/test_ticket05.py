@@ -284,6 +284,42 @@ def test_fastapi_transcribe_endpoint_exists():
     assert resp.status_code != 404, "/api/v1/transcribe 端點不存在"
 
 
+@pytest.mark.skipif(not _FASTAPI_AVAILABLE, reason="fastapi 未安裝")
+def test_fastapi_transcribe_roundtrip(tmp_path, monkeypatch):
+    """multipart 上傳音訊＋asr_prompts → 回傳 raw_asr 內容（以替身取代 GPU 轉錄）。
+
+    回歸：曾因 ``from __future__ import annotations`` 讓 UploadFile 變成無法解析的
+    字串註記，Colab 上 POST 直接 PydanticUserError。
+    """
+    from fastapi.testclient import TestClient
+
+    import pipeline.colab as colab_mod
+    from pipeline.colab_api import create_app
+
+    seen = {}
+
+    def _fake_run(audio_path, asr_prompts_path=None, output_dir=None, **kwargs):
+        seen["audio"] = Path(audio_path).read_bytes()
+        seen["prompts"] = Path(asr_prompts_path).read_text(encoding="utf-8")
+        seen["engines"] = kwargs["engines"]
+        out = Path(output_dir) / "x_raw_asr.json"
+        out.write_text('{"ok": true}', encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(colab_mod, "run_colab_transcription", _fake_run)
+    client = TestClient(create_app())
+    resp = client.post(
+        "/api/v1/transcribe?engines=breeze,qwen3",
+        files={
+            "audio": ("a.wav", b"RIFFfake", "audio/wav"),
+            "asr_prompts": ("asr_prompts.json", b'{"p": 1}', "application/json"),
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True}
+    assert seen == {"audio": b"RIFFfake", "prompts": '{"p": 1}', "engines": ("breeze", "qwen3")}
+
+
 # ── 6. Notebook 結構驗證 ──────────────────────────────────────────────────────
 
 

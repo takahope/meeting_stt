@@ -6,8 +6,9 @@
 + ``decode(return_format="transcription_only")``。
 
 特性：
-- 詞彙偏置：若 processor 的 ``apply_transcription_request`` 接受 ``context``
-  參數才傳入，否則忽略並記錄警告（CUDA 上的 context 支援尚未實機驗證）。
+- 詞彙偏置：transformers 的 ``apply_transcription_request`` 以 ``prompt=`` 參數
+  接收詞彙提示（2026-12-10 Colab T4 實測有效：「供氣」→「共契」）；
+  依簽章偵測 ``prompt`` 或 ``context``，皆不支援時忽略並記錄警告。
 - 不支援 word-level timestamps（words=None）。
 - 重型 import 延遲在 ``load()`` 內；``release()`` 釋放 GPU 記憶體。
 """
@@ -71,16 +72,17 @@ class Qwen3CudaEngine:
         )
 
     def _context_kwargs(self, prompt: EnginePrompt | None) -> dict[str, Any]:
-        """若 processor 支援 context 參數，回傳 {"context": ...}；否則空 dict。"""
+        """依 processor 簽章回傳 {"prompt": ...} 或 {"context": ...}；皆不支援時回傳空 dict。"""
         if prompt is None or not prompt.text:
             return {}
         try:
             params = inspect.signature(self._processor.apply_transcription_request).parameters
         except (TypeError, ValueError):
             params = {}
-        if "context" in params:
-            return {"context": prompt.text}
-        logger.warning("Qwen3 CUDA processor 不支援 context 參數，本次忽略詞彙提示")
+        for key in ("prompt", "context"):
+            if key in params:
+                return {key: prompt.text}
+        logger.warning("Qwen3 CUDA processor 不支援 prompt／context 參數，本次忽略詞彙提示")
         return {}
 
     def transcribe(

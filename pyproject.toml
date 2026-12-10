@@ -40,7 +40,8 @@ colab = [
     "pyannote.audio>=4.0",
     "numpy<2.5",
 ]
-dev = ["pytest>=8"]
+# fastapi/httpx/python-multipart 讓 colab_api 測試在本機也會執行（不再略過）
+dev = ["pytest>=8", "fastapi>=0.110", "httpx>=0.27", "python-multipart>=0.0.9"]
 
 [project.scripts]
 meeting = "pipeline.cli:main"

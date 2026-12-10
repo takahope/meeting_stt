@@ -14,7 +14,9 @@ fastapi/uvicorn 為選填依賴（colab extra），延遲 import；非 Colab 環
 注意：呼叫 ``create_app()`` 時才 import fastapi，確保非 Colab 環境不需安裝 fastapi。
 """
 
-from __future__ import annotations
+# 注意：本模組刻意不使用 ``from __future__ import annotations``。
+# FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 create_app() 內延遲 import 的
+# 區域名稱；字串化註記會讓 pydantic 找不到它們（2026-12-10 Colab 實測 PydanticUserError）。
 
 import os
 import tempfile
@@ -38,7 +40,7 @@ def create_app() -> Any:
         ImportError: fastapi 未安裝時。
     """
     from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status  # noqa: PLC0415
-    from fastapi.responses import FileResponse, JSONResponse  # noqa: PLC0415
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
 
     app = FastAPI(
@@ -69,7 +71,7 @@ def create_app() -> Any:
         return {"status": "ok"}
 
     @app.post("/api/v1/transcribe")
-    async def transcribe(
+    def transcribe(
         audio: UploadFile = File(..., description="輸入音訊檔（任何 FFmpeg 支援格式）"),
         asr_prompts: UploadFile | None = File(None, description="asr_prompts.json（選填）"),
         engines: str = "cohere,breeze,qwen3",
@@ -77,8 +79,11 @@ def create_app() -> Any:
         language: str = "zh",
         num_speakers: int | None = None,
         _auth: None = Depends(_check_auth),
-    ) -> FileResponse:
-        """接收音訊（與選填 asr_prompts.json），回傳 raw_asr.json 檔案。
+    ) -> JSONResponse:
+        """接收音訊（與選填 asr_prompts.json），回傳 raw_asr.json 內容。
+
+        刻意用同步 ``def``：FastAPI 會放到執行緒池執行，GPU 轉錄期間 ``/health``
+        仍可回應（``async def`` 會卡住整個事件迴圈）。
 
         Args:
             audio:        音訊檔（multipart upload）。
@@ -101,13 +106,13 @@ def create_app() -> Any:
             # 儲存音訊
             audio_suffix = Path(audio.filename or "audio.wav").suffix or ".wav"
             audio_file = tmp_path / f"input{audio_suffix}"
-            audio_file.write_bytes(await audio.read())
+            audio_file.write_bytes(audio.file.read())
 
             # 儲存 asr_prompts.json（選填）
             prompts_file: Path | None = None
             if asr_prompts is not None:
                 prompts_file = tmp_path / "asr_prompts.json"
-                prompts_file.write_bytes(await asr_prompts.read())
+                prompts_file.write_bytes(asr_prompts.file.read())
 
             # GPU 鎖序列化
             with _gpu_lock:

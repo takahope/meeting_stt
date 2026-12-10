@@ -98,7 +98,7 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 02 Engine 介面、Segment、raw_asr.json | done | 01 |
 | 03 計時投影 | done | 02 |
 | 04 import-raw 端到端 | done | 03 |
-| 05 Colab 薄化 | 程式完成，待 Colab 驗證 | 04 |
+| 05 Colab 薄化 | done（git+ 安裝待推送後確認） | 04 |
 | 06 LLM Provider 與隱私開關 | done | — |
 | 07 Prompt 集中 | done | 06 |
 | 08 詞庫 repository 與種子 | done | — |

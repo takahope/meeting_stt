@@ -103,9 +103,13 @@ def test_cohere_batch_error_marks_only_that_batch():
 
 
 class _QwenProcessor:
-    def __init__(self, with_context: bool) -> None:
+    def __init__(self, kw: str | None) -> None:
         self.calls: list[dict] = []
-        if with_context:
+        if kw == "prompt":
+            def apply_transcription_request(audio, language=None, prompt=None):
+                self.calls.append({"audio": list(audio), "prompt": prompt})
+                return _Inputs(input_ids=SimpleNamespace(shape=(len(audio), 7)), n=len(audio))
+        elif kw == "context":
             def apply_transcription_request(audio, context=None):
                 self.calls.append({"audio": list(audio), "context": context})
                 return _Inputs(input_ids=SimpleNamespace(shape=(len(audio), 7)), n=len(audio))
@@ -130,13 +134,13 @@ class _QwenModel:
         return _Ids(inputs["n"])
 
 
-@pytest.mark.parametrize("with_context", [True, False])
-def test_qwen3_context_passed_only_when_supported(with_context):
+@pytest.mark.parametrize("kw", ["prompt", "context", None])
+def test_qwen3_prompt_passed_only_when_supported(kw):
     from pipeline.engines.cuda.qwen3 import DEFAULT_MODEL_ID, Qwen3CudaEngine
 
     assert DEFAULT_MODEL_ID == "Qwen/Qwen3-ASR-1.7B-hf"
     eng = Qwen3CudaEngine()
-    eng._processor = _QwenProcessor(with_context)
+    eng._processor = _QwenProcessor(kw)
     eng._model = _QwenModel()
     eng._profile = SimpleNamespace(qwen_bs=4)
 
@@ -144,10 +148,10 @@ def test_qwen3_context_passed_only_when_supported(with_context):
 
     assert [r.text for r in res] == ["qwen-0", "qwen-1"]
     call = eng._processor.calls[0]
-    if with_context:
-        assert call["context"] == "資安署 VANS"
+    if kw:
+        assert call[kw] == "資安署 VANS"
     else:
-        assert "context" not in call
+        assert set(call) == {"audio"}
 
 
 def _make_wav(path: Path, duration_s: float = 1.0) -> None:
