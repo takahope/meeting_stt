@@ -4,7 +4,7 @@
 
 **Blocked by:** 無（從 master 開始）
 
-**Status:** open
+**Status:** done
 
 **決策來源：** 2026-12-11 grilling Q1、Q5、Q6、Q10、Q13、Q17。
 
@@ -38,9 +38,19 @@
 - `.gitignore` 加 `*_eval.json`、`*_eval_*.json`。
 
 ## 驗收
-- [ ] 正規化：簡繁、標點、全形、大小寫、說話者標籤、時間戳記測試
-- [ ] 命中率／CER／missed_terms 以假 raw_asr + 小詞庫測試（含「治安署」→「資安署」案例）
-- [ ] rule_overcorrections：gold 真的寫「治安」，而詞庫有已驗證別名 治安→資安 時計 1 筆
-- [ ] 報告不含任何 >12 字的連續原文（測試掃描）
-- [ ] CLI：exit 2 不寫檔、不覆寫、`--json` 單一物件
-- [ ] README 新增「用正確稿量測」小節；CLAUDE.md Commands 加一行
+- [x] 正規化：簡繁、標點、全形、大小寫、說話者標籤、時間戳記測試
+- [x] 命中率／CER／missed_terms 以假 raw_asr + 小詞庫測試（含「治安署」→「資安署」案例）
+- [x] rule_overcorrections：gold 真的寫「治安」，而詞庫有已驗證別名 治安→資安 時計 1 筆
+- [x] 報告不含任何 >12 字的連續原文（測試掃描）
+- [x] CLI：exit 2 不寫檔、不覆寫、`--json` 單一物件
+- [x] README 新增「用正確稿量測」小節；CLAUDE.md Commands 加一行
+
+## 實作摘要
+
+- `pipeline/glossary/normalize.py`：`normalize_for_compare(text)` — 去除段落標題、SRT 控制行、說話者標籤、HTML 注釋；OpenCC s2twp；全形英數轉半形；去除所有標點與空白。
+- `pipeline/eval.py`：`run_eval(raw_asr, gold_text, ...)` — 各引擎 raw/rule 兩個階段，可選 llm 階段；CER 以 difflib.SequenceMatcher 近似值計算；term_hit_rate 以詞庫 active+candidate 詞計算；missed_terms 與 rule_overcorrections 均 ≤12 字片段。`allocate_eval_path` 防覆寫路徑分配。
+- `pipeline/cli/__init__.py`：新增 `meeting eval` 子指令（`_build_eval_parser` / `_run_eval`）；必填 `--reference`；exit 2 在寫檔前。
+- `tests/test_ticket17_eval.py`：覆蓋正規化、CER、命中率、誤改、報告安全掃描、CLI 7 個驗收場景。
+- `.gitignore`：加入 `*_eval.json`、`*_eval_*.json`。
+- `README.md`：在「學習修正」段落後新增「用正確稿量測」小節。
+- `CLAUDE.md`：Commands 區塊加入 `meeting eval` 一行。

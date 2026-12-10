@@ -1192,6 +1192,240 @@ def _emit_json(obj: Any) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2), flush=True)
 
 
+# ── eval 子指令（Ticket 17）─────────────────────────────────────────────────
+
+
+def _build_eval_parser(sub: "argparse._SubParsersAction") -> "argparse.ArgumentParser":  # type: ignore[type-arg]
+    p = sub.add_parser(
+        "eval",
+        help="以正確稿（gold）量測各階段 CER 與專業詞命中率（Ticket 17）",
+        description=(
+            "以人工確認的正確逐字稿為基準，量測 raw_asr.json 各引擎的：\n"
+            "  - 字元錯誤率 CER（以 difflib 近似值計算）\n"
+            "  - 專業詞命中率（需提供 --glossary-url）\n"
+            "  - 規則替換誤改數（rule_overcorrections）\n\n"
+            "報告寫入 <raw_asr_stem>_eval.json（不覆寫既有檔案）。"
+        ),
+    )
+    p.add_argument(
+        "raw_asr_path",
+        type=Path,
+        metavar="raw_asr.json",
+        help="raw_asr.json 路徑",
+    )
+    p.add_argument(
+        "--reference",
+        type=Path,
+        metavar="GOLD.txt",
+        required=False,
+        help="人工確認的正確逐字稿路徑（必填）",
+    )
+    p.add_argument(
+        "--transcript",
+        type=Path,
+        metavar="TRANSCRIPT",
+        help="LLM 校正逐字稿（*_transcript.md）；提供時新增 llm 量測階段",
+    )
+    p.add_argument(
+        "--job-id",
+        metavar="UUID",
+        help="任務 ID（從 jobs DB 讀取 llm_corrected_text）",
+    )
+    p.add_argument(
+        "--glossary-url",
+        metavar="URL",
+        help="詞庫 DB 連線字串（預設讀設定檔或環境變數 MEETING_GLOSSARY_URL）",
+    )
+    p.add_argument(
+        "--jobs-db",
+        metavar="PATH",
+        help="任務 DB 路徑（sqlite:///... 或預設 ~/.local/share/meeting-stt/jobs.db）",
+    )
+    p.add_argument(
+        "--domain",
+        metavar="TAG",
+        default="資安",
+        help="詞庫領域標籤（預設：資安）",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="stdout 只輸出一個 JSON 物件（含 report_path 欄位）",
+    )
+    p.add_argument(
+        "--output",
+        type=Path,
+        metavar="PATH",
+        help="指定輸出路徑（預設：raw_asr.json 同目錄 <stem>_eval.json）",
+    )
+    return p
+
+
+def _run_eval(args: "argparse.Namespace", parser: "argparse.ArgumentParser") -> int:
+    """執行 ``meeting eval`` 量測。"""
+    import os  # noqa: PLC0415
+
+    from pipeline.config import load_config  # noqa: PLC0415
+    from pipeline.eval import allocate_eval_path, run_eval  # noqa: PLC0415
+    from pipeline.glossary.learn import parse_transcript_paragraphs  # noqa: PLC0415
+    from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+
+    # ── 驗證必填：--reference ────────────────────────────────────────────
+    if not getattr(args, "reference", None):
+        parser.error("必須提供 --reference GOLD.txt")
+
+    raw_asr_path: Path = args.raw_asr_path
+    reference_path: Path = args.reference
+
+    # ── 驗證輸入路徑（exit 2 不寫檔）──────────────────────────────────────
+    if not raw_asr_path.is_file():
+        parser.error(f"找不到 raw_asr.json：{raw_asr_path}")
+
+    if not reference_path.is_file():
+        parser.error(f"找不到正確稿：{reference_path}")
+
+    # ── 讀取設定檔 ────────────────────────────────────────────────────────
+    try:
+        config = load_config(getattr(args, "config", None))
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    # ── 解析 raw_asr.json ─────────────────────────────────────────────────
+    try:
+        raw_asr = read_raw_asr(raw_asr_path)
+    except RawAsrValidationError as exc:
+        parser.error(f"raw_asr.json schema 驗證失敗：{exc}")
+    except Exception as exc:
+        parser.error(f"raw_asr.json 讀取失敗：{exc}")
+
+    # ── 讀取 gold 文字 ────────────────────────────────────────────────────
+    try:
+        gold_text = reference_path.read_text(encoding="utf-8")
+    except Exception as exc:
+        parser.error(f"正確稿讀取失敗：{exc}")
+
+    # ── 解析 LLM 校正逐字稿（可選）────────────────────────────────────────
+    transcript_paragraphs: list[str] | None = None
+    transcript_path = getattr(args, "transcript", None)
+    if transcript_path is not None:
+        if not Path(transcript_path).is_file():
+            parser.error(f"找不到逐字稿：{transcript_path}")
+        try:
+            txt = Path(transcript_path).read_text(encoding="utf-8")
+            transcript_paragraphs = parse_transcript_paragraphs(txt)
+        except Exception as exc:
+            parser.error(f"逐字稿讀取失敗：{exc}")
+
+    # ── 解析詞庫 URL ──────────────────────────────────────────────────────
+    glossary_url: str | None = (
+        getattr(args, "glossary_url", None)
+        or os.environ.get("MEETING_GLOSSARY_URL")
+        or getattr(config, "glossary_url", None)
+    )
+
+    # ── 解析任務 DB（僅 --job-id 時用）────────────────────────────────────
+    job_repo = None
+    explicit_job_id = getattr(args, "job_id", None)
+    if explicit_job_id is not None:
+        jobs_db: str | None = getattr(args, "jobs_db", None) or getattr(config, "jobs_db", None)
+        if not jobs_db:
+            _default_jobs = Path.home() / ".local" / "share" / "meeting-stt" / "jobs.db"
+            jobs_db = f"sqlite:///{_default_jobs}"
+        try:
+            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+            job_repo = open_job_repo(jobs_db)
+            # 讀取 llm_corrected_text
+            job_record = job_repo.get_job(explicit_job_id)
+            if job_record is not None:
+                llm_raw = job_record.get("llm_corrected_text")
+                if llm_raw:
+                    import json as _json  # noqa: PLC0415
+                    llm_texts = _json.loads(llm_raw)
+                    if isinstance(llm_texts, dict):
+                        ordered = sorted(llm_texts.items(), key=lambda kv: int(kv[0]))
+                        transcript_paragraphs = [v for _, v in ordered]
+        except Exception as exc:
+            if not getattr(args, "json_output", False):
+                print(f"警告：任務 DB 讀取失敗：{exc}", file=sys.stderr)
+
+    # ── 開啟詞庫 Repo（可選）──────────────────────────────────────────────
+    glossary_repo = None
+    if glossary_url:
+        try:
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+            glossary_repo = open_glossary_repo(glossary_url)
+        except Exception as exc:
+            if not getattr(args, "json_output", False):
+                print(f"警告：詞庫 Repository 開啟失敗：{exc}，跳過命中率計算", file=sys.stderr)
+
+    # ── 決定輸出路徑 ──────────────────────────────────────────────────────
+    from pipeline.eval import allocate_eval_path  # noqa: PLC0415
+    output_path = allocate_eval_path(raw_asr_path, getattr(args, "output", None))
+
+    domain = getattr(args, "domain", None) or "資安"
+    json_output: bool = getattr(args, "json_output", False)
+
+    # ── 執行量測 ──────────────────────────────────────────────────────────
+    try:
+        report = run_eval(
+            raw_asr,
+            gold_text,
+            glossary_repo=glossary_repo,
+            job_repo=job_repo,
+            transcript_paragraphs=transcript_paragraphs,
+            domain=domain,
+            raw_asr_path=str(raw_asr_path),
+        )
+    except Exception as exc:
+        if glossary_repo is not None:
+            try:
+                glossary_repo.close()
+            except Exception:
+                pass
+        if job_repo is not None:
+            try:
+                job_repo.close()
+            except Exception:
+                pass
+        parser.error(f"量測失敗：{exc}")
+    finally:
+        if glossary_repo is not None:
+            try:
+                glossary_repo.close()
+            except Exception:
+                pass
+        if job_repo is not None:
+            try:
+                job_repo.close()
+            except Exception:
+                pass
+
+    # ── 寫入報告 JSON ─────────────────────────────────────────────────────
+    report_dict = report.to_dict()
+    output_path.write_text(
+        __import__("json").dumps(report_dict, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    # ── 輸出 ─────────────────────────────────────────────────────────────
+    if json_output:
+        _emit_json({"report_path": str(output_path), "stages": [s.stage for s in report.stages]})
+    else:
+        # 人類可讀表格
+        print(f"報告已寫入：{output_path}", file=sys.stderr)
+        print(f"{'階段':<20} {'CER':>8} {'命中率':>8} {'命中/總數':>12}", flush=True)
+        print("-" * 55, flush=True)
+        for stage in report.stages:
+            print(
+                f"{stage.stage:<20} {stage.cer:>8.3f} {stage.term_hit_rate:>8.3f}"
+                f" {stage.term_hits:>5}/{stage.term_total:<6}",
+                flush=True,
+            )
+
+    return 0
+
+
 # ── serve 子指令 ─────────────────────────────────────────────────────────────
 
 
@@ -1240,6 +1474,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  summarize    根據既有逐字稿產生總結\n"
             "  transcribe   多引擎轉錄（mlx-whisper；含 LLM 融合校正）\n"
             "  learn        解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）\n"
+            "  eval         以正確稿量測各階段 CER 與專業詞命中率（Ticket 17）\n"
             "  serve        啟動 HTTP 審閱 API（FastAPI + uvicorn）\n"
             "  glossary     詞庫管理"
         ),
@@ -1250,6 +1485,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _build_summarize_parser(sub)
     _build_learn_parser(sub)
     _build_transcribe_parser(sub)
+    _build_eval_parser(sub)
     _build_serve_parser(sub)
     _build_glossary_parser(sub)
     return parser
@@ -1307,6 +1543,15 @@ def main(argv: list[str] | None = None) -> int:
                     sub_parser = p
                     break
         return _run_learn(args, sub_parser or parser)
+
+    if args.subcommand == "eval":
+        sub_parser = None
+        for action in parser._subparsers._group_actions:  # type: ignore[attr-defined]
+            for name, p in action.choices.items():
+                if name == "eval":
+                    sub_parser = p
+                    break
+        return _run_eval(args, sub_parser or parser)
 
     if args.subcommand == "serve":
         sub_parser = None

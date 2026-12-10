@@ -9,6 +9,8 @@ output/
 *_summary.md
 *_summary_*.md
 *_raw_asr.json
+*_eval.json
+*_eval_*.json
 *.tmp
 *.docx
 ~$*

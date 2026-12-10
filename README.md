@@ -248,6 +248,36 @@ meeting glossary --url $G --domain 資安 promote SoIC             # candidate �
 - **太短的新詞不自動學**：沒有對應的既有標準詞、而且只是 2 個中文字的修改，不會自動建檔，以免誤改其他句子（例如把「手機和電腦」改成「手稽核電腦」）。這類詞請用 `meeting glossary add` 手動新增。
 - **重跑沒關係**：同一份定稿重跑 `learn` 不會重複寫入。
 
+### 用正確稿量測
+
+若你有一份人工確認的正確逐字稿（gold），可以用 `meeting eval` 量測各轉錄引擎的字元錯誤率（CER）與詞庫專業詞命中率：
+
+```bash
+meeting eval raw_asr.json --reference gold.txt --glossary-url $G --domain 資安
+```
+
+各旗標：
+
+| 旗標 | 說明 |
+|---|---|
+| `--reference GOLD.txt` | 人工確認的正確逐字稿（必填） |
+| `--glossary-url URL` | 詞庫 DB（選填；有才計算命中率） |
+| `--domain TAG` | 詞庫領域（預設：資安） |
+| `--transcript X_transcript.md` | LLM 校正逐字稿（選填；有才新增 `llm` 量測階段） |
+| `--job-id UUID` | 從 jobs DB 讀取 LLM 校正稿（與 `--transcript` 二選一） |
+| `--json` | stdout 只輸出 JSON；`report_path` 欄位指向報告檔 |
+| `--output PATH` | 指定報告輸出路徑（預設：`<raw_asr_stem>_eval.json`） |
+
+量測結果報告寫入 `<stem>_eval.json`（不覆寫既有檔案；第二次起加 `_eval_2.json`...）。
+報告包含：
+
+- **CER**（字元錯誤率，以 difflib 近似值計算）
+- **term_hit_rate**（詞庫標準詞命中率）
+- **missed_terms**（漏詞清單，含假設文字對應片段）
+- **rule_overcorrections**（規則替換誤改，僅 `rule:*` 階段）
+
+報告設計原則：所有字元片段長度 ≤ 12 字，不含任何完整逐字稿段落。
+
 ### 下次轉錄時帶入詞庫
 
 Mac 上 `meeting transcribe` 只要有詞庫（`--glossary-url` 或設定檔），就會在轉錄前自動由詞庫編譯提示詞，不必手動匯出；也可以用 `--asr-prompts` 指定一份。要給 Colab 用，先匯出提示詞：
