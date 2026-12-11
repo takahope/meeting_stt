@@ -415,16 +415,35 @@ pip install -e ".[serve]"
 meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 ```
 
+### 啟動選項與安全設定
+
+- **跨來源資源共享（CORS）**：預設自動放行本機回環來源（`http`/`https` 的 `localhost`、`127.0.0.1`、`[::1]` 任意埠號）；需要放行區網或特定前端網域時，可用 `--cors-origins https://review.lan:8443` 或環境變數 `MEETING_CORS_ORIGINS`（逗號分隔）擴充，絕不預設開放萬用字元 `*`。
+- **靜態前端託管（`--static-dir`）**：指定打包後的前端目錄（例如 `--static-dir ./dist`）即可由同一服務同時提供 API 與網頁，非 `/api/...` 找不到實體檔時自動回退至 `index.html`（支援單頁應用路由）。若目錄不存在，服務會在啟動前以結束碼 `2` 拒絕啟動。
+- **Bearer 認證（`SERVICE_API_KEY`）**：對區網開放（例如 `--host 0.0.0.0`）時必須設定 `SERVICE_API_KEY`（未設定將以結束碼 `2` 拒絕啟動）；啟用後除 `/health` 外，所有 `/api/v1/...` 端點均強制驗證 `Authorization: Bearer <key>`。
+- **操作者歸屬（`X-Meeting-User`）**：所有寫入類端點（建立任務、送出人工定稿、參考稿學習、手動新增標準詞與別名）皆接受選填請求標頭 `X-Meeting-User`（會自動修剪空白、過濾控制字元並限制長度 ≤ 64 字元），解析優先序為 `X-Meeting-User` → 設定檔 `user` → `"system"`。
+- **靜態 OpenAPI 契約**：鎖定版控的 OpenAPI 3.1 規格位於 [`docs/api/openapi.json`](docs/api/openapi.json)，受自動化測試保護與程式即時產生的契約完全同步，可供前端型別產生與介面設計直接對齊。
+
+### 端點一覽
+
 | 方法 | 路徑 | 用途 |
 |---|---|---|
-| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（同 `import-raw`） |
-| `GET` | `/api/v1/jobs/{id}` | 任務狀態與輸出路徑 |
-| `GET` | `/api/v1/jobs/{id}/segments` | 逐段：各引擎原文、校正稿、套用的修正 |
-| `PUT` | `/api/v1/jobs/{id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），效果與 `meeting learn` 完全相同 |
-| `GET` | `/api/v1/glossary/terms?domain=&status=&q=` | 查詢詞庫（`q` 也比對別名） |
-| `GET` | `/health` | 健康檢查 |
-
-要對區網開放（`--host 0.0.0.0`）時必須設定 `SERVICE_API_KEY`，所有請求都要帶 `Authorization: Bearer <key>`；沒設定就拒絕啟動。
+| `GET` | `/health` | 健康檢查（唯一免認證端點） |
+| `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`limit`、`offset`，含 `available_files` 且遮蔽敏感內容） |
+| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
+| `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容） |
+| `GET` | `/api/v1/jobs/{job_id}/files/{kind}` | 白名單產物線上預覽（預設 `inline`）或下載（`?download=true`）；`kind` 限 `srt`、`transcript`、`ensemble_report`、`summary`、`raw_asr`、`transcript_docx`、`ensemble_report_docx`、`summary_docx` |
+| `GET` | `/api/v1/jobs/{job_id}/segments` | 逐段檢視各引擎原文（轉繁體）、LLM 校正稿與套用修正 |
+| `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習 |
+| `POST` | `/api/v1/jobs/{job_id}/eval` | 貼上正確稿執行唯讀評測（回傳各階段 CER、標準詞命中率、漏詞與規則誤改，不寫入磁碟或詞庫） |
+| `POST` | `/api/v1/jobs/{job_id}/learn-reference` | 貼上正確稿（可選 `terms_only`）從各引擎初稿挖掘既有標準詞的誤聽別名 |
+| `GET` | `/api/v1/glossary/terms` | 查詢詞庫標準詞與別名明細（支援 `domain`、`status`、`q` 與 `pending=true` 待審篩選） |
+| `GET` | `/api/v1/glossary/stats` | 查詢詞庫整體或分領域統計（標準詞數、啟用／候選數、別名數、已驗證數與領域清單） |
+| `POST` | `/api/v1/glossary/terms` | 手動新增標準詞（自動計算拼音，可附帶初始已驗證別名） |
+| `POST` | `/api/v1/glossary/terms/{term_id}/aliases` | 為既有標準詞手動新增單筆誤聽別名 |
+| `POST` | `/api/v1/glossary/terms/{term_id}/aliases/verify` | 人工確認單筆誤聽別名為已驗證 |
+| `DELETE` | `/api/v1/glossary/aliases/{alias_id}` | 單筆駁回並刪除誤聽別名 |
+| `PATCH` | `/api/v1/glossary/terms/{term_id}/status` | 變更標準詞狀態（`active` / `candidate` / `deprecated`，已廢棄不可復原） |
+| `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽） |
 
 ---
 

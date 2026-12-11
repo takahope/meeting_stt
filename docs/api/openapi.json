@@ -1,0 +1,2528 @@
+{
+  "components": {
+    "schemas": {
+      "AppliedCorrectionOut": {
+        "description": "單筆已套用詞庫或 LLM 校正紀錄。",
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "corrected_span": {
+            "title": "Corrected Span",
+            "type": "string"
+          },
+          "correction_source": {
+            "title": "Correction Source",
+            "type": "string"
+          },
+          "wrong_span": {
+            "title": "Wrong Span",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wrong_span",
+          "corrected_span",
+          "correction_source",
+          "confidence"
+        ],
+        "title": "AppliedCorrectionOut",
+        "type": "object"
+      },
+      "Body_create_job_api_v1_jobs_post": {
+        "properties": {
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "docx": {
+            "default": false,
+            "title": "Docx",
+            "type": "boolean"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "local_only": {
+            "default": false,
+            "title": "Local Only",
+            "type": "boolean"
+          },
+          "no_correction": {
+            "default": false,
+            "title": "No Correction",
+            "type": "boolean"
+          },
+          "no_summary": {
+            "default": true,
+            "title": "No Summary",
+            "type": "boolean"
+          },
+          "raw_asr": {
+            "contentMediaType": "application/octet-stream",
+            "description": "raw_asr.json 檔案",
+            "format": "binary",
+            "title": "Raw Asr",
+            "type": "string"
+          },
+          "speakers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "顯示名稱，例如 \"SPEAKER_00=王經理\"",
+            "title": "Speakers"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          },
+          "timing_engine": {
+            "default": "cohere",
+            "title": "Timing Engine",
+            "type": "string"
+          }
+        },
+        "required": [
+          "raw_asr"
+        ],
+        "title": "Body_create_job_api_v1_jobs_post",
+        "type": "object"
+      },
+      "CreateAliasRequest": {
+        "description": "手動新增誤聽別名請求模型。",
+        "properties": {
+          "alias_text": {
+            "description": "誤聽別名文字",
+            "minLength": 1,
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "is_verified": {
+            "default": true,
+            "description": "是否已驗證",
+            "title": "Is Verified",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "manual_seed",
+            "description": "別名來源",
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias_text"
+        ],
+        "title": "CreateAliasRequest",
+        "type": "object"
+      },
+      "CreateAliasResponse": {
+        "description": "手動新增誤聽別名回應模型。",
+        "properties": {
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "confidence_score": {
+            "title": "Confidence Score",
+            "type": "number"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_verified": {
+            "title": "Is Verified",
+            "type": "boolean"
+          },
+          "last_seen_at": {
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "occurrence_count": {
+            "title": "Occurrence Count",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "term_id": {
+            "title": "Term Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "alias_text",
+          "source",
+          "occurrence_count",
+          "confidence_score",
+          "is_verified",
+          "created_by",
+          "last_seen_at",
+          "term_id"
+        ],
+        "title": "CreateAliasResponse",
+        "type": "object"
+      },
+      "CreateGlossaryTermRequest": {
+        "description": "手動新增標準詞請求模型。",
+        "properties": {
+          "aliases": {
+            "description": "可選初始誤聽別名清單",
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "canonical_term": {
+            "description": "標準詞",
+            "minLength": 1,
+            "title": "Canonical Term",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "description": "語意說明",
+            "title": "Description",
+            "type": "string"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "領域標籤（未指定時使用服務有效領域）",
+            "title": "Domain"
+          },
+          "language": {
+            "default": "zh",
+            "description": "語言代碼",
+            "minLength": 1,
+            "title": "Language",
+            "type": "string"
+          },
+          "priority_weight": {
+            "default": 1.0,
+            "description": "優先權重",
+            "title": "Priority Weight",
+            "type": "number"
+          },
+          "status": {
+            "default": "active",
+            "description": "初始狀態（僅允許 active 或 candidate）",
+            "enum": [
+              "active",
+              "candidate"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canonical_term"
+        ],
+        "title": "CreateGlossaryTermRequest",
+        "type": "object"
+      },
+      "CreateJobResponse": {
+        "description": "建立任務回應模型。",
+        "properties": {
+          "engines": {
+            "additionalProperties": true,
+            "title": "Engines",
+            "type": "object"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "fusion": {
+            "additionalProperties": true,
+            "title": "Fusion",
+            "type": "object"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "outputs": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Outputs",
+            "type": "object"
+          },
+          "segments": {
+            "additionalProperties": true,
+            "title": "Segments",
+            "type": "object"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "timing": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Timing",
+            "type": "object"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "outputs",
+          "engines",
+          "segments",
+          "timing",
+          "fusion",
+          "summary",
+          "warnings",
+          "exit_code"
+        ],
+        "title": "CreateJobResponse",
+        "type": "object"
+      },
+      "DeleteAliasResponse": {
+        "description": "單筆刪除誤聽別名回應模型。",
+        "properties": {
+          "alias_id": {
+            "title": "Alias Id",
+            "type": "integer"
+          },
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "term_id": {
+            "title": "Term Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted",
+          "alias_id",
+          "term_id",
+          "alias_text"
+        ],
+        "title": "DeleteAliasResponse",
+        "type": "object"
+      },
+      "EvalStageOut": {
+        "description": "評測報告單一階段結果。",
+        "properties": {
+          "cer": {
+            "title": "Cer",
+            "type": "number"
+          },
+          "missed_terms": {
+            "items": {
+              "$ref": "#/components/schemas/MissedTermOut"
+            },
+            "title": "Missed Terms",
+            "type": "array"
+          },
+          "rule_overcorrections": {
+            "items": {
+              "$ref": "#/components/schemas/RuleOvercorrectionOut"
+            },
+            "title": "Rule Overcorrections",
+            "type": "array"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "term_hit_rate": {
+            "title": "Term Hit Rate",
+            "type": "number"
+          },
+          "term_hits": {
+            "title": "Term Hits",
+            "type": "integer"
+          },
+          "term_total": {
+            "title": "Term Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stage",
+          "cer",
+          "term_hit_rate",
+          "term_hits",
+          "term_total",
+          "missed_terms",
+          "rule_overcorrections"
+        ],
+        "title": "EvalStageOut",
+        "type": "object"
+      },
+      "GlossaryAliasOut": {
+        "description": "誤聽別名輸出模型。",
+        "properties": {
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "confidence_score": {
+            "title": "Confidence Score",
+            "type": "number"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_verified": {
+            "title": "Is Verified",
+            "type": "boolean"
+          },
+          "last_seen_at": {
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "occurrence_count": {
+            "title": "Occurrence Count",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "alias_text",
+          "source",
+          "occurrence_count",
+          "confidence_score",
+          "is_verified",
+          "created_by",
+          "last_seen_at"
+        ],
+        "title": "GlossaryAliasOut",
+        "type": "object"
+      },
+      "GlossaryStatsResponse": {
+        "description": "詞庫統計回應模型。",
+        "properties": {
+          "active_terms": {
+            "title": "Active Terms",
+            "type": "integer"
+          },
+          "candidate_terms": {
+            "title": "Candidate Terms",
+            "type": "integer"
+          },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Domains",
+            "type": "array"
+          },
+          "total_aliases": {
+            "title": "Total Aliases",
+            "type": "integer"
+          },
+          "total_terms": {
+            "title": "Total Terms",
+            "type": "integer"
+          },
+          "verified_aliases": {
+            "title": "Verified Aliases",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_terms",
+          "active_terms",
+          "candidate_terms",
+          "total_aliases",
+          "verified_aliases",
+          "domains"
+        ],
+        "title": "GlossaryStatsResponse",
+        "type": "object"
+      },
+      "GlossaryTermOut": {
+        "description": "標準詞輸出模型（含誤聽別名清單）。",
+        "properties": {
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryAliasOut"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "canonical_term": {
+            "title": "Canonical Term",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "domain_tag": {
+            "title": "Domain Tag",
+            "type": "string"
+          },
+          "hit_count": {
+            "title": "Hit Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "priority_weight": {
+            "title": "Priority Weight",
+            "type": "number"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "canonical_term",
+          "domain_tag",
+          "language",
+          "description",
+          "status",
+          "priority_weight",
+          "hit_count",
+          "aliases"
+        ],
+        "title": "GlossaryTermOut",
+        "type": "object"
+      },
+      "GlossaryTermsResponse": {
+        "description": "詞庫查詢回應模型。",
+        "properties": {
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTermOut"
+            },
+            "title": "Terms",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "terms",
+          "total"
+        ],
+        "title": "GlossaryTermsResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "健康檢查回應模型。",
+        "properties": {
+          "status": {
+            "description": "服務健康狀態",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "JobEvalRequest": {
+        "description": "任務正確稿唯讀評測請求模型。",
+        "properties": {
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "詞庫領域標籤（選填，預設沿用服務有效領域）",
+            "title": "Domain"
+          },
+          "reference_text": {
+            "description": "人工確認的正確稿文字",
+            "minLength": 1,
+            "title": "Reference Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference_text"
+        ],
+        "title": "JobEvalRequest",
+        "type": "object"
+      },
+      "JobEvalResponse": {
+        "description": "任務正確稿唯讀評測回應模型。",
+        "properties": {
+          "gold_chars": {
+            "title": "Gold Chars",
+            "type": "integer"
+          },
+          "raw_asr_path": {
+            "title": "Raw Asr Path",
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/EvalStageOut"
+            },
+            "title": "Stages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "raw_asr_path",
+          "gold_chars",
+          "stages"
+        ],
+        "title": "JobEvalResponse",
+        "type": "object"
+      },
+      "JobLearnReferenceRequest": {
+        "description": "任務參考稿學習請求模型。",
+        "properties": {
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "詞庫領域標籤（選填，預設沿用服務有效領域）",
+            "title": "Domain"
+          },
+          "reference_text": {
+            "description": "人工確認的正確稿文字",
+            "minLength": 1,
+            "title": "Reference Text",
+            "type": "string"
+          },
+          "terms_only": {
+            "default": false,
+            "description": "是否啟用嚴格音韻相似篩選模式",
+            "title": "Terms Only",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reference_text"
+        ],
+        "title": "JobLearnReferenceRequest",
+        "type": "object"
+      },
+      "JobLearnReferenceResponse": {
+        "description": "任務參考稿學習回應模型。",
+        "properties": {
+          "added_aliases": {
+            "items": {
+              "$ref": "#/components/schemas/LearnAliasResultOut"
+            },
+            "title": "Added Aliases",
+            "type": "array"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "gold_path": {
+            "title": "Gold Path",
+            "type": "string"
+          },
+          "new_terms": {
+            "items": {
+              "type": "string"
+            },
+            "title": "New Terms",
+            "type": "array"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/components/schemas/LearnPendingAliasOut"
+            },
+            "title": "Pending",
+            "type": "array"
+          },
+          "promoted": {
+            "items": {
+              "$ref": "#/components/schemas/LearnPromotedAliasOut"
+            },
+            "title": "Promoted",
+            "type": "array"
+          },
+          "raw_asr_path": {
+            "title": "Raw Asr Path",
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/LearnSkippedChangeOut"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "raw_asr_path",
+          "gold_path",
+          "added_aliases",
+          "new_terms",
+          "skipped",
+          "promoted",
+          "pending",
+          "exit_code"
+        ],
+        "title": "JobLearnReferenceResponse",
+        "type": "object"
+      },
+      "JobListResponse": {
+        "description": "任務列表回應模型。",
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobOut"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "jobs",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "JobListResponse",
+        "type": "object"
+      },
+      "JobOut": {
+        "description": "單筆任務摘要模型（已過濾敏感會議內容）。",
+        "properties": {
+          "audio_uri": {
+            "title": "Audio Uri",
+            "type": "string"
+          },
+          "available_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Files",
+            "type": "array"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "domain_tag": {
+            "title": "Domain Tag",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "job_status": {
+            "title": "Job Status",
+            "type": "string"
+          },
+          "output_stem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Stem"
+          },
+          "raw_asr_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Asr Path"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "transcript_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transcript Path"
+          }
+        },
+        "required": [
+          "job_id",
+          "audio_uri",
+          "domain_tag",
+          "job_status"
+        ],
+        "title": "JobOut",
+        "type": "object"
+      },
+      "JobSegmentOut": {
+        "description": "單一說話段落的各引擎原文、校正稿與校正紀錄。",
+        "properties": {
+          "applied_corrections": {
+            "items": {
+              "$ref": "#/components/schemas/AppliedCorrectionOut"
+            },
+            "title": "Applied Corrections",
+            "type": "array"
+          },
+          "engine_texts": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Engine Texts",
+            "type": "object"
+          },
+          "llm_corrected_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Corrected Text"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Segment Id"
+          }
+        },
+        "required": [
+          "segment_id",
+          "engine_texts",
+          "applied_corrections"
+        ],
+        "title": "JobSegmentOut",
+        "type": "object"
+      },
+      "JobSegmentsResponse": {
+        "description": "任務逐段審閱資料回應模型。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/JobSegmentOut"
+            },
+            "title": "Segments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "segments"
+        ],
+        "title": "JobSegmentsResponse",
+        "type": "object"
+      },
+      "LearnAliasResultOut": {
+        "description": "參考稿學習新增或更新的誤聽別名項目。",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "canonical_term": {
+            "title": "Canonical Term",
+            "type": "string"
+          },
+          "is_new_term": {
+            "title": "Is New Term",
+            "type": "boolean"
+          },
+          "term_id": {
+            "title": "Term Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alias_text",
+          "canonical_term",
+          "term_id",
+          "action",
+          "is_new_term"
+        ],
+        "title": "LearnAliasResultOut",
+        "type": "object"
+      },
+      "LearnPendingAliasOut": {
+        "description": "參考稿學習待人工確認的誤聽別名項目。",
+        "properties": {
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "canonical_term": {
+            "title": "Canonical Term",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias_text",
+          "canonical_term",
+          "reason"
+        ],
+        "title": "LearnPendingAliasOut",
+        "type": "object"
+      },
+      "LearnPromotedAliasOut": {
+        "description": "參考稿學習自動升級的誤聽別名項目。",
+        "properties": {
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "canonical_term": {
+            "title": "Canonical Term",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias_text",
+          "canonical_term"
+        ],
+        "title": "LearnPromotedAliasOut",
+        "type": "object"
+      },
+      "LearnSkippedChangeOut": {
+        "description": "參考稿學習跳過項目。",
+        "properties": {
+          "corrected_span": {
+            "title": "Corrected Span",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "wrong_span": {
+            "title": "Wrong Span",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wrong_span",
+          "corrected_span",
+          "reason"
+        ],
+        "title": "LearnSkippedChangeOut",
+        "type": "object"
+      },
+      "MissedTermOut": {
+        "description": "評測報告漏詞項目。",
+        "properties": {
+          "expected": {
+            "title": "Expected",
+            "type": "integer"
+          },
+          "found": {
+            "title": "Found",
+            "type": "integer"
+          },
+          "misheard": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Misheard",
+            "type": "array"
+          },
+          "term": {
+            "title": "Term",
+            "type": "string"
+          }
+        },
+        "required": [
+          "term",
+          "expected",
+          "found",
+          "misheard"
+        ],
+        "title": "MissedTermOut",
+        "type": "object"
+      },
+      "PutJobFinalRequest": {
+        "description": "送出人工定稿請求模型（``transcript`` 或 ``segments`` 二擇一）。",
+        "properties": {
+          "segments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "依 segment_id 對應的人工定稿段落文字",
+            "title": "Segments"
+          },
+          "transcript": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "完整逐字稿 Markdown 文字",
+            "title": "Transcript"
+          }
+        },
+        "title": "PutJobFinalRequest",
+        "type": "object"
+      },
+      "PutJobFinalResponse": {
+        "description": "送出人工定稿後軌道 B 學習回應模型。",
+        "properties": {
+          "added_aliases": {
+            "items": {
+              "$ref": "#/components/schemas/LearnAliasResultOut"
+            },
+            "title": "Added Aliases",
+            "type": "array"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "new_terms": {
+            "items": {
+              "type": "string"
+            },
+            "title": "New Terms",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/LearnSkippedChangeOut"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "transcript_path": {
+            "title": "Transcript Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "transcript_path",
+          "added_aliases",
+          "new_terms",
+          "skipped",
+          "exit_code"
+        ],
+        "title": "PutJobFinalResponse",
+        "type": "object"
+      },
+      "RevokeAliasPreviewItem": {
+        "description": "批次撤銷試算別名明細模型。",
+        "properties": {
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_seen_at": {
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "term_id": {
+            "title": "Term Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "term_id",
+          "alias_text",
+          "source",
+          "created_by",
+          "last_seen_at"
+        ],
+        "title": "RevokeAliasPreviewItem",
+        "type": "object"
+      },
+      "RevokeAliasesRequest": {
+        "description": "批次撤銷誤聽別名請求模型。",
+        "properties": {
+          "created_by": {
+            "description": "要撤銷的別名建立者",
+            "minLength": 1,
+            "title": "Created By",
+            "type": "string"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "試算模式：true 時只預覽不實際刪除",
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "選填 ISO-8601 起始時間字串",
+            "title": "Since"
+          },
+          "source": {
+            "default": "llm_auto",
+            "description": "別名來源",
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_by"
+        ],
+        "title": "RevokeAliasesRequest",
+        "type": "object"
+      },
+      "RevokeAliasesResponse": {
+        "description": "批次撤銷誤聽別名回應模型。",
+        "properties": {
+          "affected_count": {
+            "title": "Affected Count",
+            "type": "integer"
+          },
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/RevokeAliasPreviewItem"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "deleted": {
+            "title": "Deleted",
+            "type": "integer"
+          },
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dry_run",
+          "created_by",
+          "source",
+          "affected_count",
+          "deleted",
+          "aliases"
+        ],
+        "title": "RevokeAliasesResponse",
+        "type": "object"
+      },
+      "RuleOvercorrectionOut": {
+        "description": "評測報告規則替換誤改項目。",
+        "properties": {
+          "alias": {
+            "title": "Alias",
+            "type": "string"
+          },
+          "canonical": {
+            "title": "Canonical",
+            "type": "string"
+          },
+          "context": {
+            "title": "Context",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias",
+          "canonical",
+          "context"
+        ],
+        "title": "RuleOvercorrectionOut",
+        "type": "object"
+      },
+      "UpdateTermStatusRequest": {
+        "description": "變更標準詞狀態請求模型。",
+        "properties": {
+          "status": {
+            "enum": [
+              "active",
+              "candidate",
+              "deprecated"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "UpdateTermStatusRequest",
+        "type": "object"
+      },
+      "UpdateTermStatusResponse": {
+        "description": "變更標準詞狀態回應模型。",
+        "properties": {
+          "canonical_term": {
+            "title": "Canonical Term",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "previous_status": {
+            "title": "Previous Status",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "candidate",
+              "deprecated"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "canonical_term",
+          "previous_status",
+          "status"
+        ],
+        "title": "UpdateTermStatusResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VerifyAliasRequest": {
+        "description": "人工確認誤聽別名請求模型。",
+        "properties": {
+          "alias_text": {
+            "description": "要確認為已驗證的誤聽別名文字",
+            "minLength": 1,
+            "title": "Alias Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias_text"
+        ],
+        "title": "VerifyAliasRequest",
+        "type": "object"
+      },
+      "VerifyAliasResponse": {
+        "description": "人工確認誤聽別名回應模型。",
+        "properties": {
+          "alias_text": {
+            "title": "Alias Text",
+            "type": "string"
+          },
+          "canonical_term": {
+            "title": "Canonical Term",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_verified": {
+            "title": "Is Verified",
+            "type": "boolean"
+          },
+          "term_id": {
+            "title": "Term Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "term_id",
+          "canonical_term",
+          "alias_text",
+          "is_verified"
+        ],
+        "title": "VerifyAliasResponse",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "會議轉錄任務管理、產物預覽、詞庫審閱與正確稿評測／學習 HTTP API",
+    "title": "Meeting Pipeline 審閱 API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/glossary/aliases/{alias_id}": {
+      "delete": {
+        "description": "依主鍵識別碼刪除單筆誤聽別名，不調整標準詞命中次數。",
+        "operationId": "delete_glossary_alias_api_v1_glossary_aliases__alias_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alias_id",
+            "required": true,
+            "schema": {
+              "title": "Alias Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteAliasResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Glossary Alias"
+      }
+    },
+    "/api/v1/glossary/revoke": {
+      "post": {
+        "description": "依建立者、起始時間與來源批次撤銷誤聽別名（支援 dry_run 試算）。",
+        "operationId": "revoke_glossary_aliases_api_v1_glossary_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeAliasesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeAliasesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Glossary Aliases"
+      }
+    },
+    "/api/v1/glossary/stats": {
+      "get": {
+        "description": "查詢詞庫整體或分領域統計。",
+        "operationId": "get_glossary_stats_api_v1_glossary_stats_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Domain"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Glossary Stats"
+      }
+    },
+    "/api/v1/glossary/terms": {
+      "get": {
+        "description": "查詢詞庫詞條（含別名；只回傳驗證旗標與來源，不含會議內容）。",
+        "operationId": "list_glossary_terms_api_v1_glossary_terms_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Domain"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Pending",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryTermsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Glossary Terms"
+      },
+      "post": {
+        "description": "手動新增標準詞（自動計算無調號拼音並寫入可選初始手動別名）。",
+        "operationId": "create_glossary_term_api_v1_glossary_terms_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGlossaryTermRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryTermOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Glossary Term"
+      }
+    },
+    "/api/v1/glossary/terms/{term_id}/aliases": {
+      "post": {
+        "description": "替指定標準詞手動新增單筆誤聽別名（自動計算別名拼音）。",
+        "operationId": "create_glossary_alias_api_v1_glossary_terms__term_id__aliases_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "term_id",
+            "required": true,
+            "schema": {
+              "title": "Term Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAliasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAliasResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Glossary Alias"
+      }
+    },
+    "/api/v1/glossary/terms/{term_id}/aliases/verify": {
+      "post": {
+        "description": "將指定標準詞下的誤聽別名標記為已驗證。",
+        "operationId": "verify_glossary_alias_api_v1_glossary_terms__term_id__aliases_verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "term_id",
+            "required": true,
+            "schema": {
+              "title": "Term Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyAliasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyAliasResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Verify Glossary Alias"
+      }
+    },
+    "/api/v1/glossary/terms/{term_id}/status": {
+      "patch": {
+        "description": "變更標準詞狀態（deprecated 詞條不可復原為其他狀態）。",
+        "operationId": "update_glossary_term_status_api_v1_glossary_terms__term_id__status_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "term_id",
+            "required": true,
+            "schema": {
+              "title": "Term Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTermStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateTermStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Glossary Term Status"
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "description": "查詢歷史轉錄任務列表（依建立時間降序，不含敏感會議內文）。",
+        "operationId": "list_jobs_api_v1_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Domain"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Jobs"
+      },
+      "post": {
+        "description": "上傳 raw_asr.json 建立任務，執行融合校正並匯出輸出。\n\n刻意用同步 ``def``：FastAPI 放到 threadpool，不阻塞事件迴圈。\n\nReturns:\n    ``{job_id, outputs, engines, segments, timing, fusion, summary, warnings, exit_code}``",
+        "operationId": "create_job_api_v1_jobs_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_create_job_api_v1_jobs_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Job"
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "get": {
+        "description": "回傳任務狀態與輸出路徑。",
+        "operationId": "get_job_api_v1_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job"
+      }
+    },
+    "/api/v1/jobs/{job_id}/eval": {
+      "post": {
+        "description": "針對既有任務執行純唯讀正確稿評測，不寫入磁碟或改動詞庫。",
+        "operationId": "eval_job_api_v1_jobs__job_id__eval_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobEvalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobEvalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Eval Job"
+      }
+    },
+    "/api/v1/jobs/{job_id}/files/{kind}": {
+      "get": {
+        "description": "預覽或下載任務白名單產物。",
+        "operationId": "get_job_file_api_v1_jobs__job_id__files__kind__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "download",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Download",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Job File Api V1 Jobs  Job Id  Files  Kind  Get"
+                }
+              }
+            },
+            "description": "產物檔案內容"
+          },
+          "400": {
+            "description": "非法的產物類型"
+          },
+          "404": {
+            "description": "任務或產物檔案不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job File"
+      }
+    },
+    "/api/v1/jobs/{job_id}/final": {
+      "put": {
+        "description": "送出人工定稿，觸發軌道 B 回寫。\n\nbody 格式（二擇一）：\n- ``{\"segments\": {\"<segment_id>\": \"final text\", ...}}``\n- ``{\"transcript\": \"<full transcript.md text>\"}``\n\n透過與 ``meeting learn`` 相同的 ``run_learn_from_text`` 函式產生詞庫變更，\n確保二者對同一份編輯產生完全相同的結果。",
+        "operationId": "put_job_final_api_v1_jobs__job_id__final_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutJobFinalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutJobFinalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "任務不存在、缺少校正稿或未設定詞庫"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Job Final"
+      }
+    },
+    "/api/v1/jobs/{job_id}/learn-reference": {
+      "post": {
+        "description": "從正確稿挖掘既有標準詞的誤聽別名，寫入詞庫與觀察紀錄。",
+        "operationId": "learn_job_from_reference_api_v1_jobs__job_id__learn_reference_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobLearnReferenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobLearnReferenceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Learn Job From Reference"
+      }
+    },
+    "/api/v1/jobs/{job_id}/segments": {
+      "get": {
+        "description": "回傳逐段原文、校正稿與已套用的校正紀錄。",
+        "operationId": "get_job_segments_api_v1_jobs__job_id__segments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSegmentsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job Segments"
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "健康檢查端點。",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health"
+      }
+    }
+  }
+}
