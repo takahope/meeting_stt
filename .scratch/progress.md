@@ -115,5 +115,6 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 19 verify-alias／promote | done | — |
 | 20 引擎輸出讀入轉繁（s2tw） | done | 17、18 |
 | 21 正確稿學習只學既有詞條的誤聽 | done | 18 |
+| 22 待審別名審查檔附上下文 | done | 18、21 |
 
 00–16 已合併至 master（2026-12-10）。17–20 完成於 feat/reference-eval-learn（2026-12-11，未合併）；下一步：使用者提供第一份正確逐字稿後跑 meeting eval，再討論方案 2 的調整與 replace.py 邊界檢查。

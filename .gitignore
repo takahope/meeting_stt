@@ -12,6 +12,8 @@ output/
 *_eval.json
 *_eval_*.json
 eval_runs/
+*_alias_review.md
+*_alias_review_*.md
 *.tmp
 *.docx
 ~$*

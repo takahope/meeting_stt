@@ -495,6 +495,59 @@ def _cmd_promote(args: Namespace, use_json: bool) -> int:
     return 0
 
 
+# ── 子指令：apply-review（ticket 22）──────────────────────────────────
+
+
+def _cmd_apply_review(args: Namespace, use_json: bool) -> int:
+    """套用審查檔中勾選的別名：設為已驗證；右側詞條被改寫時改掛到該詞條。"""
+    from pipeline.glossary.repo import open_glossary_repo
+    from pipeline.glossary.review import parse_review
+
+    url = _resolve_url(args)
+    if not url:
+        _err("未指定資料庫 URL")
+        return 2
+    try:
+        text = Path(args.review_file).read_text(encoding="utf-8")
+    except OSError as exc:
+        _err(f"審查檔讀取失敗：{exc}")
+        return 2
+
+    picked = parse_review(text)
+    verified: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    repo = open_glossary_repo(url)
+    try:
+        for alias_text, canonical in picked:
+            term = repo.get_term_by_canonical(canonical, args.domain, args.language)
+            if term is None:
+                skipped.append({
+                    "alias": alias_text, "term": canonical,
+                    "reason": f"詞條不存在，請先 meeting glossary add {canonical}",
+                })
+                continue
+            if repo.get_alias(term.id, alias_text) is not None:
+                repo.verify_alias(term.id, alias_text)
+            else:
+                repo.upsert_alias(
+                    term.id, alias_text, "manual", is_verified=1,
+                    created_by=getattr(args, "user", None) or "system",
+                )
+            verified.append({"alias": alias_text, "term": canonical})
+    finally:
+        repo.close()
+
+    if use_json:
+        print(json.dumps({"verified": verified, "skipped": skipped}, ensure_ascii=False))
+    else:
+        print(f"已驗證 {len(verified)} 筆，略過 {len(skipped)} 筆", file=sys.stderr)
+        for v in verified:
+            print(f"  ✓ {v['alias']} → {v['term']}", file=sys.stderr)
+        for k in skipped:
+            print(f"  ✗ {k['alias']} → {k['term']}：{k['reason']}", file=sys.stderr)
+    return 1 if skipped else 0
+
+
 # ── 子指令：list --pending（新增至 _cmd_list）─────────────────────────────
 
 
@@ -664,6 +717,10 @@ def build_parser() -> ArgumentParser:
         help="標準詞（同一別名對應多個詞條時用於消歧義）",
     )
 
+    # apply-review
+    p_apply = sub.add_parser("apply-review", help="套用待審別名審查檔中勾選的項目")
+    p_apply.add_argument("review_file", metavar="FILE", help="meeting learn --reference 產生的 *_alias_review.md")
+
     # promote
     p_promote = sub.add_parser("promote", help="將候選詞條（candidate）升格為 active")
     p_promote.add_argument("term_name", metavar="TERM", help="標準詞")
@@ -699,6 +756,7 @@ def main(argv: list[str] | None = None) -> int:
         "revoke": _cmd_revoke,
         "verify-alias": _cmd_verify_alias,
         "promote": _cmd_promote,
+        "apply-review": _cmd_apply_review,
     }
 
     handler = dispatch.get(args.subcmd)

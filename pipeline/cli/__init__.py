@@ -793,6 +793,18 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 # ── learn 子指令 ─────────────────────────────────────────────────────────────
 
 
+def _allocate_review_path(raw_asr_path: Path) -> Path:
+    """<stem>_alias_review.md、_2、_3…，不覆蓋既有檔。"""
+    name = raw_asr_path.name
+    stem = name[: -len("_raw_asr.json")] if name.endswith("_raw_asr.json") else raw_asr_path.stem
+    candidate = raw_asr_path.with_name(f"{stem}_alias_review.md")
+    n = 2
+    while candidate.exists():
+        candidate = raw_asr_path.with_name(f"{stem}_alias_review_{n}.md")
+        n += 1
+    return candidate
+
+
 def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.ArgumentParser":  # type: ignore[type-arg]
     p = sub.add_parser(
         "learn",
@@ -816,6 +828,12 @@ def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.Argument
         "--terms-only",
         action="store_true",
         help="（搭配 --reference）額外要求誤聽與正確寫法音韻相近（正確稿非逐字稿時使用）",
+    )
+    p.add_argument(
+        "--review-output",
+        type=Path,
+        metavar="PATH",
+        help="（搭配 --reference）待審別名審查檔路徑（預設 raw_asr 同目錄 <stem>_alias_review.md，不覆蓋）",
     )
     p.add_argument(
         "--json",
@@ -968,9 +986,20 @@ def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") ->
             except Exception:
                 pass
 
+        review_path: Path | None = None
+        if ref_report.pending:
+            from pipeline.glossary.review import render_review  # noqa: PLC0415
+
+            review_path = getattr(args, "review_output", None) or _allocate_review_path(input_path)
+            review_path.write_text(
+                render_review(ref_report.pending, raw_asr, gold_text), encoding="utf-8"
+            )
+
         if json_output:
             import json as _json
-            print(_json.dumps(ref_report.to_json(), ensure_ascii=False), flush=True)
+            obj = ref_report.to_json()
+            obj["review_path"] = str(review_path) if review_path else None
+            print(_json.dumps(obj, ensure_ascii=False), flush=True)
         else:
             n_added = len(ref_report.added_aliases)
             n_promoted = len(ref_report.promoted)
@@ -985,6 +1014,8 @@ def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") ->
                 print(f"  ↑ {p.alias_text!r} → {p.canonical_term!r}（已升級）", file=sys.stderr)
             for p in ref_report.pending:
                 print(f"  ~ {p.alias_text!r} → {p.canonical_term!r}（{p.reason}）", file=sys.stderr)
+            if review_path is not None:
+                print(f"待審別名審查檔（含前後 10 秒上下文）：{review_path}", file=sys.stderr)
 
         return ref_report.exit_code
 
