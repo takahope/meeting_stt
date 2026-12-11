@@ -590,3 +590,30 @@ def test_create_app_with_empty_config_is_isolated_from_user_and_cwd_configs(
         g_repo.close()
     assert len(terms) == 1
     assert terms[0][0].created_by == "system"
+
+
+def test_corrupted_toml_config_falls_back_to_default_config(tmp_path: Path) -> None:
+    """config_path 指向語法損毀的 TOML 檔案時，不應拋出 ImportError，能正常退回預設 Config()。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.review_api import create_app
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+
+    broken_cfg = tmp_path / "broken.toml"
+    broken_cfg.write_text("user = [unclosed\n", encoding="utf-8")
+
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=broken_cfg,
+            jobs_base_dir=tmp_path / "jobs",
+        )
+    )
+    resp = client.get("/api/v1/jobs")
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0

@@ -1,12 +1,23 @@
-"""HTTP 審閱 API（Ticket 15）。
+"""HTTP 審閱 API（Ticket 15 + Review API v2）。
 
-提供以下端點（``/api/v1``）：
-- ``POST   /api/v1/jobs``             上傳 raw_asr.json 建立任務
-- ``GET    /api/v1/jobs/{id}``        任務狀態與輸出路徑
-- ``GET    /api/v1/jobs/{id}/segments`` 逐段原文、校正稿、applied_corrections
-- ``PUT    /api/v1/jobs/{id}/final``  送出人工定稿，觸發軌道 B
-- ``GET    /api/v1/glossary/terms``   詞庫查詢
-- ``GET    /health``                  健康檢查
+提供以下 17 個端點（16 個 ``/api/v1`` 端點 + ``/health``）：
+- ``GET    /health``                                      健康檢查（免認證）
+- ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務
+- ``GET    /api/v1/jobs``                                 查詢歷史轉錄任務列表
+- ``GET    /api/v1/jobs/{job_id}``                        查詢單筆任務狀態與產物清單
+- ``GET    /api/v1/jobs/{job_id}/files/{kind}``           預覽或下載任務白名單產物
+- ``GET    /api/v1/jobs/{job_id}/segments``               逐段原文、校正稿與套用修正
+- ``PUT    /api/v1/jobs/{job_id}/final``                  送出人工定稿，觸發軌道 B 學習
+- ``POST   /api/v1/jobs/{job_id}/eval``                   貼上正確稿執行唯讀評測
+- ``POST   /api/v1/jobs/{job_id}/learn-reference``        貼上正確稿挖掘既有標準詞誤聽別名
+- ``GET    /api/v1/glossary/terms``                       查詢詞庫標準詞與別名明細
+- ``POST   /api/v1/glossary/terms``                       手動新增標準詞
+- ``POST   /api/v1/glossary/terms/{term_id}/aliases``     為既有標準詞手動新增誤聽別名
+- ``GET    /api/v1/glossary/stats``                       查詢詞庫整體或分領域統計
+- ``POST   /api/v1/glossary/terms/{term_id}/aliases/verify`` 人工確認誤聽別名為已驗證
+- ``DELETE /api/v1/glossary/aliases/{alias_id}``          單筆駁回並刪除誤聽別名
+- ``PATCH  /api/v1/glossary/terms/{term_id}/status``      變更標準詞狀態
+- ``POST   /api/v1/glossary/revoke``                      依條件批次撤銷誤聽別名
 
 選填 Bearer 認證：非 loopback ``--host`` 時必設 ``SERVICE_API_KEY``。
 所有做阻塞性 I/O 的端點均使用同步 ``def``（FastAPI 放到 threadpool）。
@@ -63,7 +74,7 @@ def create_app(
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
     from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
-    from pydantic import BaseModel, Field, field_validator, model_validator  # noqa: PLC0415
+    from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator  # noqa: PLC0415
 
     # ── 任務與詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）──
 
@@ -163,11 +174,8 @@ def create_app(
 
         @field_validator("canonical_term", "language")
         @classmethod
-        def _must_not_be_blank(cls, v: str) -> str:
-            stripped = v.strip()
-            if not stripped:
-                raise ValueError("欄位不可為空或純空白")
-            return stripped
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "欄位")
 
     class CreateAliasRequest(BaseModel):
         """手動新增誤聽別名請求模型。"""
@@ -178,11 +186,8 @@ def create_app(
 
         @field_validator("alias_text", "source")
         @classmethod
-        def _must_not_be_blank(cls, v: str) -> str:
-            stripped = v.strip()
-            if not stripped:
-                raise ValueError("欄位不可為空或純空白")
-            return stripped
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "欄位")
 
     class CreateAliasResponse(GlossaryAliasOut):
         """手動新增誤聽別名回應模型。"""
@@ -196,11 +201,8 @@ def create_app(
 
         @field_validator("alias_text")
         @classmethod
-        def _must_not_be_blank(cls, v: str) -> str:
-            stripped = v.strip()
-            if not stripped:
-                raise ValueError("alias_text 不可為空或純空白")
-            return stripped
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "alias_text")
 
     class VerifyAliasResponse(BaseModel):
         """人工確認誤聽別名回應模型。"""
@@ -240,11 +242,8 @@ def create_app(
 
         @field_validator("reference_text")
         @classmethod
-        def _reference_must_not_be_blank(cls, v: str) -> str:
-            stripped = v.strip()
-            if not stripped:
-                raise ValueError("reference_text 不可為空或純空白")
-            return stripped
+        def _reference_must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "reference_text")
 
     class MissedTermOut(BaseModel):
         """評測報告漏詞項目。"""
@@ -288,11 +287,8 @@ def create_app(
 
         @field_validator("reference_text")
         @classmethod
-        def _reference_must_not_be_blank(cls, v: str) -> str:
-            stripped = v.strip()
-            if not stripped:
-                raise ValueError("reference_text 不可為空或純空白")
-            return stripped
+        def _reference_must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "reference_text")
 
     class LearnAliasResultOut(BaseModel):
         """參考稿學習新增或更新的誤聽別名項目。"""
@@ -345,11 +341,8 @@ def create_app(
 
         @field_validator("created_by", "source")
         @classmethod
-        def _must_not_be_blank(cls, v: str) -> str:
-            stripped = v.strip()
-            if not stripped:
-                raise ValueError("欄位不可為空或純空白")
-            return stripped
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "欄位")
 
         @field_validator("since")
         @classmethod
@@ -476,8 +469,8 @@ def create_app(
         try:
             return load_config(config_path)
         except ValueError:
-            from pipeline.config import MeetingConfig  # noqa: PLC0415
-            return MeetingConfig()
+            from pipeline.config import Config  # noqa: PLC0415
+            return Config()
 
     def _effective_glossary_url(cfg: Any) -> str | None:
         return glossary_url or getattr(cfg, "glossary_url", None)
@@ -509,8 +502,8 @@ def create_app(
         j_repo = open_job_repo(_effective_jobs_db_url(cfg))
         return g_repo, j_repo
 
-    def _open_glossary_repo_or_error(cfg: Any) -> Any:
-        """開啟詞庫 Repository，未設定 URL 時回傳 HTTP 400、開啟失敗時回傳 HTTP 500。"""
+    def _open_glossary_repo_or_error(cfg: Any, *, error_status_code: int = 500) -> Any:
+        """開啟詞庫 Repository，未設定 URL 時回傳 HTTP 400、開啟失敗時回傳指定錯誤碼（預設 500）。"""
         g_url = _effective_glossary_url(cfg)
         if not g_url:
             raise HTTPException(
@@ -521,7 +514,10 @@ def create_app(
             from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
             return open_glossary_repo(g_url)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
+            raise HTTPException(
+                status_code=error_status_code,
+                detail=f"詞庫 Repository 開啟失敗：{exc}",
+            ) from exc
 
     def _alias_to_out(a: Any) -> GlossaryAliasOut:
         return GlossaryAliasOut(
@@ -705,10 +701,7 @@ def create_app(
                 offset=offset,
             )
         finally:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
 
         return JobListResponse(
             jobs=[JobOut(**_sanitize_job(r)) for r in rows],
@@ -730,10 +723,7 @@ def create_app(
         try:
             record = j_repo.get_job(job_id)
         finally:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
 
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
@@ -743,7 +733,7 @@ def create_app(
     # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
 
     @app.get(
-        "/api/v1/jobs/{job_id}/files/{kind}",
+        "/api/v1/jobs/{job_id}/files/{kind:path}",
         responses={
             200: {"description": "產物檔案內容"},
             400: {"description": "非法的產物類型"},
@@ -773,10 +763,7 @@ def create_app(
         try:
             record = j_repo.get_job(job_id)
         finally:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
 
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
@@ -809,7 +796,6 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> JobSegmentsResponse:
         """回傳逐段原文、校正稿與已套用的校正紀錄。"""
-        import json as _json  # noqa: PLC0415
         from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
 
         cfg = _resolve_config()
@@ -821,19 +807,10 @@ def create_app(
 
             corrections = j_repo.list_corrections(job_id)
         finally:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
 
         # 解析 llm_corrected_text
-        llm_texts: dict[str, str] = {}
-        raw_text = record.get("llm_corrected_text")
-        if raw_text:
-            try:
-                llm_texts = _json.loads(raw_text)
-            except Exception:
-                pass
+        llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
 
         # 建立 corrections 依 segment_id 分組
         corr_by_seg: dict[str, list[dict[str, Any]]] = {}
@@ -864,7 +841,7 @@ def create_app(
         # 彙整各 segment
         all_seg_ids = sorted(
             set(llm_texts.keys()) | set(engine_texts_by_seg.keys()),
-            key=lambda x: int(x) if x.isdigit() else 0,
+            key=_segment_sort_key,
         )
         segments_out: list[JobSegmentOut] = []
         for sid in all_seg_ids:
@@ -912,11 +889,8 @@ def create_app(
             final_text: str = body.transcript
         elif body.segments is not None:
             # 以 segment_id 升序拼接成逐字稿文字（供 run_learn_from_text 使用）
-            ordered = sorted(
-                body.segments.items(),
-                key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0,
-            )
-            final_text = " ".join(v for _, v in ordered)
+            ordered_segments = _parse_llm_corrected_segments(body.segments)
+            final_text = " ".join(ordered_segments.values())
         else:
             raise HTTPException(status_code=422, detail="body 需含 'transcript' 或 'segments' 欄位")
 
@@ -933,10 +907,7 @@ def create_app(
 
         g_repo, j_repo = _open_repos(cfg)
         if g_repo is None:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
             raise HTTPException(status_code=500, detail="詞庫 Repository 開啟失敗")
 
         try:
@@ -954,14 +925,7 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"軌道 B 回寫失敗：{exc}") from exc
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo, j_repo)
 
         return PutJobFinalResponse.model_validate(report.to_json())
 
@@ -970,6 +934,7 @@ def create_app(
     @app.get("/api/v1/glossary/terms", response_model=GlossaryTermsResponse)
     def list_glossary_terms(
         domain: str | None = None,
+        language: str = "zh",
         status: str | None = None,
         q: str | None = None,
         pending: bool = False,
@@ -977,28 +942,19 @@ def create_app(
     ) -> GlossaryTermsResponse:
         """查詢詞庫詞條（含別名；只回傳驗證旗標與來源，不含會議內容）。"""
         cfg = _resolve_config()
-        g_url = _effective_glossary_url(cfg)
-        if not g_url:
+        if not _effective_glossary_url(cfg):
             return GlossaryTermsResponse(terms=[], total=0)
 
-        try:
-            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
-            g_repo = open_glossary_repo(g_url)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
-
+        g_repo = _open_glossary_repo_or_error(cfg)
         try:
             dom = domain or _effective_domain(cfg)
             terms_with_aliases = g_repo.list_terms_with_aliases(
                 domain_tag=dom,
-                language="zh",
+                language=language,
                 status=status,  # 未指定 → 全部狀態（含軌道 B 剛建立的 candidate）
             )
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
         result: list[GlossaryTermOut] = []
         for term, aliases in terms_with_aliases:
@@ -1066,10 +1022,7 @@ def create_app(
             aliases = g_repo.list_aliases(term_id)
             return _term_to_out(term, aliases)
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
     # ── POST /api/v1/glossary/terms/{term_id}/aliases ─────────────────────
 
@@ -1108,10 +1061,7 @@ def create_app(
             base_out = _alias_to_out(alias)
             return CreateAliasResponse(**base_out.model_dump(), term_id=term_id)
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
     # ── GET /api/v1/glossary/stats ────────────────────────────────────────
 
@@ -1122,8 +1072,7 @@ def create_app(
     ) -> GlossaryStatsResponse:
         """查詢詞庫整體或分領域統計。"""
         cfg = _resolve_config()
-        g_url = _effective_glossary_url(cfg)
-        if not g_url:
+        if not _effective_glossary_url(cfg):
             return GlossaryStatsResponse(
                 total_terms=0,
                 active_terms=0,
@@ -1133,20 +1082,12 @@ def create_app(
                 domains=[],
             )
 
-        try:
-            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
-            g_repo = open_glossary_repo(g_url)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
-
+        g_repo = _open_glossary_repo_or_error(cfg)
         domain_filter = domain.strip() or None if domain is not None else None
         try:
             s = g_repo.stats(domain_tag=domain_filter)
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
         return GlossaryStatsResponse(
             total_terms=s.total_terms,
@@ -1193,10 +1134,7 @@ def create_app(
                 is_verified=bool(alias.is_verified),
             )
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
     # ── DELETE /api/v1/glossary/aliases/{alias_id} ────────────────────────
 
@@ -1225,10 +1163,7 @@ def create_app(
                 alias_text=alias.alias_text,
             )
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
     # ── PATCH /api/v1/glossary/terms/{term_id}/status ─────────────────────
 
@@ -1266,10 +1201,7 @@ def create_app(
                 status=body.status,
             )
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
     # ── POST /api/v1/glossary/revoke ──────────────────────────────────────
 
@@ -1326,10 +1258,7 @@ def create_app(
                 aliases=[],
             )
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
     def _load_raw_asr_from_record(job_id: str, record: dict[str, Any]) -> tuple[Path, Any]:
         """從任務紀錄讀取並驗證 raw_asr.json，缺失或無效時拋出 HTTP 400。"""
@@ -1368,7 +1297,6 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> JobEvalResponse:
         """針對既有任務執行純唯讀正確稿評測，不寫入磁碟或改動詞庫。"""
-        import json as _json  # noqa: PLC0415
         from pipeline.eval import run_eval  # noqa: PLC0415
 
         cfg = _resolve_config()
@@ -1381,23 +1309,8 @@ def create_app(
 
             raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
 
-            transcript_paragraphs: list[str] | None = None
-            llm_raw = record.get("llm_corrected_text")
-            if llm_raw:
-                try:
-                    llm_texts = _json.loads(llm_raw)
-                    if isinstance(llm_texts, dict) and llm_texts:
-                        ordered = sorted(
-                            llm_texts.items(),
-                            key=lambda kv: (
-                                (int(kv[0]), str(kv[0]))
-                                if str(kv[0]).lstrip("-").isdigit()
-                                else (0, str(kv[0]))
-                            ),
-                        )
-                        transcript_paragraphs = [str(v) for _, v in ordered]
-                except Exception:
-                    pass
+            llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
+            transcript_paragraphs: list[str] | None = list(llm_texts.values()) or None
 
             report = run_eval(
                 raw_asr,
@@ -1410,15 +1323,7 @@ def create_app(
             )
             return JobEvalResponse.model_validate(report.to_dict())
         finally:
-            if g_repo is not None:
-                try:
-                    g_repo.close()
-                except Exception:
-                    pass
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo, j_repo)
 
     # ── POST /api/v1/jobs/{job_id}/learn-reference ────────────────────────
 
@@ -1434,7 +1339,7 @@ def create_app(
     ) -> JobLearnReferenceResponse:
         """從正確稿挖掘既有標準詞的誤聽別名，寫入詞庫與觀察紀錄。"""
         from pipeline.glossary.learn import run_learn_from_reference  # noqa: PLC0415
-        from pipeline.glossary.repo import open_glossary_repo, open_job_repo  # noqa: PLC0415
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
 
         cfg = _resolve_config()
         dom = (body.domain.strip() if body.domain else None) or _effective_domain(cfg)
@@ -1447,20 +1352,7 @@ def create_app(
             if record is None:
                 raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-            g_url = _effective_glossary_url(cfg)
-            if not g_url:
-                raise HTTPException(
-                    status_code=400,
-                    detail="詞庫 URL 未設定，請在 meeting_stt.toml 或 --glossary-url 指定",
-                )
-            try:
-                g_repo = open_glossary_repo(g_url)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"詞庫 Repository 開啟失敗：{exc}",
-                ) from exc
-
+            g_repo = _open_glossary_repo_or_error(cfg, error_status_code=400)
             raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
 
             report = run_learn_from_reference(
@@ -1477,15 +1369,7 @@ def create_app(
             )
             return JobLearnReferenceResponse.model_validate(report.to_json())
         finally:
-            if g_repo is not None:
-                try:
-                    g_repo.close()
-                except Exception:
-                    pass
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo, j_repo)
 
     if static_dir is not None:
         static_root = Path(static_dir).resolve()
@@ -1510,6 +1394,56 @@ def create_app(
 
 
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
+
+
+def _close_quietly(*repos: Any) -> None:
+    """安全關閉一個或多個 Repository，忽略 None 與關閉時的例外。"""
+    for repo in repos:
+        if repo is None:
+            continue
+        try:
+            repo.close()
+        except Exception:
+            pass
+
+
+def _strip_non_empty(value: str, field_name: str = "欄位") -> str:
+    """修剪字串前後空白，若為空字串則拋出 ValueError。"""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field_name} 不可為空或純空白")
+    return stripped
+
+
+def _segment_sort_key(segment_id: str) -> tuple[int, str]:
+    """段落識別碼排序鍵：純整數（含負數）依數值排序，其餘回退至 0 並以字串次序比較。"""
+    sid = str(segment_id)
+    if re.fullmatch(r"-?\d+", sid):
+        return (int(sid), sid)
+    return (0, sid)
+
+
+def _parse_llm_corrected_segments(
+    raw_text: str | dict[str, Any] | None,
+) -> dict[str, str]:
+    """解析 ``llm_corrected_text`` JSON 或段落對應字典，並依段落編號升序排列。"""
+    import json  # noqa: PLC0415
+
+    if not raw_text:
+        return {}
+
+    parsed: Any = raw_text
+    if isinstance(raw_text, str):
+        try:
+            parsed = json.loads(raw_text)
+        except Exception:
+            return {}
+
+    if not isinstance(parsed, dict):
+        return {}
+
+    ordered = sorted(parsed.items(), key=lambda kv: _segment_sort_key(str(kv[0])))
+    return {str(k): ("" if v is None else str(v)) for k, v in ordered}
 
 
 def _clean_actor(value: str | None) -> str:

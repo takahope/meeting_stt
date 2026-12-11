@@ -451,7 +451,7 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習 |
 | `POST` | `/api/v1/jobs/{job_id}/eval` | 貼上正確稿執行唯讀評測（回傳各階段 CER、標準詞命中率、漏詞與規則誤改，不寫入磁碟或詞庫） |
 | `POST` | `/api/v1/jobs/{job_id}/learn-reference` | 貼上正確稿（可選 `terms_only`）從各引擎初稿挖掘既有標準詞的誤聽別名 |
-| `GET` | `/api/v1/glossary/terms` | 查詢詞庫標準詞與別名明細（支援 `domain`、`status`、`q` 與 `pending=true` 待審篩選） |
+| `GET` | `/api/v1/glossary/terms` | 查詢詞庫標準詞與別名明細（支援 `domain`、`language`（預設 `zh`）、`status`、`q` 與 `pending=true` 待審篩選） |
 | `GET` | `/api/v1/glossary/stats` | 查詢詞庫整體或分領域統計（標準詞數、啟用／候選數、別名數、已驗證數與領域清單） |
 | `POST` | `/api/v1/glossary/terms` | 手動新增標準詞（自動計算拼音，可附帶初始已驗證別名） |
 | `POST` | `/api/v1/glossary/terms/{term_id}/aliases` | 為既有標準詞手動新增單筆誤聽別名 |
