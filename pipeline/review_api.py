@@ -59,13 +59,18 @@ def create_app(
     Raises:
         ImportError: fastapi 未安裝時。
     """
-    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
+    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
-    from fastapi.responses import FileResponse, JSONResponse  # noqa: PLC0415
+    from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
-    from pydantic import BaseModel, Field, field_validator  # noqa: PLC0415
+    from pydantic import BaseModel, Field, field_validator, model_validator  # noqa: PLC0415
 
     # ── 任務與詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）──
+
+    class HealthResponse(BaseModel):
+        """健康檢查回應模型。"""
+
+        status: str = Field(..., description="服務健康狀態")
 
     class JobOut(BaseModel):
         """單筆任務摘要模型（已過濾敏感會議內容）。"""
@@ -379,9 +384,55 @@ def create_app(
         deleted: int
         aliases: list[RevokeAliasPreviewItem]
 
+    class AppliedCorrectionOut(BaseModel):
+        """單筆已套用詞庫或 LLM 校正紀錄。"""
+
+        wrong_span: str
+        corrected_span: str
+        correction_source: str
+        confidence: float
+
+    class JobSegmentOut(BaseModel):
+        """單一說話段落的各引擎原文、校正稿與校正紀錄。"""
+
+        segment_id: int | str
+        engine_texts: dict[str, str | None]
+        llm_corrected_text: str | None = None
+        applied_corrections: list[AppliedCorrectionOut]
+
+    class JobSegmentsResponse(BaseModel):
+        """任務逐段審閱資料回應模型。"""
+
+        job_id: str
+        segments: list[JobSegmentOut]
+
+    class PutJobFinalRequest(BaseModel):
+        """送出人工定稿請求模型（``transcript`` 或 ``segments`` 二擇一）。"""
+
+        transcript: str | None = Field(None, description="完整逐字稿 Markdown 文字")
+        segments: dict[str, str] | None = Field(
+            None, description="依 segment_id 對應的人工定稿段落文字"
+        )
+
+        @model_validator(mode="after")
+        def _require_transcript_or_segments(self) -> Any:
+            if self.transcript is None and self.segments is None:
+                raise ValueError("body 需含 'transcript' 或 'segments' 欄位")
+            return self
+
+    class PutJobFinalResponse(BaseModel):
+        """送出人工定稿後軌道 B 學習回應模型。"""
+
+        job_id: str
+        transcript_path: str
+        added_aliases: list[LearnAliasResultOut]
+        new_terms: list[str]
+        skipped: list[LearnSkippedChangeOut]
+        exit_code: int
+
     app = FastAPI(
         title="Meeting Pipeline 審閱 API",
-        description="會議轉錄任務管理與詞庫審閱 HTTP API（Ticket 15）",
+        description="會議轉錄任務管理、產物預覽、詞庫審閱與正確稿評測／學習 HTTP API",
         version="1.0.0",
     )
 
@@ -499,10 +550,10 @@ def create_app(
 
     # ── 健康檢查 ──────────────────────────────────────────────────────────
 
-    @app.get("/health")
-    def health() -> dict[str, str]:
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
         """健康檢查端點。"""
-        return {"status": "ok"}
+        return HealthResponse(status="ok")
 
     # ── POST /api/v1/jobs ─────────────────────────────────────────────────
 
@@ -748,11 +799,15 @@ def create_app(
 
     # ── GET /api/v1/jobs/{id}/segments ───────────────────────────────────
 
-    @app.get("/api/v1/jobs/{job_id}/segments")
+    @app.get(
+        "/api/v1/jobs/{job_id}/segments",
+        response_model=JobSegmentsResponse,
+        responses={404: {"description": "任務不存在"}},
+    )
     def get_job_segments(
         job_id: str,
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> JobSegmentsResponse:
         """回傳逐段原文、校正稿與已套用的校正紀錄。"""
         import json as _json  # noqa: PLC0415
         from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
@@ -811,26 +866,36 @@ def create_app(
             set(llm_texts.keys()) | set(engine_texts_by_seg.keys()),
             key=lambda x: int(x) if x.isdigit() else 0,
         )
-        segments_out = []
+        segments_out: list[JobSegmentOut] = []
         for sid in all_seg_ids:
-            segments_out.append({
-                "segment_id": int(sid) if sid.isdigit() else sid,
-                "engine_texts": engine_texts_by_seg.get(sid, {}),
-                "llm_corrected_text": llm_texts.get(sid),
-                "applied_corrections": corr_by_seg.get(sid, []),
-            })
+            segments_out.append(
+                JobSegmentOut(
+                    segment_id=int(sid) if sid.isdigit() else sid,
+                    engine_texts=engine_texts_by_seg.get(sid, {}),
+                    llm_corrected_text=llm_texts.get(sid),
+                    applied_corrections=[
+                        AppliedCorrectionOut(**c) for c in corr_by_seg.get(sid, [])
+                    ],
+                )
+            )
 
-        return JSONResponse(content={"job_id": job_id, "segments": segments_out})
+        return JobSegmentsResponse(job_id=job_id, segments=segments_out)
 
     # ── PUT /api/v1/jobs/{id}/final ───────────────────────────────────────
 
-    @app.put("/api/v1/jobs/{job_id}/final")
+    @app.put(
+        "/api/v1/jobs/{job_id}/final",
+        response_model=PutJobFinalResponse,
+        responses={
+            400: {"description": "任務不存在、缺少校正稿或未設定詞庫"},
+        },
+    )
     def put_job_final(
         job_id: str,
-        body: dict[str, Any] = Body(...),
+        body: PutJobFinalRequest,
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> PutJobFinalResponse:
         """送出人工定稿，觸發軌道 B 回寫。
 
         body 格式（二擇一）：
@@ -843,16 +908,14 @@ def create_app(
         from pipeline.glossary.learn import run_learn_from_text  # noqa: PLC0415
 
         # 解析 body：支援 segments dict 或全文 transcript
-        if "transcript" in body:
-            final_text: str = body["transcript"]
-            if not isinstance(final_text, str):
-                raise HTTPException(status_code=422, detail="transcript 欄位需為字串")
-        elif "segments" in body:
-            segs: dict[str, str] = body["segments"]
-            if not isinstance(segs, dict):
-                raise HTTPException(status_code=422, detail="segments 欄位需為物件")
+        if body.transcript is not None:
+            final_text: str = body.transcript
+        elif body.segments is not None:
             # 以 segment_id 升序拼接成逐字稿文字（供 run_learn_from_text 使用）
-            ordered = sorted(segs.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)
+            ordered = sorted(
+                body.segments.items(),
+                key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0,
+            )
             final_text = " ".join(v for _, v in ordered)
         else:
             raise HTTPException(status_code=422, detail="body 需含 'transcript' 或 'segments' 欄位")
@@ -900,7 +963,7 @@ def create_app(
             except Exception:
                 pass
 
-        return JSONResponse(content=report.to_json())
+        return PutJobFinalResponse.model_validate(report.to_json())
 
     # ── GET /api/v1/glossary/terms ────────────────────────────────────────
 
