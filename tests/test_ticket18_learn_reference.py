@@ -797,3 +797,63 @@ def test_seeded_verified_alias_is_not_reported(tmp_path):
     g.close(); j.close()
     assert r.promoted == [] and r.pending == []
     assert alias.is_verified == 1 and alias.source == "manual_seed"
+
+
+# ── Ticket 21：只學既有詞條的誤聽（真實正確稿量測後修正）──────────────────
+
+
+def test_non_glossary_correction_is_not_learned(tmp_path):
+    """正確寫法不是詞庫詞條（口語、虛詞）→ 不寫別名、不建 candidate 詞條。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    raw = _raw(tmp_path, {"cohere": "我們在這樣說明", "breeze": "我們在這樣說明"}, "a")
+    r = run_learn_from_reference(raw, "我們再來說明", g, j, **kw)
+    terms = [t.canonical_term for t in g.list_terms(domain_tag="general")]
+    g.close(); j.close()
+    assert r.added_aliases == [] and r.new_terms == [] and r.promoted == []
+    assert terms == ["資安署"]
+
+
+def test_english_correction_without_term_is_not_learned(tmp_path):
+    """正確寫法是英數但不在詞庫 → 不學（避免「的這個→play」）。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    raw = _raw(tmp_path, {"cohere": "打開的這個商店", "breeze": "打開的這個商店"}, "a")
+    r = run_learn_from_reference(raw, "打開play商店", g, j, **kw)
+    g.close(); j.close()
+    assert r.added_aliases == [] and r.new_terms == []
+
+
+def test_numeral_style_difference_is_skipped(tmp_path):
+    """中文數字 vs 阿拉伯數字只是寫法差異 → 跳過，即使 165 剛好是詞條。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    g.add_term("165", "general", "zh", status="active")
+    raw = _raw(tmp_path, {"cohere": "請撥一六五專線", "breeze": "請撥一六五專線"}, "a")
+    r = run_learn_from_reference(raw, "請撥165專線", g, j, **kw)
+    g.close(); j.close()
+    assert r.added_aliases == []
+    assert any("數字" in s.reason for s in r.skipped)
+
+
+def test_alias_used_correctly_in_reference_is_not_promoted(tmp_path):
+    """別名本身在正確稿裡被正常使用（如「資訊安全」）→ 寫入但不自動升級。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    g.add_term("資通安全", "general", "zh", status="active")
+    raw = _raw(
+        tmp_path,
+        {"cohere": "資訊安全很重要資訊安全法", "breeze": "資訊安全很重要資訊安全法"},
+        "a",
+    )
+    r = run_learn_from_reference(raw, "資訊安全很重要資通安全法", g, j, **kw)
+    t = g.get_term_by_canonical("資通安全", "general", "zh")
+    alias = g.get_alias(t.id, "資訊安全")
+    g.close(); j.close()
+    assert r.promoted == []
+    assert [p.reason for p in r.pending if p.alias_text == "資訊安全"] == ["in_reference"]
+    assert alias is not None and alias.is_verified == 0

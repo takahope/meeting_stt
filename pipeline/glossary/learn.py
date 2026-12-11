@@ -8,8 +8,9 @@
 
 正確稿學習（``run_learn_from_reference``，Ticket 18）：
   讀取 raw_asr.json 的各引擎原始稿，逐引擎與 gold 正確稿做字元 diff，
-  挖出誤聽別名寫入詞庫（先列未驗證），以本機觀察紀錄判斷自動升級。
-  常見詞、兩字以下、詞典不可用一律留待人工 ``verify-alias``。
+  只挖「正確寫法是既有詞條」的誤聽別名（先列未驗證），不建新詞條、跳過數字寫法差異，
+  以本機觀察紀錄判斷自動升級。正確稿裡本身出現的別名、常見詞、兩字以下、
+  詞典不可用一律留待人工 ``verify-alias``（ticket 21）。
 
 反目標（spec §3）：
 - 共用詞庫絕不寫入任何逐字稿內容（上下文片段不超過 12 字）。
@@ -721,7 +722,7 @@ class PendingAlias:
 
     alias_text: str
     canonical_term: str
-    reason: str  # "common_word" | "too_short" | "dict_unavailable" | "not_enough_observations"
+    reason: str  # "in_reference" | "common_word" | "too_short" | "dict_unavailable" | "not_enough_observations"
 
 
 @dataclass
@@ -777,6 +778,18 @@ class ReferenceLearnReport:
         }
 
 
+_CHINESE_NUMERAL_CHARS = set("零〇一二兩三四五六七八九十百千萬億點")
+
+
+def _is_numeral_style_change(wrong: str, corrected: str) -> bool:
+    """wrong 只含中文數字、corrected 只含阿拉伯數字（可含 . , %）→ 寫法差異。"""
+    return (
+        bool(wrong)
+        and all(c in _CHINESE_NUMERAL_CHARS for c in wrong)
+        and bool(re.fullmatch(r"[0-9.,%]+", corrected))
+    )
+
+
 def _gold_recording_hash(gold_norm: str) -> str:
     """計算 gold 正規化文字的 sha256（hex）。"""
     return hashlib.sha256(gold_norm.encode("utf-8")).hexdigest()
@@ -800,82 +813,38 @@ def _process_reference_pair(
     ``terms_only`` 模式下，額外要求 corrected 一側是詞庫已有詞，或含英文／數字；
     且 wrong 與 corrected 音韻相似（與 learn 相同門檻）。
     """
-    # terms_only 額外過濾
-    if terms_only:
-        in_glossary = glossary_repo.get_term_by_canonical(corrected, domain, language) is not None
-        if not in_glossary and not _has_english_or_number(corrected):
-            report.skipped.append(
-                SkippedChange(wrong, corrected, "--terms-only：corrected 非詞庫詞亦非英數詞")
-            )
-            return
-        if compute_phonetic_similarity(wrong, corrected) < _MIN_PHONETIC_SIM_NEW_TERM:
-            report.skipped.append(
-                SkippedChange(wrong, corrected, "--terms-only：音韻相似度不足")
-            )
-            return
+    # 數字寫法差異（一六五 vs 165）不是誤聽
+    if _is_numeral_style_change(wrong, corrected):
+        report.skipped.append(SkippedChange(wrong, corrected, "數字寫法差異"))
+        return
 
+    # 只學既有詞條的誤聽：正確稿是完整逐字稿，其餘差異多為口語、虛詞或對齊誤差；
+    # 新詞條一律由人工以 meeting glossary add 建立（ticket 21）
     existing_term = glossary_repo.get_term_by_canonical(corrected, domain, language)
+    if existing_term is None:
+        report.skipped.append(
+            SkippedChange(wrong, corrected, "正確寫法不是詞庫詞條；新詞請以 meeting glossary add 新增")
+        )
+        return
+
+    # terms_only 額外要求音韻相近
+    if terms_only and compute_phonetic_similarity(wrong, corrected) < _MIN_PHONETIC_SIM_NEW_TERM:
+        report.skipped.append(SkippedChange(wrong, corrected, "--terms-only：音韻相似度不足"))
+        return
+
+    term_id = existing_term.id
     is_new_term = False
-
-    if existing_term is not None:
-        term_id = existing_term.id
-        alias_pinyin = "".join(to_syllables(wrong))
-        # upsert：source='reference_diff', is_verified=0，不降級已存在的已驗證別名
-        glossary_repo.upsert_alias(
-            term_id,
-            wrong,
-            "reference_diff",
-            alias_pinyin=alias_pinyin,
-            confidence_score=0.9,
-            is_verified=0,
-            created_by=created_by,
-        )
-        action = "upserted"
-    else:
-        # 潛在新專有名詞
-        is_candidate = (
-            _has_english_or_number(corrected)
-            or compute_phonetic_similarity(wrong, corrected) >= _MIN_PHONETIC_SIM_NEW_TERM
-        )
-        if not is_candidate:
-            report.skipped.append(SkippedChange(wrong, corrected, "非同音/近音改寫，拼音相似度不足"))
-            return
-        if not _is_safe_new_alias(wrong, corrected):
-            report.skipped.append(
-                SkippedChange(
-                    wrong,
-                    corrected,
-                    "詞邊界不明確，不自動建檔；請以 meeting glossary add 手動新增",
-                )
-            )
-            return
-
-        # 建立新詞條（status='candidate'）
-        corrected_pinyin = to_pinyin(corrected)
-        term_id = glossary_repo.add_term(
-            corrected,
-            domain,
-            language,
-            phonetic_pinyin=corrected_pinyin,
-            description="",
-            priority_weight=1.0 + _NEW_TERM_PRIORITY_BUMP,
-            status="candidate",
-            created_by=created_by,
-        )
-        is_new_term = True
-        report.new_terms.append(corrected)
-
-        alias_pinyin = "".join(to_syllables(wrong))
-        glossary_repo.upsert_alias(
-            term_id,
-            wrong,
-            "reference_diff",
-            alias_pinyin=alias_pinyin,
-            confidence_score=0.9,
-            is_verified=0,
-            created_by=created_by,
-        )
-        action = "added"
+    # upsert：source='reference_diff', is_verified=0，不降級已存在的已驗證別名
+    glossary_repo.upsert_alias(
+        term_id,
+        wrong,
+        "reference_diff",
+        alias_pinyin="".join(to_syllables(wrong)),
+        confidence_score=0.9,
+        is_verified=0,
+        created_by=created_by,
+    )
+    action = "upserted"
 
     # 記錄觀察
     job_repo.add_alias_observation(wrong, corrected, domain, recording_hash, engine)
@@ -919,7 +888,7 @@ def run_learn_from_reference(
         created_by:       建立者帳號。
         raw_asr_path:     raw_asr.json 路徑字串（供記錄用）。
         gold_path:        gold 正確稿路徑字串（供記錄用）。
-        terms_only:       True → 只收「專業詞層級」差異（音韻相近 + corrected 是詞庫詞或含英數）。
+        terms_only:       True → 額外要求音韻相近（正確稿非逐字稿時）。
         dict_dir:         常見詞詞典快取目錄（測試用覆寫）。
         downloader:       下載函式（測試用注入）。
         expected_hashes:  雜湊覆寫（測試用）。
@@ -1018,6 +987,11 @@ def run_learn_from_reference(
         _term = glossary_repo.get_term_by_canonical(canonical_term, domain, language)
         _alias = glossary_repo.get_alias(_term.id, alias_text) if _term is not None else None
         if _alias is not None and _alias.is_verified == 1:
+            continue
+
+        # 守門條件 0：別名本身在正確稿裡被正常使用（如「資訊安全」）→ 替換會誤改
+        if normalize_for_compare(alias_text) in gold_norm:
+            report.pending.append(PendingAlias(alias_text, canonical_term, "in_reference"))
             continue
 
         # 守門條件 1：別名長度 ≤ 2

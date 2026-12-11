@@ -815,7 +815,7 @@ def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.Argument
     p.add_argument(
         "--terms-only",
         action="store_true",
-        help="（搭配 --reference）只收「專業詞層級」差異：音韻相近且 corrected 是詞庫詞或含英數",
+        help="（搭配 --reference）額外要求誤聽與正確寫法音韻相近（正確稿非逐字稿時使用）",
     )
     p.add_argument(
         "--json",

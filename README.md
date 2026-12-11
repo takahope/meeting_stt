@@ -262,7 +262,7 @@ meeting learn raw_asr.json \
 
 這個指令會：
 1. 以正規化後的 gold 文字為基準，逐引擎做字元 diff，找出各引擎的誤聽片段。
-2. 把符合條件的別名寫入詞庫（`is_verified=0`，來源標記 `reference_diff`）。
+2. 只學「正確寫法是詞庫既有詞條」的差異，寫入別名（`is_verified=0`，來源標記 `reference_diff`）。口語、虛詞、數字寫法（一六五 vs 165）等其他差異一律跳過，也不會自動建立新詞條；新詞請用 `meeting glossary add` 手動新增。
 3. 在本機觀察紀錄中記錄每個別名被哪個引擎、哪份 gold 見到過。
 4. 若同一別名在同一份 gold 被 ≥ 2 個引擎誤聽，**或**在 ≥ 2 份不同 gold 見到，則自動升級（`is_verified=1`）。
 
@@ -272,6 +272,7 @@ meeting learn raw_asr.json \
 
 | 原因碼 | 說明 |
 |---|---|
+| `in_reference` | 別名本身在正確稿裡被正常使用（例如「資訊安全」），替換會誤改正確內容 |
 | `too_short` | 別名長度 ≤ 2 字（單字或兩字組合，邊界不可靠） |
 | `common_word` | 別名在常見詞詞典中（見下方） |
 | `dict_unavailable` | 詞典下載失敗或雜湊不符（網路問題時） |
@@ -291,7 +292,7 @@ meeting learn raw_asr.json \
 
 #### --terms-only 旗標
 
-若正確稿非逐字稿（例如摘要），加 `--terms-only` 只收「專業詞層級」差異：音韻相近，且 corrected 一側是詞庫已有詞或含英文／數字。
+若正確稿非逐字稿（例如摘要），加 `--terms-only` 額外要求誤聽和正確寫法音韻相近。
 
 ### 用正確稿量測
 
