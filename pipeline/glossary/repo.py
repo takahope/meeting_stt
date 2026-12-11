@@ -309,13 +309,19 @@ class JobRepo(ABC):
 
     @abstractmethod
     def update_llm_corrected_text(
-        self, job_id: str, corrected_texts: dict[str, str]
+        self,
+        job_id: str,
+        corrected_texts: dict[str, str],
+        *,
+        fusion_applied: bool | None = None,
     ) -> None:
         """更新 llm_corrected_text 欄位（segment_id 字串鍵 → 校正文字的 JSON）。
 
         Args:
             job_id:          任務 ID。
             corrected_texts: ``{str(segment_id): corrected_text}`` 字典。
+            fusion_applied:  這份文字是否來自 LLM 融合；None 表示不更動
+                             ``llm_fusion_applied`` 欄位。
         """
 
     @abstractmethod
@@ -1290,12 +1296,24 @@ class _SqliteJobRepo(JobRepo):
         self._conn.commit()
 
     def update_llm_corrected_text(
-        self, job_id: str, corrected_texts: dict[str, str]
+        self,
+        job_id: str,
+        corrected_texts: dict[str, str],
+        *,
+        fusion_applied: bool | None = None,
     ) -> None:
-        self._conn.execute(
-            "UPDATE transcription_jobs SET llm_corrected_text=? WHERE job_id=?",
-            (json.dumps(corrected_texts, ensure_ascii=False), job_id),
-        )
+        payload = json.dumps(corrected_texts, ensure_ascii=False)
+        if fusion_applied is None:
+            self._conn.execute(
+                "UPDATE transcription_jobs SET llm_corrected_text=? WHERE job_id=?",
+                (payload, job_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE transcription_jobs SET llm_corrected_text=?, llm_fusion_applied=? "
+                "WHERE job_id=?",
+                (payload, 1 if fusion_applied else 0, job_id),
+            )
         self._conn.commit()
 
     def add_correction_log(

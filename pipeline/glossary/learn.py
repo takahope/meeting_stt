@@ -358,6 +358,10 @@ def _filter_pair(
     if len(corrected) > _MAX_SPAN_LEN:
         report.skipped.append(SkippedChange(wrong, corrected, f"改寫超過 {_MAX_SPAN_LEN} 字（{len(corrected)}）"))
         return True
+    # 共享詞庫不存超過 12 字的會議原文：wrong 一側同樣設上限
+    if len(wrong) > _MAX_SPAN_LEN:
+        report.skipped.append(SkippedChange(wrong, corrected, f"原文超過 {_MAX_SPAN_LEN} 字（{len(wrong)}）"))
+        return True
 
     # 規則 3：贅詞修改（wrong 為贅詞，或刪除贅詞）
     if _contains_filler_word(wrong) or (not corrected.strip() and _contains_filler_word(wrong)):
@@ -832,6 +836,9 @@ def _process_reference_pair(
             SkippedChange(wrong, corrected, "正確寫法不是詞庫詞條；新詞請以 meeting glossary add 新增")
         )
         return
+    if existing_term.status == "deprecated":
+        report.skipped.append(SkippedChange(wrong, corrected, "詞條已停用"))
+        return
 
     # terms_only 額外要求音韻相近
     if terms_only and compute_phonetic_similarity(wrong, corrected) < _MIN_PHONETIC_SIM_NEW_TERM:
@@ -910,10 +917,14 @@ def run_learn_from_reference(
     gold_norm = normalize_for_compare(gold_text)
     recording_hash = _gold_recording_hash(gold_norm)
 
-    canonical_terms = [
-        t.canonical_term
-        for t in glossary_repo.list_terms(domain_tag=domain, language=language)
-    ]
+    # 正確稿與引擎文字都經 normalize_for_compare（英文轉小寫、去空格標點），
+    # 詞條也要同樣正規化才比對得到（如 SoIC、Zero Trust），再對回原詞條
+    norm_to_term: dict[str, str] = {}
+    for t in glossary_repo.list_terms(domain_tag=domain, language=language):
+        if t.status == "deprecated":
+            continue
+        norm_to_term.setdefault(normalize_for_compare(t.canonical_term), t.canonical_term)
+    canonical_terms = [n for n in norm_to_term if n]
 
     # 收集各引擎的串接文字
     engine_texts: dict[str, str] = {}
@@ -935,6 +946,7 @@ def run_learn_from_reference(
 
         for span in spans:
             wrong, corrected, _ = refine_span(engine_norm, gold_norm, span, canonical_terms)
+            corrected = norm_to_term.get(corrected, corrected)
 
             # 建一個臨時 LearnReport 物件只用來收集跳過記錄
             tmp_report = LearnReport(job_id="", transcript_path="")

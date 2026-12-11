@@ -552,35 +552,24 @@ def run_eval(
 
 
 def allocate_eval_path(raw_asr_path_obj: "Any", output_path: "Any | None" = None) -> "Any":
-    """分配 _eval.json 輸出路徑（不覆寫既有檔案）。
+    """分配 eval 報告輸出路徑，檔名自帶時間戳，不覆寫既有檔案。
 
-    若 ``output_path`` 已指定，直接使用（不檢查覆寫）。
-    否則在 raw_asr.json 同目錄以 ``<stem>_eval.json``、``<stem>_eval_2.json``...
-    依序嘗試，直到找到不存在的路徑。
+    未指定 ``output_path`` 時以 raw_asr.json 同目錄的 ``<stem>_eval.json`` 為基底；
+    有指定時以該路徑為基底。兩者都在副檔名前加 ``_YYYYMMDD-HHMMSS``
+    （同一秒撞名再加 ``_2``…），見 :func:`pipeline.outputs.timestamped_path`。
 
     Args:
         raw_asr_path_obj: raw_asr.json 的 Path 物件。
         output_path:      ``--output`` 指定的 Path，或 None。
 
     Returns:
-        Path 物件。
+        實際要寫入的 Path（呼叫方應把它回報給使用者）。
     """
     from pathlib import Path  # noqa: PLC0415
 
+    from pipeline.outputs import timestamped_path  # noqa: PLC0415
+
     if output_path is not None:
-        return Path(output_path)
-
+        return timestamped_path(Path(output_path))
     raw_p = Path(raw_asr_path_obj)
-    stem = raw_p.stem
-    parent = raw_p.parent
-
-    candidate = parent / f"{stem}_eval.json"
-    if not candidate.exists():
-        return candidate
-
-    n = 2
-    while True:
-        candidate = parent / f"{stem}_eval_{n}.json"
-        if not candidate.exists():
-            return candidate
-        n += 1
+    return timestamped_path(raw_p.parent / f"{raw_p.stem}_eval.json")

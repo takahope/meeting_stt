@@ -509,29 +509,38 @@ class TestEvalCLI:
             ])
         assert exc.value.code == 2
 
-    def test_no_overwrite(self, tmp_path: Path):
-        """同一 raw_asr.json 連續執行兩次 eval，第二次使用 _eval_2.json。"""
+    def test_explicit_output_gets_timestamp_and_keeps_existing(self, tmp_path: Path, monkeypatch):
+        """--output 指到既有檔 → 實際寫到加時間戳的新檔，原檔不動。"""
         from pipeline.cli import main as cli_main
 
+        monkeypatch.setattr("pipeline.outputs._now", lambda: __import__("datetime").datetime(2026, 12, 11, 14, 30, 52))
+        raw_asr_path = _make_raw_asr_json(tmp_path, {"cohere": "資安演練"})
+        gold = tmp_path / "gold.txt"
+        gold.write_text("資安演練", encoding="utf-8")
+        existing = tmp_path / "report.json"
+        existing.write_text("{}", encoding="utf-8")
+        assert cli_main(["eval", str(raw_asr_path), "--reference", str(gold), "--output", str(existing)]) == 0
+        assert existing.read_text(encoding="utf-8") == "{}"
+        assert (tmp_path / "report_20261211-143052.json").exists()
+
+    def test_no_overwrite(self, tmp_path: Path, monkeypatch):
+        """同一秒連續執行兩次 eval，第二次加 _2，第一份不被覆寫。"""
+        from pipeline.cli import main as cli_main
+
+        monkeypatch.setattr("pipeline.outputs._now", lambda: __import__("datetime").datetime(2026, 12, 11, 14, 30, 52))
         raw_asr_path = _make_raw_asr_json(tmp_path, {"cohere": "資安演練今日開始"})
         gold = tmp_path / "gold.txt"
         gold.write_text("資安演練今日開始", encoding="utf-8")
-
-        rc1 = cli_main(["eval", str(raw_asr_path), "--reference", str(gold)])
-        assert rc1 == 0
-
-        # 第一次應建立 _eval.json
         stem = raw_asr_path.stem
-        first_eval = tmp_path / f"{stem}_eval.json"
-        assert first_eval.exists(), "_eval.json 應在第一次執行後存在"
 
-        rc2 = cli_main(["eval", str(raw_asr_path), "--reference", str(gold)])
-        assert rc2 == 0
+        assert cli_main(["eval", str(raw_asr_path), "--reference", str(gold)]) == 0
+        first_eval = tmp_path / f"{stem}_eval_20261211-143052.json"
+        assert first_eval.exists()
+        first_content = first_eval.read_text(encoding="utf-8")
 
-        # 第二次應建立 _eval_2.json，不覆寫第一個
-        second_eval = tmp_path / f"{stem}_eval_2.json"
-        assert second_eval.exists(), "_eval_2.json 應在第二次執行後存在"
-        assert first_eval.exists(), "_eval.json 不應被覆寫"
+        assert cli_main(["eval", str(raw_asr_path), "--reference", str(gold)]) == 0
+        assert (tmp_path / f"{stem}_eval_20261211-143052_2.json").exists()
+        assert first_eval.read_text(encoding="utf-8") == first_content
 
     def test_json_flag_single_object(self, tmp_path: Path, capsys):
         """--json 旗標：stdout 只輸出一個 JSON 物件（含 report_path 欄位）。"""
@@ -566,7 +575,8 @@ class TestEvalCLI:
             "--output", str(output),
         ])
         assert rc == 0
-        assert output.exists(), "--output 路徑應存在"
+        written = list(tmp_path.glob("custom_eval_*.json"))
+        assert len(written) == 1, "--output 基底檔名加時間戳後應存在"
 
     def test_human_readable_output(self, tmp_path: Path, capsys):
         """未加 --json 時，stdout 輸出人類可讀的表格文字（至少有階段名稱）。"""
@@ -821,35 +831,35 @@ class TestRunEval:
 
 
 class TestAllocateEvalPath:
-    """驗收：_eval.json 路徑分配（不覆寫）。"""
+    """驗收：eval 報告路徑分配（檔名自帶時間戳、不覆寫）。"""
 
-    def test_first_run(self, tmp_path: Path):
-        """第一次分配時使用 <stem>_eval.json。"""
+    def test_first_run(self, tmp_path: Path, monkeypatch):
+        """預設以 <stem>_eval.json 為基底，加上時間戳。"""
         from pipeline.eval import allocate_eval_path
 
-        raw_p = tmp_path / "meeting_raw_asr.json"
-        raw_p.touch()  # 建立 raw_asr.json 本身（但不建立 eval 檔）
-        path = allocate_eval_path(raw_p)
-        assert path == tmp_path / "meeting_raw_asr_eval.json"
-
-    def test_no_overwrite(self, tmp_path: Path):
-        """已有 _eval.json 時分配 _eval_2.json。"""
-        from pipeline.eval import allocate_eval_path
-
+        monkeypatch.setattr("pipeline.outputs._now", lambda: __import__("datetime").datetime(2026, 12, 11, 14, 30, 52))
         raw_p = tmp_path / "meeting_raw_asr.json"
         raw_p.touch()
-        (tmp_path / "meeting_raw_asr_eval.json").touch()
-        path = allocate_eval_path(raw_p)
-        assert path == tmp_path / "meeting_raw_asr_eval_2.json"
+        assert allocate_eval_path(raw_p) == tmp_path / "meeting_raw_asr_eval_20261211-143052.json"
 
-    def test_output_override(self, tmp_path: Path):
-        """--output 指定時直接使用該路徑。"""
+    def test_same_second_collision(self, tmp_path: Path, monkeypatch):
+        """同一秒已有同名檔時加 _2。"""
         from pipeline.eval import allocate_eval_path
 
+        monkeypatch.setattr("pipeline.outputs._now", lambda: __import__("datetime").datetime(2026, 12, 11, 14, 30, 52))
+        raw_p = tmp_path / "meeting_raw_asr.json"
+        raw_p.touch()
+        (tmp_path / "meeting_raw_asr_eval_20261211-143052.json").touch()
+        assert allocate_eval_path(raw_p) == tmp_path / "meeting_raw_asr_eval_20261211-143052_2.json"
+
+    def test_output_override(self, tmp_path: Path, monkeypatch):
+        """--output 指定時以該路徑為基底，同樣加時間戳。"""
+        from pipeline.eval import allocate_eval_path
+
+        monkeypatch.setattr("pipeline.outputs._now", lambda: __import__("datetime").datetime(2026, 12, 11, 14, 30, 52))
         raw_p = tmp_path / "meeting_raw_asr.json"
         custom = tmp_path / "my_report.json"
-        path = allocate_eval_path(raw_p, custom)
-        assert path == custom
+        assert allocate_eval_path(raw_p, custom) == tmp_path / "my_report_20261211-143052.json"
 
 
 # ── 主線程審查補充（2026-12-11）─────────────────────────────────────────

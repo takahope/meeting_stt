@@ -980,6 +980,7 @@ def create_app(
         "/api/v1/glossary/terms",
         response_model=GlossaryTermOut,
         status_code=status.HTTP_201_CREATED,
+        responses={409: {"description": "同領域、同語言的標準詞已存在（含已停用）"}},
     )
     def create_glossary_term(
         body: CreateGlossaryTermRequest,
@@ -994,6 +995,13 @@ def create_app(
         created_by = _resolve_actor(x_meeting_user, cfg)
         g_repo = _open_glossary_repo_or_error(cfg)
         try:
+            # add_term 遇唯一鍵衝突只會回傳既有 id，請求內容會被丟掉 → 明確回 409
+            existing = g_repo.get_term_by_canonical(body.canonical_term, dom, body.language)
+            if existing is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"標準詞已存在（id={existing.id}，狀態 {existing.status}）：{body.canonical_term}",
+                )
             term_id = g_repo.add_term(
                 body.canonical_term,
                 dom,
@@ -1030,6 +1038,10 @@ def create_app(
         "/api/v1/glossary/terms/{term_id}/aliases",
         response_model=CreateAliasResponse,
         status_code=status.HTTP_201_CREATED,
+        responses={
+            404: {"description": "標準詞不存在"},
+            409: {"description": "此標準詞下已有相同別名"},
+        },
     )
     def create_glossary_alias(
         term_id: int,
@@ -1047,6 +1059,13 @@ def create_app(
             term = g_repo.get_term(term_id)
             if term is None:
                 raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            # upsert 會累加出現次數、保留舊來源與驗證狀態，與請求不符 → 明確回 409
+            existing_alias = g_repo.get_alias(term_id, body.alias_text)
+            if existing_alias is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"別名已存在（id={existing_alias.id}）：{body.alias_text}",
+                )
             alias_id = g_repo.upsert_alias(
                 term_id,
                 body.alias_text,
@@ -1290,6 +1309,11 @@ def create_app(
     @app.post(
         "/api/v1/jobs/{job_id}/eval",
         response_model=JobEvalResponse,
+        responses={
+            400: {"description": "raw_asr.json 無效或讀取失敗"},
+            404: {"description": "任務不存在"},
+            503: {"description": "已設定詞庫 URL 但無法開啟"},
+        },
     )
     def eval_job(
         job_id: str,
@@ -1301,16 +1325,29 @@ def create_app(
 
         cfg = _resolve_config()
         dom = (body.domain.strip() if body.domain else None) or _effective_domain(cfg)
-        g_repo, j_repo = _open_repos(cfg)
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        # 有設定詞庫 URL 但開不起來時要回報錯誤，不能默默只算 raw 階段（看起來像正確稿沒有詞條）
+        g_repo = (
+            _open_glossary_repo_or_error(cfg, error_status_code=503)
+            if _effective_glossary_url(cfg)
+            else None
+        )
+        j_repo = None
         try:
+            j_repo = open_job_repo(_effective_jobs_db_url(cfg))
             record = j_repo.get_job(job_id)
             if record is None:
                 raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
             raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
 
-            llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
-            transcript_paragraphs: list[str] | None = list(llm_texts.values()) or None
+            # 只有真的跑過 LLM 融合才產出 llm 階段；未融合時存的是規則替換或引擎原文，
+            # 標成 llm 會誤導（舊任務 llm_fusion_applied 為 NULL，狀態未知，也不產出）
+            transcript_paragraphs: list[str] | None = None
+            if record.get("llm_fusion_applied") == 1:
+                llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
+                transcript_paragraphs = list(llm_texts.values()) or None
 
             report = run_eval(
                 raw_asr,
@@ -1355,13 +1392,16 @@ def create_app(
             g_repo = _open_glossary_repo_or_error(cfg, error_status_code=400)
             raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
 
+            from pipeline.raw_asr import _is_chinese  # noqa: PLC0415
+
             report = run_learn_from_reference(
                 raw_asr,
                 body.reference_text,
                 glossary_repo=g_repo,
                 job_repo=j_repo,
                 domain=dom,
-                language=raw_asr.language or "zh",
+                # 詞庫詞條一律存為 zh（與 CLI 一致）；zh-TW、zh_Hant 等變體統一對應
+                language="zh" if _is_chinese(raw_asr.language or "zh") else raw_asr.language,
                 created_by=actor,
                 terms_only=body.terms_only,
                 raw_asr_path=str(raw_asr_path),

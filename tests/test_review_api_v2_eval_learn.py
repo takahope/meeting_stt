@@ -257,6 +257,7 @@ class TestJobEvalLlmDegradedAndErrors:
                 "2": "第二段開始",
                 "1": "第一段報告",
             },
+            fusion_applied=True,
         )
 
         gold_text = "第一段報告 第二段開始 第十段資安署"
@@ -478,6 +479,34 @@ class TestJobLearnReference:
         for s in body["skipped"]:
             assert len(s["wrong_span"]) <= 12
             assert len(s["corrected_span"]) <= 12
+
+
+    def test_learn_reference_zh_variant_language_uses_zh_terms(
+        self, tmp_path: Path, api_client, glossary_db, jobs_db, monkeypatch
+    ):
+        """raw_asr 語言為 zh-TW 時，仍要查 zh 詞庫（與 CLI 一致），否則什麼都學不到。"""
+        monkeypatch.setattr("pipeline.glossary.common_words._common_words_cache", set())
+        g_repo, _ = glossary_db
+        j_repo, _ = jobs_db
+        g_repo.add_term("資安署", "資安", "zh", status="active")
+
+        job_id = "learn-job-zhtw"
+        raw_path = _write_raw_asr_file(
+            tmp_path / "jobs" / job_id,
+            [{"cohere": "今天治安署宣布", "breeze": "今天治安署宣布"}],
+            language="zh-TW",
+        )
+        j_repo.create_job(job_id, "m.m4a", domain_tag="資安", raw_asr_path=str(raw_path))
+
+        resp = api_client.post(
+            f"/api/v1/jobs/{job_id}/learn-reference",
+            json={"reference_text": "今天資安署宣布"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert any(
+            a["alias_text"] == "治安署" and a["canonical_term"] == "資安署"
+            for a in resp.json()["added_aliases"]
+        )
 
 
 # ── Slice 4：learn-reference 的 terms_only、操作者歸屬與錯誤處理 ─────────
@@ -860,3 +889,85 @@ class TestAuthOpenApiAndStaticOrder:
             ).status_code
             == 200
         )
+
+
+# ── 審查修正（2026-12-11）：重複詞條／別名回 409、eval 詞庫錯誤要回報 ─────
+
+
+def test_create_existing_term_returns_409(api_client, glossary_db):
+    g_repo, _ = glossary_db
+    g_repo.add_term("零信任", "資安", "zh", status="deprecated")
+    resp = api_client.post(
+        "/api/v1/glossary/terms",
+        json={"canonical_term": "零信任", "status": "active", "aliases": ["零性任"]},
+    )
+    assert resp.status_code == 409, resp.text
+    t = g_repo.get_term_by_canonical("零信任", "資安", "zh")
+    assert g_repo.get_alias(t.id, "零性任") is None
+
+
+def test_create_existing_alias_returns_409(api_client, glossary_db):
+    g_repo, _ = glossary_db
+    tid = g_repo.add_term("零信任", "資安", "zh", status="active")
+    g_repo.upsert_alias(tid, "零性任", "llm_auto", is_verified=1, created_by="t")
+    resp = api_client.post(
+        f"/api/v1/glossary/terms/{tid}/aliases",
+        json={"alias_text": "零性任", "source": "manual_seed", "is_verified": False},
+    )
+    assert resp.status_code == 409, resp.text
+    a = g_repo.get_alias(tid, "零性任")
+    assert a.source == "llm_auto" and a.occurrence_count == 1
+
+
+def test_eval_reports_broken_glossary(tmp_path: Path, jobs_db, empty_config: Path):
+    """詞庫 URL 有設定但開不起來 → 503，而不是默默回 200。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    j_repo, j_url = jobs_db
+    raw_path = _write_raw_asr_file(tmp_path / "jobs" / "e1", [{"cohere": "資安演練"}])
+    j_repo.create_job("e1", "m.m4a", domain_tag="資安", raw_asr_path=str(raw_path))
+    bad_url = f"sqlite:///{tmp_path / 'no_such_dir' / 'g.db'}"
+    client = TestClient(create_app(
+        glossary_url=bad_url, jobs_db_url=j_url, config_path=empty_config,
+        domain="資安", jobs_base_dir=tmp_path / "jobs",
+    ))
+    resp = client.post("/api/v1/jobs/e1/eval", json={"reference_text": "資安演練"})
+    assert resp.status_code == 503, resp.text
+
+
+@pytest.mark.parametrize("fusion_applied", [False, None])
+def test_eval_omits_llm_stage_without_fusion(tmp_path: Path, api_client, jobs_db, fusion_applied):
+    """未跑 LLM 融合（False）或舊任務狀態未知（None）→ 不產出 llm 階段。"""
+    j_repo, _ = jobs_db
+    raw_path = _write_raw_asr_file(tmp_path / "jobs" / "nf", [{"cohere": "資安演練"}])
+    j_repo.create_job("nf", "m.m4a", domain_tag="資安", raw_asr_path=str(raw_path))
+    j_repo.update_llm_corrected_text("nf", {"1": "資安演練"}, fusion_applied=fusion_applied)
+    resp = api_client.post("/api/v1/jobs/nf/eval", json={"reference_text": "資安演練"})
+    assert resp.status_code == 200, resp.text
+    assert "llm" not in [st["stage"] for st in resp.json()["stages"]]
+
+
+def test_migration_003_adds_fusion_flag_to_existing_db(tmp_path: Path):
+    """既有只跑過 001/002 的 jobs DB，開啟時會補上 llm_fusion_applied 欄位（舊任務為 NULL）。"""
+    import sqlite3
+
+    from pipeline.glossary.repo import _MIGRATIONS_DIR, _split_sql, open_job_repo
+
+    db = tmp_path / "old_jobs.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMP)")
+    for name in ("001_jobs.sql", "002_alias_observations.sql"):
+        for stmt in _split_sql((_MIGRATIONS_DIR / "local" / name).read_text(encoding="utf-8")):
+            conn.execute(stmt)
+        conn.execute("INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", (name,))
+    conn.execute("INSERT INTO transcription_jobs (job_id, audio_uri) VALUES ('old', 'm.m4a')")
+    conn.commit(); conn.close()
+
+    repo = open_job_repo(f"sqlite:///{db}")
+    record = repo.get_job("old")
+    repo.update_llm_corrected_text("old", {"1": "x"}, fusion_applied=True)
+    updated = repo.get_job("old")
+    repo.close()
+    assert "llm_fusion_applied" in record and record["llm_fusion_applied"] is None
+    assert updated["llm_fusion_applied"] == 1

@@ -1801,6 +1801,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "同領域、同語言的標準詞已存在（含已停用）"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1871,6 +1874,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "404": {
+            "description": "標準詞不存在"
+          },
+          "409": {
+            "description": "此標準詞下已有相同別名"
           },
           "422": {
             "content": {
@@ -2233,6 +2242,12 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "description": "raw_asr.json 無效或讀取失敗"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2242,6 +2257,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "已設定詞庫 URL 但無法開啟"
           }
         },
         "security": [

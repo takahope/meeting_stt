@@ -533,6 +533,13 @@ def _cmd_apply_review(args: Namespace, use_json: bool) -> int:
                     term.id, alias_text, "manual", is_verified=1,
                     created_by=getattr(args, "user", None) or "system",
                 )
+            # 改掛：同領域其他詞條下同字的未驗證別名一併移除，否則會一直出現在待審清單
+            for other in repo.list_terms(domain_tag=args.domain, language=args.language):
+                if other.id == term.id:
+                    continue
+                stale = repo.get_alias(other.id, alias_text)
+                if stale is not None and not stale.is_verified:
+                    repo.delete_alias(stale.id)
             verified.append({"alias": alias_text, "term": canonical})
     finally:
         repo.close()

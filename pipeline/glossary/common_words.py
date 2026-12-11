@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -78,6 +79,9 @@ def _download_file(url: str, dest: Path) -> None:
 
 # 全域快取（None = 未嘗試；set = 已載入；"unavailable" = 失敗）
 _common_words_cache: set[str] | None | str = None
+# 上次載入失敗的時間（time.monotonic）；冷卻期內不重試，避免每個請求都卡在下載
+_common_words_failed_at: float | None = None
+_COMMON_WORDS_RETRY_SECONDS = 300.0
 
 
 def _load_common_words(
@@ -143,12 +147,21 @@ def _get_common_words(
     if dict_dir is not None or downloader is not None or expected_hashes is not None:
         return _load_common_words(dict_dir=dict_dir, downloader=downloader, expected_hashes=expected_hashes)
 
-    if _common_words_cache is None:
-        result = _load_common_words()
-        _common_words_cache = result if result is not None else "unavailable"
-    if _common_words_cache == "unavailable":
+    global _common_words_failed_at
+    if isinstance(_common_words_cache, set):
+        return _common_words_cache
+    # 失敗不永久快取：長駐的 meeting serve 遇到一次網路抖動後，冷卻期過了就重試
+    if _common_words_failed_at is not None and (
+        time.monotonic() - _common_words_failed_at < _COMMON_WORDS_RETRY_SECONDS
+    ):
         return None
-    return _common_words_cache  # type: ignore[return-value]
+    result = _load_common_words()
+    if result is None:
+        _common_words_failed_at = time.monotonic()
+        return None
+    _common_words_cache = result
+    _common_words_failed_at = None
+    return result
 
 
 def is_common_word(

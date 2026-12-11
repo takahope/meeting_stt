@@ -885,7 +885,7 @@ def _persist(
     corrected_texts: dict[str, str] = {
         str(r.segment_id): r.corrected_text for r in results
     }
-    job_repo.update_llm_corrected_text(job_id, corrected_texts)
+    job_repo.update_llm_corrected_text(job_id, corrected_texts, fusion_applied=True)
 
     # 2. 寫入 correction_logs
     for sr in results:

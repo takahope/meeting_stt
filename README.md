@@ -268,7 +268,7 @@ meeting learn raw_asr.json \
 
 #### 審查待審別名（附上下文）
 
-有待審別名時，會在 raw_asr.json 同目錄產生 `<名稱>_alias_review.md`（已存在則加 `_2`、`_3`，不覆蓋；也可用 `--review-output` 指定）。每筆附上：
+有待審別名時，會在 raw_asr.json 同目錄產生 `<名稱>_alias_review_YYYYMMDD-HHMMSS.md`（檔名自帶本機時間，同一秒重複再加 `_2`，不覆蓋；也可用 `--review-output` 指定基底檔名，同樣會加時間戳）。實際路徑會印在 stderr，`--json` 時在 `review_path`。每筆附上：
 
 - 誤聽在原始轉錄中前後 10 秒的內容（誤聽處以粗體標示）
 - 正確稿同一段的內容（正確稿是 SRT 時；會在附近時段找文字最像的一段，正確稿時間軸有偏移也對得上）
@@ -276,7 +276,7 @@ meeting learn raw_asr.json \
 勾選要確認的項目（`[x]`、`[X]`、全形 `[Ｘ]` 都可以），也可以直接改寫箭頭右側的詞條，然後執行：
 
 ```bash
-meeting glossary --url $G --domain 資安 apply-review 會議_alias_review.md
+meeting glossary --url $G --domain 資安 apply-review 會議_alias_review_20261211-143052.md
 ```
 
 勾選項目會設為已驗證；改寫成其他既有詞條時，別名會改掛到該詞條；改寫成不存在的詞條則略過並提示先 `meeting glossary add`。審查檔含會議內容，只存在本機（`*_alias_review.md` 已列入 .gitignore）。
@@ -327,9 +327,9 @@ meeting eval raw_asr.json --reference gold.txt --glossary-url $G --domain 資安
 | `--transcript X_transcript.md` | LLM 校正逐字稿（選填；有才新增 `llm` 量測階段） |
 | `--job-id UUID` | 從 jobs DB 讀取 LLM 校正稿（與 `--transcript` 二選一） |
 | `--json` | stdout 只輸出 JSON；`report_path` 欄位指向報告檔 |
-| `--output PATH` | 指定報告輸出路徑（預設：`<raw_asr_stem>_eval.json`） |
+| `--output PATH` | 指定報告基底路徑（預設：`<raw_asr_stem>_eval.json`；實際檔名會加 `_YYYYMMDD-HHMMSS`） |
 
-量測結果報告寫入 `<stem>_eval.json`（不覆寫既有檔案；第二次起加 `_eval_2.json`...）。
+量測結果報告寫入 `<stem>_eval_YYYYMMDD-HHMMSS.json`（檔名自帶本機時間，同一秒重複再加 `_2`，不覆寫既有檔案）。實際路徑會印在 stderr，`--json` 時在 `report_path`。
 報告包含：
 
 - **CER**（字元錯誤率，以 difflib 近似值計算）

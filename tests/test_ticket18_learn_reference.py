@@ -881,3 +881,91 @@ def test_alias_with_leading_filler_is_skipped(tmp_path):
     r = run_learn_from_reference(raw, "今天資安署來函", g, j, **kw)
     g.close(); j.close()
     assert all(a.alias_text != "啊治安署" for a in r.added_aliases)
+
+
+# ── 審查修正（2026-12-11）：英文詞條、語言變體、詞典失敗重試 ──────────────
+
+
+def test_english_term_learned_despite_normalization(tmp_path):
+    """詞條 SoIC 經正規化成 soic 仍要對得上，且別名掛回原詞條 SoIC。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    g.add_term("SoIC", "general", "zh", status="active")
+    raw = _raw(tmp_path, {"cohere": "評估搜艾西封裝"}, "a")
+    r = run_learn_from_reference(raw, "評估SoIC封裝", g, j, **kw)
+    g.close(); j.close()
+    assert [(a.alias_text, a.canonical_term) for a in r.added_aliases] == [("搜艾西", "SoIC")]
+
+
+def test_common_words_failure_retried_after_cooldown(monkeypatch):
+    """詞典載入失敗不永久快取：冷卻期內回 None，過了冷卻期會重試。"""
+    import pipeline.glossary.common_words as cw
+
+    calls = []
+    results = iter([None, {"治安"}])
+    monkeypatch.setattr(cw, "_common_words_cache", None)
+    monkeypatch.setattr(cw, "_common_words_failed_at", None)
+    monkeypatch.setattr(cw, "_load_common_words", lambda **_: calls.append(1) or next(results))
+    now = [1000.0]
+    monkeypatch.setattr(cw.time, "monotonic", lambda: now[0])
+
+    assert cw._get_common_words() is None
+    assert cw._get_common_words() is None  # 冷卻期內不重試
+    assert len(calls) == 1
+    now[0] += cw._COMMON_WORDS_RETRY_SECONDS + 1
+    assert cw._get_common_words() == {"治安"}
+    assert cw._get_common_words() == {"治安"}
+    assert len(calls) == 2
+
+
+def test_deprecated_term_is_not_learned(tmp_path):
+    """已停用的詞條不再收集別名。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    t = g.get_term_by_canonical("資安署", "general", "zh")
+    g.set_term_status(t.id, "deprecated")
+    raw = _raw(tmp_path, {"cohere": "治安署宣布", "breeze": "治安署宣布"}, "a")
+    r = run_learn_from_reference(raw, "資安署宣布", g, j, **kw)
+    alias = g.get_alias(t.id, "治安署")
+    g.close(); j.close()
+    assert r.added_aliases == [] and r.promoted == []
+    assert alias is None
+
+
+def test_wrong_span_over_12_chars_is_skipped():
+    """wrong 一側超過 12 字也要跳過（共享詞庫不存長片段）。"""
+    from pipeline.glossary.learn import LearnReport, _filter_pair
+
+    report = LearnReport(job_id="", transcript_path="")
+    assert _filter_pair("甲乙丙丁戊己庚辛壬癸子丑寅", "甲乙丙丁戊己庚辛壬癸子丑", report)
+    assert "原文超過" in report.skipped[-1].reason
+
+
+def test_cli_review_output_gets_timestamp_and_keeps_existing(tmp_path, monkeypatch):
+    """--review-output 指定的基底檔名會加時間戳；既有同名檔不被動到。"""
+    from datetime import datetime
+    import unittest.mock as mock
+
+    from pipeline.cli import main
+
+    monkeypatch.setattr("pipeline.outputs._now", lambda: datetime(2026, 12, 11, 9, 5, 7))
+    raw_asr_path = _make_raw_asr_json(tmp_path, {"cohere": "治安署宣布"})
+    gold = tmp_path / "gold.txt"
+    gold.write_text("資安署宣布", encoding="utf-8")
+    g_url = f"sqlite:///{tmp_path / 'g.db'}"
+    from pipeline.glossary.repo import open_glossary_repo
+    g = open_glossary_repo(g_url); g.add_term("資安署", "general", "zh", status="active"); g.close()
+    existing = tmp_path / "review.md"
+    existing.write_text("原內容", encoding="utf-8")
+    dicts = tmp_path / "dicts"; dicts.mkdir()
+    with mock.patch.dict(os.environ, {"MEETING_DICT_DIR": str(dicts)}):
+        rc = main([
+            "learn", str(raw_asr_path), "--reference", str(gold),
+            "--review-output", str(existing), "--domain", "general",
+            "--glossary-url", g_url, "--jobs-db", f"sqlite:///{tmp_path / 'j.db'}",
+        ])
+    assert rc == 0
+    assert existing.read_text(encoding="utf-8") == "原內容"
+    assert (tmp_path / "review_20261211-090507.md").exists()

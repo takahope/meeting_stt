@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import json
 import os
 import unittest.mock as mock
@@ -260,22 +261,25 @@ def _learn(raw, gold, g_url, j_url, dicts, *extra):
     return rc, out.getvalue(), err.getvalue()
 
 
-def test_learn_reference_writes_review_file_without_overwrite(tmp_path):
+def test_learn_reference_writes_review_file_without_overwrite(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    monkeypatch.setattr("pipeline.outputs._now", lambda: datetime(2026, 12, 11, 14, 30, 52))
     raw, gold, g_url, j_url, dicts = _learn_env(tmp_path)
     rc, _, err = _learn(raw, gold, g_url, j_url, dicts)
-    review = tmp_path / "m_alias_review.md"
+    review = tmp_path / "m_alias_review_20261211-143052.md"
     assert rc == 0 and review.exists()
     assert "**自通安全**" in review.read_text(encoding="utf-8")
     assert str(review) in err
-    _learn(raw, gold, g_url, j_url, dicts)
-    assert (tmp_path / "m_alias_review_2.md").exists()
+    _learn(raw, gold, g_url, j_url, dicts)  # 同一秒重跑 → 加 _2
+    assert (tmp_path / "m_alias_review_20261211-143052_2.md").exists()
 
 
 def test_learn_reference_json_has_path_but_no_context(tmp_path):
     raw, gold, g_url, j_url, dicts = _learn_env(tmp_path)
     rc, out, _ = _learn(raw, gold, g_url, j_url, dicts, "--json")
     obj = json.loads(out)
-    assert obj["review_path"].endswith("m_alias_review.md")
+    assert re.search(r"m_alias_review_\d{8}-\d{6}\.md$", obj["review_path"])
     assert "很重要" not in out
 
 
@@ -302,3 +306,21 @@ def test_gold_context_follows_text_when_srt_time_drifts():
     ctx = gold_context(srt, 60.0, hint="今天說明自通安全管理辦法")
     assert "資通安全管理辦法" in ctx
     assert "開場白" not in ctx
+
+
+def test_apply_review_reattach_removes_stale_unverified_alias(tmp_path):
+    """把右側詞條改寫成另一個詞條 → 舊詞條下同字的未驗證別名要移除。"""
+    from pipeline.glossary.repo import open_glossary_repo
+
+    url = _glossary(tmp_path)
+    f = tmp_path / "r.md"
+    f.write_text("- [x] 自通安全 → 數發部\n", encoding="utf-8")
+    rc, _ = _apply(url, f)
+    g = open_glossary_repo(url)
+    old = g.get_term_by_canonical("資通安全", "資安", "zh")
+    new = g.get_term_by_canonical("數發部", "資安", "zh")
+    stale, moved = g.get_alias(old.id, "自通安全"), g.get_alias(new.id, "自通安全")
+    g.close()
+    assert rc == 0
+    assert stale is None
+    assert moved is not None and moved.is_verified == 1

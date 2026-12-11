@@ -686,6 +686,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             job_repo.update_llm_corrected_text(
                 job_id,
                 {str(k): v for k, v in fused_texts.items()},
+                fusion_applied=fusion_result is not None,
             )
         except Exception:
             pass
@@ -793,16 +794,15 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 # ── learn 子指令 ─────────────────────────────────────────────────────────────
 
 
-def _allocate_review_path(raw_asr_path: Path) -> Path:
-    """<stem>_alias_review.md、_2、_3…，不覆蓋既有檔。"""
+def _allocate_review_path(raw_asr_path: Path, explicit: "Path | None" = None) -> Path:
+    """審查檔路徑：<stem>_alias_review_<時間戳>.md（或 --review-output 加時間戳），不覆蓋既有檔。"""
+    from pipeline.outputs import timestamped_path  # noqa: PLC0415
+
+    if explicit is not None:
+        return timestamped_path(Path(explicit))
     name = raw_asr_path.name
     stem = name[: -len("_raw_asr.json")] if name.endswith("_raw_asr.json") else raw_asr_path.stem
-    candidate = raw_asr_path.with_name(f"{stem}_alias_review.md")
-    n = 2
-    while candidate.exists():
-        candidate = raw_asr_path.with_name(f"{stem}_alias_review_{n}.md")
-        n += 1
-    return candidate
+    return timestamped_path(raw_asr_path.with_name(f"{stem}_alias_review.md"))
 
 
 def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.ArgumentParser":  # type: ignore[type-arg]
@@ -833,7 +833,7 @@ def _build_learn_parser(sub: "argparse._SubParsersAction") -> "argparse.Argument
         "--review-output",
         type=Path,
         metavar="PATH",
-        help="（搭配 --reference）待審別名審查檔路徑（預設 raw_asr 同目錄 <stem>_alias_review.md，不覆蓋）",
+        help="（搭配 --reference）待審別名審查檔路徑（預設 raw_asr 同目錄 <stem>_alias_review.md；檔名自動加 _YYYYMMDD-HHMMSS，不覆蓋）",
     )
     p.add_argument(
         "--json",
@@ -990,7 +990,7 @@ def _run_learn(args: "argparse.Namespace", parser: "argparse.ArgumentParser") ->
         if ref_report.pending:
             from pipeline.glossary.review import render_review  # noqa: PLC0415
 
-            review_path = getattr(args, "review_output", None) or _allocate_review_path(input_path)
+            review_path = _allocate_review_path(input_path, getattr(args, "review_output", None))
             review_path.write_text(
                 render_review(ref_report.pending, raw_asr, gold_text), encoding="utf-8"
             )
@@ -1388,7 +1388,7 @@ def _build_eval_parser(sub: "argparse._SubParsersAction") -> "argparse.ArgumentP
         "--output",
         type=Path,
         metavar="PATH",
-        help="指定輸出路徑（預設：raw_asr.json 同目錄 <stem>_eval.json）",
+        help="指定輸出路徑（預設：raw_asr.json 同目錄 <stem>_eval.json；檔名自動加 _YYYYMMDD-HHMMSS，不覆寫）",
     )
     return p
 
@@ -1468,7 +1468,13 @@ def _run_eval(args: "argparse.Namespace", parser: "argparse.ArgumentParser") -> 
             job_repo = open_job_repo(jobs_db)
             # 讀取 llm_corrected_text
             job_record = job_repo.get_job(explicit_job_id)
-            if job_record is not None:
+            if job_record is not None and job_record.get("llm_fusion_applied") != 1:
+                if not getattr(args, "json_output", False):
+                    print(
+                        f"警告：任務 {explicit_job_id} 沒有 LLM 融合紀錄，不量測 llm 階段",
+                        file=sys.stderr,
+                    )
+            elif job_record is not None:
                 llm_raw = job_record.get("llm_corrected_text")
                 if llm_raw:
                     import json as _json  # noqa: PLC0415
