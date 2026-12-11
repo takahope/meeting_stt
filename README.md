@@ -140,6 +140,7 @@ meeting transcribe meeting.m4a [選項]
 | `qwen3` | `mlx-community/Qwen3-ASR-1.7B-bf16` | `Qwen/Qwen3-ASR-1.7B-hf` | 吃詞庫提示詞；無逐字時間 |
 | `whisper` | `mlx-community/whisper-large-v3-turbo` | — | 備用 |
 
+- Cohere 與 Qwen3 常輸出簡體。讀入 `raw_asr.json` 時會統一以 OpenCC `s2tw` 轉成繁體，只轉字形、不改用詞：「数据中心」會轉成「數據中心」，不會被改寫成「資料中心」。詞庫的規則式替換因此對三個引擎都有效。`raw_asr.json` 檔案本身保留引擎原始輸出。
 - `--timing-engine ENGINE`：字幕時間軸以哪個引擎的逐字時間為準，預設 `cohere`。該引擎沒有逐字時間時，會改用按字數比例分配。
 - `--engine-concurrency N`：Mac 上同時跑幾個引擎，預設 `3`（實測比依序執行快約 37%）。記憶體吃緊時設 `1`。
 - `--asr-prompts asr_prompts.json`：指定提示詞檔；沒指定但有詞庫時會自動由詞庫編譯（見[第 4 節](#4-詞庫錯字修正學習)）。
@@ -165,7 +166,7 @@ LLM 有兩個用途，可以各自指定 Provider：
 
 | Provider 規格 | 位置 | 說明 |
 |---|---|---|
-| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` |
+| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` ；預設關閉思考模式（`MEETING_LLM_THINKING=on` 可開啟） |
 | `openai-compat:http://localhost:8080/v1` | 視網址而定 | 任何 OpenAI 相容 API（自架的 llama-server、vLLM 等） |
 | `agy`、`agy:<model>` | 雲端 | Antigravity CLI |
 | `claude` | 雲端 | Claude Code CLI（`claude -p`） |
@@ -184,6 +185,8 @@ meeting transcribe meeting.m4a \
 - **聽不清楚的地方**：LLM 會標成 `[?]`，數量會列在比對報告裡，方便你回頭聽。
 
 ### 隱私開關（`--local-only`）
+
+**思考模式**：Qwen 系列本機模型預設會先輸出一段推理再作答。實測 2.5 小時錄音的融合校正，思考開啟約 58 分鐘、關閉約 11.5 分鐘，專業詞命中率相同（97.4%），因此 `local:` 預設關閉；需要時設環境變數 `MEETING_LLM_THINKING=on`。
 
 加上 `--local-only`（或設定檔 `privacy = "local-only"`）後，所有雲端 Provider 都會被拒絕（結束碼 2，且不會建立任何輸出）。校正與總結都只能用 `local:` 或本機的 `openai-compat:`。機密會議請一律加上。
 
@@ -212,7 +215,16 @@ meeting glossary --url $G --domain 資安 list                     # 列出詞�
 meeting glossary --url $G --domain 資安 add --term SoIC --description "台積電先進封裝"  # 手動新增
 meeting glossary --url $G --domain 資安 stats                    # 統計
 meeting glossary --url $G revoke --by kih --since 2026-12-01 --dry-run             # 撤銷某人自動學到的別名（先試跑）
+
+# 人工確認
+meeting glossary --url $G --domain 資安 list --pending           # 列出待確認：candidate 詞條、未驗證別名
+meeting glossary --url $G --domain 資安 verify-alias 治安署       # 把別名升為已驗證（之後會觸發規則式替換）
+meeting glossary --url $G --domain 資安 verify-alias 治安 --term 資安  # 同一別名對應多個詞時用 --term 指定
+meeting glossary --url $G --domain 資安 unverify-alias 自然            # 取消驗證（發現會誤改正常用語時；別名保留但不再替換）
+meeting glossary --url $G --domain 資安 promote SoIC             # candidate → active（之後 LLM 校正時看得到）
 ```
+
+`candidate` 詞條只會進 ASR 提示詞，LLM 校正的候選詞只取 `active` 詞條；確認無誤後用 `promote` 升格。
 
 種子 CSV 格式：`canonical_term,description,aliases`，多個別名以 `|` 分隔。
 
@@ -239,6 +251,96 @@ meeting glossary --url $G revoke --by kih --since 2026-12-01 --dry-run          
 - **對齊到既有標準詞**：若你的修改落在詞庫裡某個標準詞上，會自動擴成整個詞來學，不會只學到半個詞。
 - **太短的新詞不自動學**：沒有對應的既有標準詞、而且只是 2 個中文字的修改，不會自動建檔，以免誤改其他句子（例如把「手機和電腦」改成「手稽核電腦」）。這類詞請用 `meeting glossary add` 手動新增。
 - **重跑沒關係**：同一份定稿重跑 `learn` 不會重複寫入。
+
+### 用正確稿學習（--reference）
+
+若你有一份人工確認的正確逐字稿（gold），除了量測外，還可以讓詞庫自動從各引擎的「誤聽」中挖別名：
+
+```bash
+meeting learn raw_asr.json \
+  --reference gold.txt \
+  --glossary-url $G \
+  --domain 資安
+```
+
+這個指令會：
+1. 以正規化後的 gold 文字為基準，逐引擎做字元 diff，找出各引擎的誤聽片段。
+2. 只學「正確寫法是詞庫既有詞條」的差異，寫入別名（`is_verified=0`，來源標記 `reference_diff`）。口語、虛詞、數字寫法（一六五 vs 165）、多吃了周邊字的片段（「這個治安」→「資安」）等其他差異一律跳過，也不會自動建立新詞條；新詞請用 `meeting glossary add` 手動新增。
+3. 在本機觀察紀錄中記錄每個別名被哪個引擎、哪份 gold 見到過。
+4. 若同一別名在同一份 gold 被 ≥ 2 個引擎誤聽，**或**在 ≥ 2 份不同 gold 見到，則自動升級（`is_verified=1`）。
+
+#### 審查待審別名（附上下文）
+
+有待審別名時，會在 raw_asr.json 同目錄產生 `<名稱>_alias_review_YYYYMMDD-HHMMSS.md`（檔名自帶本機時間，同一秒重複再加 `_2`，不覆蓋；也可用 `--review-output` 指定基底檔名，同樣會加時間戳）。實際路徑會印在 stderr，`--json` 時在 `review_path`。每筆附上：
+
+- 誤聽在原始轉錄中前後 10 秒的內容（誤聽處以粗體標示）
+- 正確稿同一段的內容（正確稿是 SRT 時；會在附近時段找文字最像的一段，正確稿時間軸有偏移也對得上）
+
+勾選要確認的項目（`[x]`、`[X]`、全形 `[Ｘ]` 都可以），也可以直接改寫箭頭右側的詞條，然後執行：
+
+```bash
+meeting glossary --url $G --domain 資安 apply-review 會議_alias_review_20261211-143052.md
+```
+
+勾選項目會設為已驗證；改寫成其他既有詞條時，別名會改掛到該詞條；改寫成不存在的詞條則略過並提示先 `meeting glossary add`。審查檔含會議內容，只存在本機（`*_alias_review.md` 已列入 .gitignore）。
+
+#### 自動升級守門規則
+
+以下任一條件成立時，不自動升級（留待人工 `verify-alias`）：
+
+| 原因碼 | 說明 |
+|---|---|
+| `in_reference` | 別名本身在正確稿裡被正常使用（例如「資訊安全」），替換會誤改正確內容 |
+| `too_short` | 別名長度 ≤ 2 字（單字或兩字組合，邊界不可靠） |
+| `common_word` | 別名在常見詞詞典中（見下方） |
+| `dict_unavailable` | 詞典下載失敗或雜湊不符（網路問題時） |
+| `not_enough_observations` | 目前只有 1 個引擎 × 1 份 gold |
+
+#### 常見詞詞典
+
+詞典來源（MIT 授權）：
+
+| 檔案 | 來源 |
+|---|---|
+| `dict.txt.big` | [fxsjy/jieba](https://github.com/fxsjy/jieba)（固定 commit） |
+| `dict.txt` | [ldkrsi/jieba-zh_TW](https://github.com/ldkrsi/jieba-zh_TW)（固定 commit） |
+
+首次執行時自動下載到 `~/.cache/meeting_stt/dicts/`（可用環境變數 `MEETING_DICT_DIR` 覆寫）；
+下載後以 sha256 驗證，不合則視為不可用（報告中以 `dict_unavailable` 標記）。
+
+#### --terms-only 旗標
+
+若正確稿非逐字稿（例如摘要），加 `--terms-only` 額外要求誤聽和正確寫法音韻相近。
+
+### 用正確稿量測
+
+若你有一份人工確認的正確逐字稿（gold），可以用 `meeting eval` 量測各轉錄引擎的字元錯誤率（CER）與詞庫專業詞命中率：
+
+```bash
+meeting eval raw_asr.json --reference gold.txt --glossary-url $G --domain 資安
+```
+
+各旗標：
+
+| 旗標 | 說明 |
+|---|---|
+| `--reference GOLD.txt` | 人工確認的正確逐字稿（必填） |
+| `--glossary-url URL` | 詞庫 DB（選填；有才計算命中率） |
+| `--domain TAG` | 詞庫領域（預設：資安） |
+| `--transcript X_transcript.md` | LLM 校正逐字稿（選填；有才新增 `llm` 量測階段） |
+| `--job-id UUID` | 從 jobs DB 讀取 LLM 校正稿（與 `--transcript` 二選一） |
+| `--json` | stdout 只輸出 JSON；`report_path` 欄位指向報告檔 |
+| `--output PATH` | 指定報告基底路徑（預設：`<raw_asr_stem>_eval.json`；實際檔名會加 `_YYYYMMDD-HHMMSS`） |
+
+量測結果報告寫入 `<stem>_eval_YYYYMMDD-HHMMSS.json`（檔名自帶本機時間，同一秒重複再加 `_2`，不覆寫既有檔案）。實際路徑會印在 stderr，`--json` 時在 `report_path`。
+報告包含：
+
+- **CER**（字元錯誤率，以 difflib 近似值計算）
+- **term_hit_rate**（詞庫標準詞命中率）
+- **missed_terms**（漏詞清單，含假設文字對應片段）
+- **rule_overcorrections**（規則替換誤改，僅 `rule:*` 階段）
+
+報告設計原則：所有字元片段長度 ≤ 12 字，不含任何完整逐字稿段落。
 
 ### 下次轉錄時帶入詞庫
 
@@ -331,16 +433,36 @@ pip install -e ".[serve]"
 meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 ```
 
+### 啟動選項與安全設定
+
+- **跨來源資源共享（CORS）**：預設自動放行本機回環來源（`http`/`https` 的 `localhost`、`127.0.0.1`、`[::1]` 任意埠號）；需要放行區網或特定前端網域時，可用 `--cors-origins https://review.lan:8443` 或環境變數 `MEETING_CORS_ORIGINS`（逗號分隔）擴充，絕不預設開放萬用字元 `*`。
+- **靜態前端託管（`--static-dir`）**：指定打包後的前端目錄（例如 `--static-dir ./dist`）即可由同一服務同時提供 API 與網頁，非 `/api/...` 找不到實體檔時自動回退至 `index.html`（支援單頁應用路由）。若目錄不存在，服務會在啟動前以結束碼 `2` 拒絕啟動。
+- **Bearer 認證（`SERVICE_API_KEY`）**：對區網開放（例如 `--host 0.0.0.0`）時必須設定 `SERVICE_API_KEY`（未設定將以結束碼 `2` 拒絕啟動）；啟用後除 `/health` 外，所有 `/api/v1/...` 端點均強制驗證 `Authorization: Bearer <key>`。
+- **操作者歸屬（`X-Meeting-User`）**：所有寫入類端點（建立任務、送出人工定稿、參考稿學習、手動新增標準詞與別名）皆接受選填請求標頭 `X-Meeting-User`（會自動修剪空白、過濾控制字元並限制長度 ≤ 64 字元），解析優先序為 `X-Meeting-User` → 設定檔 `user` → `"system"`。
+- **靜態 OpenAPI 契約**：鎖定版控的 OpenAPI 3.1 規格位於 [`docs/api/openapi.json`](docs/api/openapi.json)，受自動化測試保護與程式即時產生的契約完全同步，可供前端型別產生與介面設計直接對齊。
+
+### 端點一覽
+
 | 方法 | 路徑 | 用途 |
 |---|---|---|
-| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（同 `import-raw`） |
-| `GET` | `/api/v1/jobs/{id}` | 任務狀態與輸出路徑 |
-| `GET` | `/api/v1/jobs/{id}/segments` | 逐段：各引擎原文、校正稿、套用的修正 |
-| `PUT` | `/api/v1/jobs/{id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），效果與 `meeting learn` 完全相同 |
-| `GET` | `/api/v1/glossary/terms?domain=&status=&q=` | 查詢詞庫（`q` 也比對別名） |
-| `GET` | `/health` | 健康檢查 |
-
-要對區網開放（`--host 0.0.0.0`）時必須設定 `SERVICE_API_KEY`，所有請求都要帶 `Authorization: Bearer <key>`；沒設定就拒絕啟動。
+| `GET` | `/health` | 健康檢查（唯一免認證端點） |
+| `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`limit`、`offset`，含 `available_files` 且遮蔽敏感內容） |
+| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
+| `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容） |
+| `GET` | `/api/v1/jobs/{job_id}/files/{kind}` | 白名單產物線上預覽（預設 `inline`）或下載（`?download=true`）；`kind` 限 `srt`、`transcript`、`ensemble_report`、`summary`、`raw_asr`、`transcript_docx`、`ensemble_report_docx`、`summary_docx` |
+| `GET` | `/api/v1/jobs/{job_id}/segments` | 逐段檢視各引擎原文（轉繁體）、LLM 校正稿與套用修正 |
+| `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習 |
+| `POST` | `/api/v1/jobs/{job_id}/eval` | 貼上正確稿執行唯讀評測（回傳各階段 CER、標準詞命中率、漏詞與規則誤改，不寫入磁碟或詞庫） |
+| `POST` | `/api/v1/jobs/{job_id}/learn-reference` | 貼上正確稿（可選 `terms_only`）從各引擎初稿挖掘既有標準詞的誤聽別名 |
+| `GET` | `/api/v1/glossary/terms` | 查詢詞庫標準詞與別名明細（支援 `domain`、`language`（預設 `zh`）、`status`、`q` 與 `pending=true` 待審篩選） |
+| `GET` | `/api/v1/glossary/stats` | 查詢詞庫整體或分領域統計（標準詞數、啟用／候選數、別名數、已驗證數與領域清單） |
+| `POST` | `/api/v1/glossary/terms` | 手動新增標準詞（自動計算拼音，可附帶初始已驗證別名） |
+| `POST` | `/api/v1/glossary/terms/{term_id}/aliases` | 為既有標準詞手動新增單筆誤聽別名 |
+| `POST` | `/api/v1/glossary/terms/{term_id}/aliases/verify` | 人工確認單筆誤聽別名為已驗證 |
+| `POST` | `/api/v1/glossary/terms/{term_id}/aliases/unverify` | 取消單筆誤聽別名的驗證（保留別名，不再替換） |
+| `DELETE` | `/api/v1/glossary/aliases/{alias_id}` | 單筆駁回並刪除誤聽別名 |
+| `PATCH` | `/api/v1/glossary/terms/{term_id}/status` | 變更標準詞狀態（`active` / `candidate` / `deprecated`，已廢棄不可復原） |
+| `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽） |
 
 ---
 

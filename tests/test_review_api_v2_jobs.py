@@ -1,0 +1,529 @@
+"""HTTP 審閱 API v2 測試套件（工單 02：歷史任務列表、建單增強與產物白名單預覽下載）。"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def jobs_db(tmp_path: Path):
+    """建立暫存本機任務 SQLite DB，回傳 (repo, url, db_path)。"""
+    from pipeline.glossary.repo import open_job_repo
+
+    db = tmp_path / "jobs.db"
+    url = f"sqlite:///{db}"
+    repo = open_job_repo(url)
+    yield repo, url, db
+    repo.close()
+
+
+# ── Slice 1：JobRepo.list_jobs ────────────────────────────────────────────
+
+
+def test_job_repo_list_jobs_ordering_filter_and_pagination(jobs_db):
+    """JobRepo.list_jobs 應依建立時間與插入順序降序排列、支援篩選與分頁並回傳正確 total。"""
+    repo, _, db_path = jobs_db
+
+    # 空庫應回傳 ([], 0)
+    assert repo.list_jobs() == ([], 0)
+
+    repo.create_job("job-1", audio_uri="a.m4a", domain_tag="資安")
+    repo.create_job("job-2", audio_uri="b.m4a", domain_tag="生醫")
+    repo.create_job("job-3", audio_uri="c.m4a", domain_tag="資安")
+    repo.update_job_status("job-3", "done")
+
+    # 調整 created_at 讓 job-2 時間最新、job-1 與 job-3 同秒以驗證 rowid DESC
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("UPDATE transcription_jobs SET created_at='2026-12-10 10:00:00' WHERE job_id IN ('job-1', 'job-3')")
+    conn.execute("UPDATE transcription_jobs SET created_at='2026-12-11 10:00:00' WHERE job_id='job-2'")
+    conn.commit()
+    conn.close()
+
+    # 預設降序：job-2（時間最新）→ job-3（同秒較後插入）→ job-1
+    rows, total = repo.list_jobs()
+    assert total == 3
+    assert [r["job_id"] for r in rows] == ["job-2", "job-3", "job-1"]
+
+    # 分頁：limit=1, offset=1 仍應回傳 total=3
+    page, page_total = repo.list_jobs(limit=1, offset=1)
+    assert page_total == 3
+    assert [r["job_id"] for r in page] == ["job-3"]
+
+    # 依狀態與領域篩選
+    filtered, filtered_total = repo.list_jobs(status="done", domain_tag="資安")
+    assert filtered_total == 1
+    assert [r["job_id"] for r in filtered] == ["job-3"]
+
+
+# ── Slice 2：GET /api/v1/jobs 與 GET /api/v1/jobs/{job_id} ────────────────
+
+
+@pytest.fixture
+def glossary_db(tmp_path: Path):
+    """建立暫存共用詞庫 SQLite DB，回傳 (repo, url)。"""
+    from pipeline.glossary.repo import open_glossary_repo
+
+    db = tmp_path / "glossary.db"
+    url = f"sqlite:///{db}"
+    repo = open_glossary_repo(url)
+    yield repo, url
+    repo.close()
+
+
+@pytest.fixture
+def api_client(tmp_path: Path, glossary_db, jobs_db):
+    """建立隔離設定檔的 TestClient。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    empty_config = tmp_path / "empty_config.toml"
+    empty_config.write_text("", encoding="utf-8")
+
+    _, g_url = glossary_db
+    _, j_url, _ = jobs_db
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=empty_config,
+        jobs_base_dir=tmp_path / "jobs",
+    )
+    return TestClient(app)
+
+
+def test_list_and_get_jobs_sorting_filtering_privacy_and_available_files(
+    api_client, jobs_db, tmp_path: Path
+):
+    """GET /api/v1/jobs 應依建立時間降序回傳、支援篩選分頁、遮蔽敏感全文並附帶 available_files。"""
+    j_repo, _, db_path = jobs_db
+
+    # 建立 job-a（較舊、含部分檔案與敏感內文）
+    dir_a = tmp_path / "out_a"
+    dir_a.mkdir()
+    raw_a = dir_a / "raw_asr.json"
+    raw_a.write_text("{}", encoding="utf-8")
+    tr_a = dir_a / "會議A_transcript.md"
+    tr_a.write_text("# 逐字稿\n", encoding="utf-8")
+    srt_a = dir_a / "會議A.srt"
+    srt_a.write_text("1\n00:00:00,000 --> 00:00:01,000\n測試\n", encoding="utf-8")
+    # 未產生 ensemble_report / summary / docx
+
+    j_repo.create_job(
+        "job-a",
+        audio_uri="a.m4a",
+        domain_tag="資安",
+        raw_asr_path=str(raw_a),
+        transcript_path=str(tr_a),
+    )
+    j_repo.update_job_status("job-a", "done")
+    j_repo.update_llm_corrected_text("job-a", {"1": "機密校正內容"})
+    j_repo.update_final_text("job-a", "機密人工定稿全文")
+    # update_final_text 會把狀態改為 human_reviewed
+
+    # 建立 job-b（較新、含所有 8 種產物與重跑總結）
+    dir_b = tmp_path / "out_b"
+    dir_b.mkdir()
+    raw_b = dir_b / "raw_asr.json"
+    raw_b.write_text("{}", encoding="utf-8")
+    tr_b = dir_b / "會議B_transcript.md"
+    tr_b.write_text("# 逐字稿 B\n", encoding="utf-8")
+    (dir_b / "會議B.srt").write_text("srt", encoding="utf-8")
+    (dir_b / "會議B_ensemble_report.md").write_text("report", encoding="utf-8")
+    (dir_b / "會議B_summary.md").write_text("old summary", encoding="utf-8")
+    (dir_b / "會議B_summary_2.md").write_text("new summary", encoding="utf-8")
+    (dir_b / "會議B_transcript.docx").write_bytes(b"docx-t")
+    (dir_b / "會議B_ensemble_report.docx").write_bytes(b"docx-e")
+    (dir_b / "會議B_summary_2.docx").write_bytes(b"docx-s")
+
+    j_repo.create_job(
+        "job-b",
+        audio_uri="b.m4a",
+        domain_tag="生醫",
+        raw_asr_path=str(raw_b),
+        transcript_path=str(tr_b),
+    )
+    j_repo.update_job_status("job-b", "done")
+
+    # 強制設定時間順序（job-b 較新）
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("UPDATE transcription_jobs SET created_at='2026-12-10 08:00:00' WHERE job_id='job-a'")
+    conn.execute("UPDATE transcription_jobs SET created_at='2026-12-11 08:00:00' WHERE job_id='job-b'")
+    conn.commit()
+    conn.close()
+
+    # 列表全查詢
+    resp = api_client.get("/api/v1/jobs")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 2
+    assert body["limit"] == 50
+    assert body["offset"] == 0
+    assert [j["job_id"] for j in body["jobs"]] == ["job-b", "job-a"]
+
+    # 驗證敏感欄位不可洩漏且 available_files 按字典序精確列出存在檔案
+    item_b, item_a = body["jobs"]
+    for item in (item_b, item_a):
+        assert "llm_corrected_text" not in item
+        assert "human_final_text" not in item
+
+    assert item_a["available_files"] == ["raw_asr", "srt", "transcript"]
+    assert item_b["available_files"] == [
+        "ensemble_report",
+        "ensemble_report_docx",
+        "raw_asr",
+        "srt",
+        "summary",
+        "summary_docx",
+        "transcript",
+        "transcript_docx",
+    ]
+
+    # 篩選 + 分頁
+    resp_filtered = api_client.get("/api/v1/jobs?status=human_reviewed&domain=資安&limit=10&offset=0")
+    assert resp_filtered.status_code == 200
+    f_body = resp_filtered.json()
+    assert f_body["total"] == 1
+    assert [j["job_id"] for j in f_body["jobs"]] == ["job-a"]
+
+    # 參數邊界驗證
+    assert api_client.get("/api/v1/jobs?limit=0").status_code == 422
+    assert api_client.get("/api/v1/jobs?limit=201").status_code == 422
+    assert api_client.get("/api/v1/jobs?offset=-1").status_code == 422
+
+    # 單筆查詢也應附帶 available_files 且遮蔽敏感欄位
+    detail = api_client.get("/api/v1/jobs/job-a")
+    assert detail.status_code == 200
+    d_body = detail.json()
+    assert d_body["available_files"] == ["raw_asr", "srt", "transcript"]
+    assert "llm_corrected_text" not in d_body
+    assert "human_final_text" not in d_body
+
+
+# ── Slice 3：GET /api/v1/jobs/{job_id}/files/{kind} ──────────────────────
+
+
+def test_get_job_file_whitelist_preview_download_and_errors(
+    api_client, jobs_db, tmp_path: Path
+):
+    """產物端點支援 8 種白名單預覽/下載、中文檔名 RFC 5987、最新重跑總結、400 與 404。"""
+    from urllib.parse import quote
+
+    j_repo, _, _ = jobs_db
+    out_dir = tmp_path / "files_out"
+    out_dir.mkdir()
+    raw_path = out_dir / "raw_asr.json"
+    raw_path.write_text('{"recording": "資安會議.m4a"}', encoding="utf-8")
+    tr_path = out_dir / "資安會議_transcript.md"
+    tr_path.write_text("# 資安會議逐字稿\n內容測試", encoding="utf-8")
+    (out_dir / "資安會議.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n你好\n", encoding="utf-8")
+    (out_dir / "資安會議_ensemble_report.md").write_text("# 比對報告", encoding="utf-8")
+    (out_dir / "資安會議_summary.md").write_text("初版總結", encoding="utf-8")
+    (out_dir / "資安會議_summary_1.md").write_text("最新重跑總結", encoding="utf-8")
+    (out_dir / "資安會議_transcript.docx").write_bytes(b"PK\x03\x04tr")
+    (out_dir / "資安會議_ensemble_report.docx").write_bytes(b"PK\x03\x04ens")
+    (out_dir / "資安會議_summary.docx").write_bytes(b"PK\x03\x04old")
+    (out_dir / "資安會議_summary_1.docx").write_bytes(b"PK\x03\x04sum1")
+
+    j_repo.create_job(
+        "job-files",
+        audio_uri="資安會議.m4a",
+        domain_tag="資安",
+        raw_asr_path=str(raw_path),
+        transcript_path=str(tr_path),
+    )
+
+    # 1. 預設 inline 預覽（含中文檔名 RFC 5987）
+    resp_tr = api_client.get("/api/v1/jobs/job-files/files/transcript")
+    assert resp_tr.status_code == 200
+    assert resp_tr.text == "# 資安會議逐字稿\n內容測試"
+    assert "text/markdown" in resp_tr.headers["content-type"]
+    cd_tr = resp_tr.headers["content-disposition"]
+    assert cd_tr.startswith("inline;")
+    assert f"filename*=UTF-8''{quote('資安會議_transcript.md')}" in cd_tr
+
+    # 2. ?download=true / ?download=1 → attachment + UTF-8 檔名編碼
+    resp_dl = api_client.get("/api/v1/jobs/job-files/files/transcript?download=true")
+    assert resp_dl.status_code == 200
+    cd_dl = resp_dl.headers["content-disposition"]
+    assert cd_dl.startswith("attachment;")
+    assert f"filename*=UTF-8''{quote('資安會議_transcript.md')}" in cd_dl
+
+    resp_dl1 = api_client.get("/api/v1/jobs/job-files/files/srt?download=1")
+    assert resp_dl1.status_code == 200
+    assert resp_dl1.headers["content-disposition"].startswith("attachment;")
+
+    # 3. summary 與 summary_docx 指向最新重跑編號 _summary_1
+    resp_sum = api_client.get("/api/v1/jobs/job-files/files/summary")
+    assert resp_sum.status_code == 200
+    assert resp_sum.text == "最新重跑總結"
+    assert quote("資安會議_summary_1.md") in resp_sum.headers["content-disposition"]
+
+    resp_sum_docx = api_client.get("/api/v1/jobs/job-files/files/summary_docx?download=1")
+    assert resp_sum_docx.status_code == 200
+    assert resp_sum_docx.content == b"PK\x03\x04sum1"
+    assert quote("資安會議_summary_1.docx") in resp_sum_docx.headers["content-disposition"]
+
+    # 其餘白名單種類皆可存取
+    assert api_client.get("/api/v1/jobs/job-files/files/raw_asr").status_code == 200
+    assert api_client.get("/api/v1/jobs/job-files/files/ensemble_report").status_code == 200
+    assert api_client.get("/api/v1/jobs/job-files/files/transcript_docx").content == b"PK\x03\x04tr"
+    assert api_client.get("/api/v1/jobs/job-files/files/ensemble_report_docx").content == b"PK\x03\x04ens"
+
+    # 4. 非白名單或路徑穿越字元 → 400
+    for bad_kind in ["unknown", "secret", "a/b", "..%2Fsecret", "..%5Csecret", "srt.."]:
+        bad_resp = api_client.get(f"/api/v1/jobs/job-files/files/{bad_kind}")
+        assert bad_resp.status_code == 400, f"kind={bad_kind!r} got {bad_resp.status_code}"
+
+    # 5. 任務不存在或目標檔案不存在 → 404
+    assert api_client.get("/api/v1/jobs/nonexistent-job/files/srt").status_code == 404
+    (out_dir / "資安會議.srt").unlink()
+    assert api_client.get("/api/v1/jobs/job-files/files/srt").status_code == 404
+
+
+# ── Slice 4：POST /api/v1/jobs（docx、no_correction、設定繼承與隱私檢查）──
+
+
+def _make_raw_asr_bytes(recording: str = "資安週會.m4a") -> bytes:
+    """建立最小可用的 raw_asr.json 位元組。"""
+    import json
+
+    payload = {
+        "schema_version": 1,
+        "recording": recording,
+        "language": "zh",
+        "diarization_backend": "nemotron3",
+        "asr_prompts_ref": {},
+        "engines": {
+            "cohere": {
+                "model": "cohere-transcribe-2.0",
+                "runtime": "mlx-audio 0.6",
+                "seconds": 5.0,
+            }
+        },
+        "segments": [
+            {
+                "segment_id": 1,
+                "start": 0.0,
+                "end": 3.0,
+                "speaker": "SPEAKER_00",
+                "results": {
+                    "cohere": {
+                        "text": "我們確認資安署的流程",
+                        "words": [
+                            {"word": "我們", "start": 0.2, "end": 0.8},
+                            {"word": "確認", "start": 0.9, "end": 1.5},
+                        ],
+                        "error": None,
+                    }
+                },
+            }
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def test_create_job_docx_and_config_inheritance_and_privacy_guard(
+    tmp_path: Path, glossary_db, jobs_db, monkeypatch
+):
+    """POST /api/v1/jobs 支援 docx、no_correction、設定檔預設 LLM 繼承，並在 local-only 嚴格擋下雲端服務。"""
+    import sys
+    import types
+    from io import BytesIO
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    _, j_url, _ = jobs_db
+    jobs_base = tmp_path / "jobs_out"
+
+    # 偽造 pypandoc（不依賴外部 binary）與本地 LLM 呼叫（不連網）
+    fake_pypandoc = types.ModuleType("pypandoc")
+
+    def _fake_convert_file(src: str, fmt: str, outputfile: str) -> None:
+        Path(outputfile).write_bytes(f"DOCX:{Path(src).name}".encode("utf-8"))
+
+    fake_pypandoc.convert_file = _fake_convert_file  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pypandoc", fake_pypandoc)
+
+    captured_summary_providers: list[str | None] = []
+
+    def _fake_summary(transcript_path: Path, summary_path: Path, *, provider=None, agy_model=None) -> bool:
+        captured_summary_providers.append(getattr(provider, "name", None) if provider else None)
+        summary_path.write_text("# 會議總結\n測試內容", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr("pipeline.summarizer.generate_meeting_summary", _fake_summary)
+
+    captured_fusion_providers: list[str | None] = []
+
+    def _fake_fuse_raw_asr(*, raw_asr, provider, **_kwargs):
+        from pipeline.fusion import BatchStats, FusionResult, SegmentFusionResult
+
+        captured_fusion_providers.append(getattr(provider, "name", None))
+        return FusionResult(
+            segment_results=[
+                SegmentFusionResult(
+                    segment_id=1,
+                    corrected_text="我們確認資安署的流程",
+                    method="llm",
+                    applied_corrections=[],
+                    warnings=[],
+                )
+            ],
+            stats=BatchStats(calls=1, retries=0, fallbacks=0, prompt_bytes=100),
+        )
+
+    monkeypatch.setattr("pipeline.fusion.fuse_raw_asr", _fake_fuse_raw_asr)
+
+    # 情況 A：設定檔指定雲端 correction_llm 與 summary_llm
+    cfg_cloud = tmp_path / "cloud_config.toml"
+    cfg_cloud.write_text(
+        'correction_llm = "agy"\nsummary_llm = "claude"\n',
+        encoding="utf-8",
+    )
+    client_cloud = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg_cloud,
+            jobs_base_dir=jobs_base,
+        )
+    )
+
+    raw_bytes = _make_raw_asr_bytes()
+
+    # A1: local_only=true + 未給 correction_llm + no_correction=false → 繼承 cfg.correction_llm ("agy") → 400 且不建目錄
+    resp_block_corr = client_cloud.post(
+        "/api/v1/jobs",
+        data={"local_only": "true", "no_summary": "true", "no_correction": "false"},
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp_block_corr.status_code == 400
+    assert not jobs_base.exists() or list(jobs_base.iterdir()) == []
+
+    # A2: local_only=true + no_correction=true + no_summary=false → 繼承 cfg.summary_llm ("claude") → 400 且不建目錄
+    resp_block_sum = client_cloud.post(
+        "/api/v1/jobs",
+        data={"local_only": "true", "no_correction": "true", "no_summary": "false"},
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp_block_sum.status_code == 400
+    assert not jobs_base.exists() or list(jobs_base.iterdir()) == []
+
+    # A3: local_only=true + no_correction=true + no_summary=true → 兩者皆停用，成功建立（且 fusion.enabled=False）
+    resp_skip_both = client_cloud.post(
+        "/api/v1/jobs",
+        data={"local_only": "true", "no_correction": "true", "no_summary": "true"},
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp_skip_both.status_code == 200, resp_skip_both.text
+    assert resp_skip_both.json()["fusion"]["enabled"] is False
+    assert captured_fusion_providers == []
+
+    # 情況 B：設定檔指定本機 Provider，開啟 docx=true 與 no_summary=false，驗證繼承與 docx 產出
+    cfg_local = tmp_path / "local_config.toml"
+    cfg_local.write_text(
+        'correction_llm = "openai-compat:http://localhost:11434/v1"\n'
+        'summary_llm = "local:/tmp/fake-model.gguf"\n',
+        encoding="utf-8",
+    )
+    client_local = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg_local,
+            jobs_base_dir=jobs_base,
+        )
+    )
+    resp_ok = client_local.post(
+        "/api/v1/jobs",
+        data={
+            "local_only": "true",
+            "no_correction": "false",
+            "no_summary": "false",
+            "docx": "true",
+        },
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp_ok.status_code == 200, resp_ok.text
+    ok_body = resp_ok.json()
+    assert ok_body["fusion"]["enabled"] is True
+    assert ok_body["summary"] == "ok"
+    assert len(captured_fusion_providers) == 1
+    assert len(captured_summary_providers) == 1
+
+    # 確認產出 docx 皆可透過 available_files 與 /files/{kind} 下載
+    job_id = ok_body["job_id"]
+    detail = client_local.get(f"/api/v1/jobs/{job_id}").json()
+    assert set(detail["available_files"]) == {
+        "ensemble_report",
+        "ensemble_report_docx",
+        "raw_asr",
+        "srt",
+        "summary",
+        "summary_docx",
+        "transcript",
+        "transcript_docx",
+    }
+    assert client_local.get(f"/api/v1/jobs/{job_id}/files/transcript_docx").content.startswith(b"DOCX:")
+    assert client_local.get(f"/api/v1/jobs/{job_id}/files/summary_docx").content.startswith(b"DOCX:")
+
+
+# ── Slice 5：Bearer 認證、靜態託管路由優先順序與 OpenAPI 型別契約 ─────────
+
+
+def test_jobs_endpoints_require_bearer_auth_and_work_with_static_dir(
+    tmp_path: Path, glossary_db, jobs_db, monkeypatch
+):
+    """啟用 SERVICE_API_KEY 時所有任務端點需 Bearer 驗證，且不被 static_dir SPA fallback 攔截。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    monkeypatch.setenv("SERVICE_API_KEY", "v2-secret")
+    _, g_url = glossary_db
+    j_repo, j_url, _ = jobs_db
+
+    static_dir = tmp_path / "dist"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<html>SPA</html>", encoding="utf-8")
+
+    out_dir = tmp_path / "out_auth"
+    out_dir.mkdir()
+    tr = out_dir / "測試_transcript.md"
+    tr.write_text("# 逐字稿", encoding="utf-8")
+    j_repo.create_job("job-auth", audio_uri="t.m4a", transcript_path=str(tr))
+
+    empty_cfg = tmp_path / "empty.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=empty_cfg,
+        jobs_base_dir=tmp_path / "jobs",
+        static_dir=static_dir,
+    )
+    client = TestClient(app)
+
+    # 未帶 token → 全數 401（不被 SPA fallback 回傳 200 index.html）
+    assert client.get("/api/v1/jobs").status_code == 401
+    assert client.get("/api/v1/jobs/job-auth").status_code == 401
+    assert client.get("/api/v1/jobs/job-auth/files/transcript").status_code == 401
+
+    # 帶正確 token → 正常回傳
+    headers = {"Authorization": "Bearer v2-secret"}
+    r_list = client.get("/api/v1/jobs", headers=headers)
+    assert r_list.status_code == 200
+    assert r_list.json()["total"] == 1
+    assert client.get("/api/v1/jobs/job-auth/files/transcript", headers=headers).status_code == 200
+
+    # OpenAPI schema 應包含強型別任務端點模型
+    openapi = app.openapi()
+    schemas = openapi["components"]["schemas"]
+    assert "JobOut" in schemas
+    assert "JobListResponse" in schemas
+    assert "CreateJobResponse" in schemas
+    assert "/api/v1/jobs" in openapi["paths"]
+    assert "/api/v1/jobs/{job_id}/files/{kind}" in openapi["paths"]

@@ -33,8 +33,10 @@ class OpenAICompatProvider:
         base_url: str,
         model: str = "default",
         locality_override: Literal["local", "cloud"] | None = None,
+        extra_body: dict | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        self._extra_body: dict = dict(extra_body or {})
         self._model = model
         self.name: str = f"openai-compat:{base_url}"
         self.locality: Literal["local", "cloud"] = (
@@ -55,7 +57,7 @@ class OpenAICompatProvider:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": user})
 
-        payload: dict = {"model": self._model, "messages": messages}
+        payload: dict = {"model": self._model, "messages": messages, **self._extra_body}
         if json_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",

@@ -1,12 +1,24 @@
-"""HTTP 審閱 API（Ticket 15）。
+"""HTTP 審閱 API（Ticket 15 + Review API v2）。
 
-提供以下端點（``/api/v1``）：
-- ``POST   /api/v1/jobs``             上傳 raw_asr.json 建立任務
-- ``GET    /api/v1/jobs/{id}``        任務狀態與輸出路徑
-- ``GET    /api/v1/jobs/{id}/segments`` 逐段原文、校正稿、applied_corrections
-- ``PUT    /api/v1/jobs/{id}/final``  送出人工定稿，觸發軌道 B
-- ``GET    /api/v1/glossary/terms``   詞庫查詢
-- ``GET    /health``                  健康檢查
+提供以下 18 個端點（17 個 ``/api/v1`` 端點 + ``/health``）：
+- ``GET    /health``                                      健康檢查（免認證）
+- ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務
+- ``GET    /api/v1/jobs``                                 查詢歷史轉錄任務列表
+- ``GET    /api/v1/jobs/{job_id}``                        查詢單筆任務狀態與產物清單
+- ``GET    /api/v1/jobs/{job_id}/files/{kind}``           預覽或下載任務白名單產物
+- ``GET    /api/v1/jobs/{job_id}/segments``               逐段原文、校正稿與套用修正
+- ``PUT    /api/v1/jobs/{job_id}/final``                  送出人工定稿，觸發軌道 B 學習
+- ``POST   /api/v1/jobs/{job_id}/eval``                   貼上正確稿執行唯讀評測
+- ``POST   /api/v1/jobs/{job_id}/learn-reference``        貼上正確稿挖掘既有標準詞誤聽別名
+- ``GET    /api/v1/glossary/terms``                       查詢詞庫標準詞與別名明細
+- ``POST   /api/v1/glossary/terms``                       手動新增標準詞
+- ``POST   /api/v1/glossary/terms/{term_id}/aliases``     為既有標準詞手動新增誤聽別名
+- ``GET    /api/v1/glossary/stats``                       查詢詞庫整體或分領域統計
+- ``POST   /api/v1/glossary/terms/{term_id}/aliases/verify`` 人工確認誤聽別名為已驗證
+- ``POST   /api/v1/glossary/terms/{term_id}/aliases/unverify`` 取消誤聽別名的驗證
+- ``DELETE /api/v1/glossary/aliases/{alias_id}``          單筆駁回並刪除誤聽別名
+- ``PATCH  /api/v1/glossary/terms/{term_id}/status``      變更標準詞狀態
+- ``POST   /api/v1/glossary/revoke``                      依條件批次撤銷誤聽別名
 
 選填 Bearer 認證：非 loopback ``--host`` 時必設 ``SERVICE_API_KEY``。
 所有做阻塞性 I/O 的端點均使用同步 ``def``（FastAPI 放到 threadpool）。
@@ -17,10 +29,14 @@ FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 creat
 """
 
 import os
+import re
 import sys
 import tempfile
+import unicodedata
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote
 
 # ── 預設值 ────────────────────────────────────────────────────────────────
 _DEFAULT_JOBS_BASE = Path.home() / ".local" / "share" / "meeting-stt" / "jobs"
@@ -33,6 +49,8 @@ def create_app(
     config_path: Path | None = None,
     domain: str | None = None,
     jobs_base_dir: Path | None = None,
+    cors_origins: list[str] | None = None,
+    static_dir: Path | None = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -44,6 +62,8 @@ def create_app(
         config_path:   設定檔路徑（TOML）。
         domain:        詞庫領域標籤（預設 ``'資安'``）。
         jobs_base_dir: API 任務輸出根目錄（預設 ``~/.local/share/meeting-stt/jobs/``）。
+        cors_origins:  額外允許跨來源存取的來源清單（與 ``MEETING_CORS_ORIGINS`` 合併）。
+        static_dir:    選填打包後的前端靜態資源目錄（支援單頁應用路由回退）。
 
     Returns:
         FastAPI 應用實例。
@@ -51,14 +71,379 @@ def create_app(
     Raises:
         ImportError: fastapi 未安裝時。
     """
-    from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, UploadFile, status  # noqa: PLC0415
-    from fastapi.responses import JSONResponse  # noqa: PLC0415
+    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
+    from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
+    from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
+    from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator  # noqa: PLC0415
+
+    # ── 任務與詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）──
+
+    class HealthResponse(BaseModel):
+        """健康檢查回應模型。"""
+
+        status: str = Field(..., description="服務健康狀態")
+
+    class JobOut(BaseModel):
+        """單筆任務摘要模型（已過濾敏感會議內容）。"""
+
+        job_id: str
+        audio_uri: str
+        domain_tag: str
+        raw_asr_path: str | None = None
+        output_stem: str | None = None
+        transcript_path: str | None = None
+        job_status: str
+        created_at: str | None = None
+        reviewed_at: str | None = None
+        available_files: list[str] = Field(default_factory=list)
+
+    class JobListResponse(BaseModel):
+        """任務列表回應模型。"""
+
+        jobs: list[JobOut]
+        total: int
+        limit: int
+        offset: int
+
+    class CreateJobResponse(BaseModel):
+        """建立任務回應模型。"""
+
+        job_id: str | None
+        outputs: dict[str, str | None]
+        engines: dict[str, Any]
+        segments: dict[str, Any]
+        timing: dict[str, int]
+        fusion: dict[str, Any]
+        summary: str
+        warnings: list[str]
+        exit_code: int
+
+    class GlossaryAliasOut(BaseModel):
+        """誤聽別名輸出模型。"""
+
+        id: int
+        alias_text: str
+        source: str
+        occurrence_count: int
+        confidence_score: float
+        is_verified: bool
+        created_by: str
+        last_seen_at: str
+
+    class GlossaryTermOut(BaseModel):
+        """標準詞輸出模型（含誤聽別名清單）。"""
+
+        id: int
+        canonical_term: str
+        domain_tag: str
+        language: str
+        description: str
+        status: str
+        priority_weight: float
+        hit_count: int
+        aliases: list[GlossaryAliasOut]
+
+    class GlossaryTermsResponse(BaseModel):
+        """詞庫查詢回應模型。"""
+
+        terms: list[GlossaryTermOut]
+        total: int
+
+    class GlossaryStatsResponse(BaseModel):
+        """詞庫統計回應模型。"""
+
+        total_terms: int
+        active_terms: int
+        candidate_terms: int
+        total_aliases: int
+        verified_aliases: int
+        domains: list[str]
+
+    class CreateGlossaryTermRequest(BaseModel):
+        """手動新增標準詞請求模型。"""
+
+        canonical_term: str = Field(..., min_length=1, description="標準詞")
+        domain: str | None = Field(None, description="領域標籤（未指定時使用服務有效領域）")
+        language: str = Field("zh", min_length=1, description="語言代碼")
+        description: str = Field("", description="語意說明")
+        priority_weight: float = Field(1.0, description="優先權重")
+        status: Literal["active", "candidate"] = Field(
+            "active", description="初始狀態（僅允許 active 或 candidate）"
+        )
+        aliases: list[str] = Field(default_factory=list, description="可選初始誤聽別名清單")
+
+        @field_validator("canonical_term", "language")
+        @classmethod
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "欄位")
+
+    class CreateAliasRequest(BaseModel):
+        """手動新增誤聽別名請求模型。"""
+
+        alias_text: str = Field(..., min_length=1, description="誤聽別名文字")
+        source: str = Field("manual_seed", min_length=1, description="別名來源")
+        is_verified: bool = Field(True, description="是否已驗證")
+
+        @field_validator("alias_text", "source")
+        @classmethod
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "欄位")
+
+    class CreateAliasResponse(GlossaryAliasOut):
+        """手動新增誤聽別名回應模型。"""
+
+        term_id: int
+
+    class VerifyAliasRequest(BaseModel):
+        """人工確認誤聽別名請求模型。"""
+
+        alias_text: str = Field(..., min_length=1, description="要確認為已驗證的誤聽別名文字")
+
+        @field_validator("alias_text")
+        @classmethod
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "alias_text")
+
+    class VerifyAliasResponse(BaseModel):
+        """人工確認誤聽別名回應模型。"""
+
+        id: int
+        term_id: int
+        canonical_term: str
+        alias_text: str
+        is_verified: bool
+
+    class DeleteAliasResponse(BaseModel):
+        """單筆刪除誤聽別名回應模型。"""
+
+        deleted: bool
+        alias_id: int
+        term_id: int
+        alias_text: str
+
+    class UpdateTermStatusRequest(BaseModel):
+        """變更標準詞狀態請求模型。"""
+
+        status: Literal["active", "candidate", "deprecated"]
+
+    class UpdateTermStatusResponse(BaseModel):
+        """變更標準詞狀態回應模型。"""
+
+        id: int
+        canonical_term: str
+        previous_status: str
+        status: Literal["active", "candidate", "deprecated"]
+
+    class JobEvalRequest(BaseModel):
+        """任務正確稿唯讀評測請求模型。"""
+
+        reference_text: str = Field(..., min_length=1, description="人工確認的正確稿文字")
+        domain: str | None = Field(None, description="詞庫領域標籤（選填，預設沿用服務有效領域）")
+
+        @field_validator("reference_text")
+        @classmethod
+        def _reference_must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "reference_text")
+
+    class MissedTermOut(BaseModel):
+        """評測報告漏詞項目。"""
+
+        term: str
+        expected: int
+        found: int
+        misheard: list[str]
+
+    class RuleOvercorrectionOut(BaseModel):
+        """評測報告規則替換誤改項目。"""
+
+        alias: str
+        canonical: str
+        context: str
+
+    class EvalStageOut(BaseModel):
+        """評測報告單一階段結果。"""
+
+        stage: str
+        cer: float
+        term_hit_rate: float
+        term_hits: int
+        term_total: int
+        missed_terms: list[MissedTermOut]
+        rule_overcorrections: list[RuleOvercorrectionOut]
+
+    class JobEvalResponse(BaseModel):
+        """任務正確稿唯讀評測回應模型。"""
+
+        raw_asr_path: str
+        gold_chars: int
+        stages: list[EvalStageOut]
+
+    class JobLearnReferenceRequest(BaseModel):
+        """任務參考稿學習請求模型。"""
+
+        reference_text: str = Field(..., min_length=1, description="人工確認的正確稿文字")
+        terms_only: bool = Field(False, description="是否啟用嚴格音韻相似篩選模式")
+        domain: str | None = Field(None, description="詞庫領域標籤（選填，預設沿用服務有效領域）")
+
+        @field_validator("reference_text")
+        @classmethod
+        def _reference_must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "reference_text")
+
+    class LearnAliasResultOut(BaseModel):
+        """參考稿學習新增或更新的誤聽別名項目。"""
+
+        alias_text: str
+        canonical_term: str
+        term_id: int
+        action: str
+        is_new_term: bool
+
+    class LearnSkippedChangeOut(BaseModel):
+        """參考稿學習跳過項目。"""
+
+        wrong_span: str
+        corrected_span: str
+        reason: str
+
+    class LearnPromotedAliasOut(BaseModel):
+        """參考稿學習自動升級的誤聽別名項目。"""
+
+        alias_text: str
+        canonical_term: str
+
+    class LearnPendingAliasOut(BaseModel):
+        """參考稿學習待人工確認的誤聽別名項目。"""
+
+        alias_text: str
+        canonical_term: str
+        reason: str
+
+    class JobLearnReferenceResponse(BaseModel):
+        """任務參考稿學習回應模型。"""
+
+        raw_asr_path: str
+        gold_path: str
+        added_aliases: list[LearnAliasResultOut]
+        new_terms: list[str]
+        skipped: list[LearnSkippedChangeOut]
+        promoted: list[LearnPromotedAliasOut]
+        pending: list[LearnPendingAliasOut]
+        exit_code: int
+
+    class RevokeAliasesRequest(BaseModel):
+        """批次撤銷誤聽別名請求模型。"""
+
+        created_by: str = Field(..., min_length=1, description="要撤銷的別名建立者")
+        since: str | None = Field(None, description="選填 ISO-8601 起始時間字串")
+        source: str = Field("llm_auto", min_length=1, description="別名來源")
+        dry_run: bool = Field(False, description="試算模式：true 時只預覽不實際刪除")
+
+        @field_validator("created_by", "source")
+        @classmethod
+        def _must_not_be_blank(cls, v: str, info: ValidationInfo) -> str:
+            return _strip_non_empty(v, info.field_name or "欄位")
+
+        @field_validator("since")
+        @classmethod
+        def _validate_since_iso(cls, v: str | None) -> str | None:
+            if v is None:
+                return None
+            stripped = v.strip()
+            try:
+                datetime.fromisoformat(stripped)
+            except ValueError as exc:
+                raise ValueError("since 須為合法的 ISO-8601 時間格式") from exc
+            return stripped
+
+    class RevokeAliasPreviewItem(BaseModel):
+        """批次撤銷試算別名明細模型。"""
+
+        id: int
+        term_id: int
+        alias_text: str
+        source: str
+        created_by: str
+        last_seen_at: str
+
+    class RevokeAliasesResponse(BaseModel):
+        """批次撤銷誤聽別名回應模型。"""
+
+        dry_run: bool
+        created_by: str
+        source: str
+        since: str | None = None
+        affected_count: int
+        deleted: int
+        aliases: list[RevokeAliasPreviewItem]
+
+    class AppliedCorrectionOut(BaseModel):
+        """單筆已套用詞庫或 LLM 校正紀錄。"""
+
+        wrong_span: str
+        corrected_span: str
+        correction_source: str
+        confidence: float
+
+    class JobSegmentOut(BaseModel):
+        """單一說話段落的各引擎原文、校正稿與校正紀錄。"""
+
+        segment_id: int | str
+        engine_texts: dict[str, str | None]
+        llm_corrected_text: str | None = None
+        applied_corrections: list[AppliedCorrectionOut]
+
+    class JobSegmentsResponse(BaseModel):
+        """任務逐段審閱資料回應模型。"""
+
+        job_id: str
+        segments: list[JobSegmentOut]
+
+    class PutJobFinalRequest(BaseModel):
+        """送出人工定稿請求模型（``transcript`` 或 ``segments`` 二擇一）。"""
+
+        transcript: str | None = Field(None, description="完整逐字稿 Markdown 文字")
+        segments: dict[str, str] | None = Field(
+            None, description="依 segment_id 對應的人工定稿段落文字"
+        )
+
+        @model_validator(mode="after")
+        def _require_transcript_or_segments(self) -> Any:
+            if self.transcript is None and self.segments is None:
+                raise ValueError("body 需含 'transcript' 或 'segments' 欄位")
+            return self
+
+    class PutJobFinalResponse(BaseModel):
+        """送出人工定稿後軌道 B 學習回應模型。"""
+
+        job_id: str
+        transcript_path: str
+        added_aliases: list[LearnAliasResultOut]
+        new_terms: list[str]
+        skipped: list[LearnSkippedChangeOut]
+        exit_code: int
 
     app = FastAPI(
         title="Meeting Pipeline 審閱 API",
-        description="會議轉錄任務管理與詞庫審閱 HTTP API（Ticket 15）",
+        description="會議轉錄任務管理、產物預覽、詞庫審閱與正確稿評測／學習 HTTP API",
         version="1.0.0",
+    )
+
+    env_origins_raw = os.environ.get("MEETING_CORS_ORIGINS", "")
+    raw_origins = list(cors_origins or ()) + env_origins_raw.split(",")
+    allowed_origins: list[str] = []
+    for item in raw_origins:
+        cleaned = item.strip()
+        if cleaned and cleaned != "*" and cleaned not in allowed_origins:
+            allowed_origins.append(cleaned)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Meeting-User"],
     )
 
     _bearer_scheme = HTTPBearer(auto_error=False)
@@ -85,8 +470,8 @@ def create_app(
         try:
             return load_config(config_path)
         except ValueError:
-            from pipeline.config import MeetingConfig  # noqa: PLC0415
-            return MeetingConfig()
+            from pipeline.config import Config  # noqa: PLC0415
+            return Config()
 
     def _effective_glossary_url(cfg: Any) -> str | None:
         return glossary_url or getattr(cfg, "glossary_url", None)
@@ -118,28 +503,73 @@ def create_app(
         j_repo = open_job_repo(_effective_jobs_db_url(cfg))
         return g_repo, j_repo
 
+    def _open_glossary_repo_or_error(cfg: Any, *, error_status_code: int = 500) -> Any:
+        """開啟詞庫 Repository，未設定 URL 時回傳 HTTP 400、開啟失敗時回傳指定錯誤碼（預設 500）。"""
+        g_url = _effective_glossary_url(cfg)
+        if not g_url:
+            raise HTTPException(
+                status_code=400,
+                detail="詞庫 URL 未設定，請在 meeting_stt.toml 或 --glossary-url 指定",
+            )
+        try:
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+            return open_glossary_repo(g_url)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=error_status_code,
+                detail=f"詞庫 Repository 開啟失敗：{exc}",
+            ) from exc
+
+    def _alias_to_out(a: Any) -> GlossaryAliasOut:
+        return GlossaryAliasOut(
+            id=a.id,
+            alias_text=a.alias_text,
+            source=a.source,
+            occurrence_count=a.occurrence_count,
+            confidence_score=a.confidence_score,
+            is_verified=bool(a.is_verified),
+            created_by=a.created_by,
+            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+        )
+
+    def _term_to_out(term: Any, aliases: list[Any]) -> GlossaryTermOut:
+        return GlossaryTermOut(
+            id=term.id,
+            canonical_term=term.canonical_term,
+            domain_tag=term.domain_tag,
+            language=term.language,
+            description=term.description or "",
+            status=term.status,
+            priority_weight=term.priority_weight,
+            hit_count=term.hit_count,
+            aliases=[_alias_to_out(a) for a in aliases],
+        )
+
     # ── 健康檢查 ──────────────────────────────────────────────────────────
 
-    @app.get("/health")
-    def health() -> dict[str, str]:
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
         """健康檢查端點。"""
-        return {"status": "ok"}
+        return HealthResponse(status="ok")
 
     # ── POST /api/v1/jobs ─────────────────────────────────────────────────
 
-    @app.post("/api/v1/jobs")
+    @app.post("/api/v1/jobs", response_model=CreateJobResponse)
     def create_job(
         raw_asr: UploadFile = File(..., description="raw_asr.json 檔案"),
         speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
         timing_engine: str = Form("cohere"),
         language: str | None = Form(None),
         no_summary: bool = Form(True),
+        no_correction: bool = Form(False),
+        docx: bool = Form(False),
         correction_llm: str | None = Form(None),
         summary_llm: str | None = Form(None),
         local_only: bool = Form(False),
         domain_override: str | None = Form(None, alias="domain"),
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> CreateJobResponse:
         """上傳 raw_asr.json 建立任務，執行融合校正並匯出輸出。
 
         刻意用同步 ``def``：FastAPI 放到 threadpool，不阻塞事件迴圈。
@@ -153,11 +583,40 @@ def create_app(
 
         cfg = _resolve_config()
         dom = domain_override or _effective_domain(cfg)
-        created_by: str = getattr(cfg, "user", None) or "system"
+        created_by: str = _resolve_actor(x_meeting_user, cfg)
 
-        # 隱私檢查（exit 2 鏡像，HTTP 400）
+        # 繼承設定檔預設 Provider（顯式關閉時不繼承）
+        correction_input = (
+            (correction_llm.strip() or None) if correction_llm is not None else None
+        )
+        summary_input = (
+            (summary_llm.strip() or None) if summary_llm is not None else None
+        )
+        effective_correction_llm: str | None = (
+            None
+            if no_correction
+            else (
+                correction_input
+                or getattr(cfg, "correction_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+        effective_summary_llm: str | None = (
+            None
+            if no_summary
+            else (
+                summary_input
+                or getattr(cfg, "summary_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+
+        # 隱私檢查（exit 2 鏡像，HTTP 400，必須在建立輸出目錄前執行）
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
-        for label, spec in [("correction_llm", correction_llm), ("summary_llm", summary_llm)]:
+        for label, spec in [
+            ("correction_llm", effective_correction_llm),
+            ("summary_llm", effective_summary_llm),
+        ]:
             if spec:
                 try:
                     p = parse_provider(spec)
@@ -187,16 +646,16 @@ def create_app(
             speakers=speakers,
             language=language,
             no_summary=no_summary,
-            effective_summary_llm=summary_llm,
-            effective_correction_llm=correction_llm,
-            no_correction=correction_llm is None,
+            effective_summary_llm=effective_summary_llm,
+            effective_correction_llm=effective_correction_llm,
+            no_correction=no_correction or (effective_correction_llm is None),
             domain=dom,
             glossary_url=_effective_glossary_url(cfg),
             jobs_db_url=_effective_jobs_db_url(cfg),
             created_by=created_by,
             privacy=privacy,
-            agy_model=None,
-            docx=False,
+            agy_model=getattr(cfg, "agy_model", None) if not effective_summary_llm else None,
+            docx=docx,
             json_output=True,
             job_id=job_id,
         )
@@ -208,53 +667,136 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"任務執行失敗：{exc}") from exc
 
-        return JSONResponse(
-            content={
-                "job_id": result.job_id,
-                "outputs": result.outputs,
-                "engines": result.engines,
-                "segments": result.segments,
-                "timing": result.timing,
-                "fusion": result.fusion,
-                "summary": result.summary,
-                "warnings": result.warnings,
-                "exit_code": result.exit_code,
-            },
-            status_code=200,
+        return CreateJobResponse(
+            job_id=result.job_id,
+            outputs=result.outputs,
+            engines=result.engines,
+            segments=result.segments,
+            timing=result.timing,
+            fusion=result.fusion,
+            summary=result.summary,
+            warnings=result.warnings,
+            exit_code=result.exit_code,
+        )
+
+    # ── GET /api/v1/jobs ──────────────────────────────────────────────────
+
+    @app.get("/api/v1/jobs", response_model=JobListResponse)
+    def list_jobs(
+        status: str | None = None,
+        domain: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        _auth: None = Depends(_check_auth),
+    ) -> JobListResponse:
+        """查詢歷史轉錄任務列表（依建立時間降序，不含敏感會議內文）。"""
+        cfg = _resolve_config()
+        _, j_repo = _open_repos(cfg)
+        status_filter = status.strip() or None if status is not None else None
+        domain_filter = domain.strip() or None if domain is not None else None
+        try:
+            rows, total = j_repo.list_jobs(
+                status=status_filter,
+                domain_tag=domain_filter,
+                limit=limit,
+                offset=offset,
+            )
+        finally:
+            _close_quietly(j_repo)
+
+        return JobListResponse(
+            jobs=[JobOut(**_sanitize_job(r)) for r in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
         )
 
     # ── GET /api/v1/jobs/{id} ─────────────────────────────────────────────
 
-    @app.get("/api/v1/jobs/{job_id}")
+    @app.get("/api/v1/jobs/{job_id}", response_model=JobOut)
     def get_job(
         job_id: str,
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> JobOut:
         """回傳任務狀態與輸出路徑。"""
         cfg = _resolve_config()
         _, j_repo = _open_repos(cfg)
         try:
             record = j_repo.get_job(job_id)
         finally:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
 
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-        return JSONResponse(content=_sanitize_job(record))
+        return JobOut(**_sanitize_job(record))
+
+    # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
+
+    @app.get(
+        "/api/v1/jobs/{job_id}/files/{kind:path}",
+        responses={
+            200: {"description": "產物檔案內容"},
+            400: {"description": "非法的產物類型"},
+            404: {"description": "任務或產物檔案不存在"},
+        },
+    )
+    def get_job_file(
+        job_id: str,
+        kind: str,
+        download: bool = False,
+        _auth: None = Depends(_check_auth),
+    ) -> Any:
+        """預覽或下載任務白名單產物。"""
+        if (
+            kind not in _ALLOWED_FILE_KINDS
+            or ".." in kind
+            or "/" in kind
+            or "\\" in kind
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的產物類型：{kind}",
+            )
+
+        cfg = _resolve_config()
+        _, j_repo = _open_repos(cfg)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            _close_quietly(j_repo)
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        resolved = _resolve_job_files(record)
+        target_path = resolved.get(kind)
+        if target_path is None or not target_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"找不到任務產物：{kind}",
+            )
+
+        media_type = _FILE_MEDIA_TYPES[kind]
+        headers = {
+            "Content-Disposition": _content_disposition(
+                target_path.name, download=download
+            )
+        }
+        return FileResponse(target_path, media_type=media_type, headers=headers)
 
     # ── GET /api/v1/jobs/{id}/segments ───────────────────────────────────
 
-    @app.get("/api/v1/jobs/{job_id}/segments")
+    @app.get(
+        "/api/v1/jobs/{job_id}/segments",
+        response_model=JobSegmentsResponse,
+        responses={404: {"description": "任務不存在"}},
+    )
     def get_job_segments(
         job_id: str,
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> JobSegmentsResponse:
         """回傳逐段原文、校正稿與已套用的校正紀錄。"""
-        import json as _json  # noqa: PLC0415
         from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
 
         cfg = _resolve_config()
@@ -266,19 +808,10 @@ def create_app(
 
             corrections = j_repo.list_corrections(job_id)
         finally:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
 
         # 解析 llm_corrected_text
-        llm_texts: dict[str, str] = {}
-        raw_text = record.get("llm_corrected_text")
-        if raw_text:
-            try:
-                llm_texts = _json.loads(raw_text)
-            except Exception:
-                pass
+        llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
 
         # 建立 corrections 依 segment_id 分組
         corr_by_seg: dict[str, list[dict[str, Any]]] = {}
@@ -309,27 +842,38 @@ def create_app(
         # 彙整各 segment
         all_seg_ids = sorted(
             set(llm_texts.keys()) | set(engine_texts_by_seg.keys()),
-            key=lambda x: int(x) if x.isdigit() else 0,
+            key=_segment_sort_key,
         )
-        segments_out = []
+        segments_out: list[JobSegmentOut] = []
         for sid in all_seg_ids:
-            segments_out.append({
-                "segment_id": int(sid) if sid.isdigit() else sid,
-                "engine_texts": engine_texts_by_seg.get(sid, {}),
-                "llm_corrected_text": llm_texts.get(sid),
-                "applied_corrections": corr_by_seg.get(sid, []),
-            })
+            segments_out.append(
+                JobSegmentOut(
+                    segment_id=int(sid) if sid.isdigit() else sid,
+                    engine_texts=engine_texts_by_seg.get(sid, {}),
+                    llm_corrected_text=llm_texts.get(sid),
+                    applied_corrections=[
+                        AppliedCorrectionOut(**c) for c in corr_by_seg.get(sid, [])
+                    ],
+                )
+            )
 
-        return JSONResponse(content={"job_id": job_id, "segments": segments_out})
+        return JobSegmentsResponse(job_id=job_id, segments=segments_out)
 
     # ── PUT /api/v1/jobs/{id}/final ───────────────────────────────────────
 
-    @app.put("/api/v1/jobs/{job_id}/final")
+    @app.put(
+        "/api/v1/jobs/{job_id}/final",
+        response_model=PutJobFinalResponse,
+        responses={
+            400: {"description": "任務不存在、缺少校正稿或未設定詞庫"},
+        },
+    )
     def put_job_final(
         job_id: str,
-        body: dict[str, Any] = Body(...),
+        body: PutJobFinalRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> PutJobFinalResponse:
         """送出人工定稿，觸發軌道 B 回寫。
 
         body 格式（二擇一）：
@@ -342,23 +886,18 @@ def create_app(
         from pipeline.glossary.learn import run_learn_from_text  # noqa: PLC0415
 
         # 解析 body：支援 segments dict 或全文 transcript
-        if "transcript" in body:
-            final_text: str = body["transcript"]
-            if not isinstance(final_text, str):
-                raise HTTPException(status_code=422, detail="transcript 欄位需為字串")
-        elif "segments" in body:
-            segs: dict[str, str] = body["segments"]
-            if not isinstance(segs, dict):
-                raise HTTPException(status_code=422, detail="segments 欄位需為物件")
+        if body.transcript is not None:
+            final_text: str = body.transcript
+        elif body.segments is not None:
             # 以 segment_id 升序拼接成逐字稿文字（供 run_learn_from_text 使用）
-            ordered = sorted(segs.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)
-            final_text = " ".join(v for _, v in ordered)
+            ordered_segments = _parse_llm_corrected_segments(body.segments)
+            final_text = " ".join(ordered_segments.values())
         else:
             raise HTTPException(status_code=422, detail="body 需含 'transcript' 或 'segments' 欄位")
 
         cfg = _resolve_config()
         dom = _effective_domain(cfg)
-        created_by: str = getattr(cfg, "user", None) or "system"
+        created_by: str = _resolve_actor(x_meeting_user, cfg)
         g_url = _effective_glossary_url(cfg)
 
         if not g_url:
@@ -369,10 +908,7 @@ def create_app(
 
         g_repo, j_repo = _open_repos(cfg)
         if g_repo is None:
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(j_repo)
             raise HTTPException(status_code=500, detail="詞庫 Repository 開啟失敗")
 
         try:
@@ -390,53 +926,44 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"軌道 B 回寫失敗：{exc}") from exc
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
-            try:
-                j_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo, j_repo)
 
-        return JSONResponse(content=report.to_json())
+        return PutJobFinalResponse.model_validate(report.to_json())
 
     # ── GET /api/v1/glossary/terms ────────────────────────────────────────
 
-    @app.get("/api/v1/glossary/terms")
+    @app.get("/api/v1/glossary/terms", response_model=GlossaryTermsResponse)
     def list_glossary_terms(
         domain: str | None = None,
+        language: str = "zh",
         status: str | None = None,
         q: str | None = None,
+        pending: bool = False,
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
-        """查詢詞庫詞條（含別名；只回傳 verified 旗標與 source，不含會議內容）。"""
+    ) -> GlossaryTermsResponse:
+        """查詢詞庫詞條（含別名；只回傳驗證旗標與來源，不含會議內容）。"""
         cfg = _resolve_config()
-        g_url = _effective_glossary_url(cfg)
-        if not g_url:
-            return JSONResponse(content={"terms": [], "total": 0})
+        if not _effective_glossary_url(cfg):
+            return GlossaryTermsResponse(terms=[], total=0)
 
-        try:
-            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
-            g_repo = open_glossary_repo(g_url)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
-
+        g_repo = _open_glossary_repo_or_error(cfg)
         try:
             dom = domain or _effective_domain(cfg)
             terms_with_aliases = g_repo.list_terms_with_aliases(
                 domain_tag=dom,
-                language="zh",
+                language=language,
                 status=status,  # 未指定 → 全部狀態（含軌道 B 剛建立的 candidate）
             )
         finally:
-            try:
-                g_repo.close()
-            except Exception:
-                pass
+            _close_quietly(g_repo)
 
-        result = []
+        result: list[GlossaryTermOut] = []
         for term, aliases in terms_with_aliases:
+            # 待審篩選：candidate 詞條，或底下至少有一筆未驗證別名
+            if pending and term.status != "candidate" and not any(
+                a.is_verified == 0 for a in aliases
+            ):
+                continue
             # 可選關鍵字過濾
             if q:
                 needle = q.lower()
@@ -444,25 +971,503 @@ def create_app(
                     needle in a.alias_text.lower() for a in aliases
                 ):
                     continue
-            result.append({
-                "id": term.id,
-                "canonical_term": term.canonical_term,
-                "domain_tag": term.domain_tag,
-                "language": term.language,
-                "status": term.status,
-                "priority_weight": term.priority_weight,
-                "hit_count": term.hit_count,
-                "aliases": [
-                    {
-                        "alias_text": a.alias_text,
-                        "source": a.source,
-                        "is_verified": bool(a.is_verified),
-                    }
-                    for a in aliases
-                ],
-            })
+            result.append(_term_to_out(term, aliases))
 
-        return JSONResponse(content={"terms": result, "total": len(result)})
+        return GlossaryTermsResponse(terms=result, total=len(result))
+
+    # ── POST /api/v1/glossary/terms ───────────────────────────────────────
+
+    @app.post(
+        "/api/v1/glossary/terms",
+        response_model=GlossaryTermOut,
+        status_code=status.HTTP_201_CREATED,
+        responses={409: {"description": "同領域、同語言的標準詞已存在（含已停用）"}},
+    )
+    def create_glossary_term(
+        body: CreateGlossaryTermRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryTermOut:
+        """手動新增標準詞（自動計算無調號拼音並寫入可選初始手動別名）。"""
+        from pipeline.glossary.phonetic import to_pinyin  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = (body.domain or "").strip() or _effective_domain(cfg)
+        created_by = _resolve_actor(x_meeting_user, cfg)
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            # add_term 遇唯一鍵衝突只會回傳既有 id，請求內容會被丟掉 → 明確回 409
+            existing = g_repo.get_term_by_canonical(body.canonical_term, dom, body.language)
+            if existing is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"標準詞已存在（id={existing.id}，狀態 {existing.status}）：{body.canonical_term}",
+                )
+            term_id = g_repo.add_term(
+                body.canonical_term,
+                dom,
+                body.language,
+                phonetic_pinyin=to_pinyin(body.canonical_term),
+                description=body.description,
+                priority_weight=body.priority_weight,
+                status=body.status,
+                created_by=created_by,
+            )
+            for raw_alias in body.aliases:
+                alias_text = raw_alias.strip()
+                if not alias_text:
+                    continue
+                g_repo.upsert_alias(
+                    term_id,
+                    alias_text,
+                    "manual_seed",
+                    alias_pinyin=to_pinyin(alias_text),
+                    is_verified=1,
+                    created_by=created_by,
+                )
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=500, detail="標準詞寫入後無法讀取")
+            aliases = g_repo.list_aliases(term_id)
+            return _term_to_out(term, aliases)
+        finally:
+            _close_quietly(g_repo)
+
+    # ── POST /api/v1/glossary/terms/{term_id}/aliases ─────────────────────
+
+    @app.post(
+        "/api/v1/glossary/terms/{term_id}/aliases",
+        response_model=CreateAliasResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            404: {"description": "標準詞不存在"},
+            409: {"description": "此標準詞下已有相同別名"},
+        },
+    )
+    def create_glossary_alias(
+        term_id: int,
+        body: CreateAliasRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> CreateAliasResponse:
+        """替指定標準詞手動新增單筆誤聽別名（自動計算別名拼音）。"""
+        from pipeline.glossary.phonetic import to_pinyin  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        created_by = _resolve_actor(x_meeting_user, cfg)
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            # upsert 會累加出現次數、保留舊來源與驗證狀態，與請求不符 → 明確回 409
+            existing_alias = g_repo.get_alias(term_id, body.alias_text)
+            if existing_alias is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"別名已存在（id={existing_alias.id}）：{body.alias_text}",
+                )
+            alias_id = g_repo.upsert_alias(
+                term_id,
+                body.alias_text,
+                body.source,
+                alias_pinyin=to_pinyin(body.alias_text),
+                is_verified=1 if body.is_verified else 0,
+                created_by=created_by,
+            )
+            alias = g_repo.get_alias_by_id(alias_id)
+            if alias is None:
+                raise HTTPException(status_code=500, detail="別名寫入後無法讀取")
+            base_out = _alias_to_out(alias)
+            return CreateAliasResponse(**base_out.model_dump(), term_id=term_id)
+        finally:
+            _close_quietly(g_repo)
+
+    # ── GET /api/v1/glossary/stats ────────────────────────────────────────
+
+    @app.get("/api/v1/glossary/stats", response_model=GlossaryStatsResponse)
+    def get_glossary_stats(
+        domain: str | None = None,
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryStatsResponse:
+        """查詢詞庫整體或分領域統計。"""
+        cfg = _resolve_config()
+        if not _effective_glossary_url(cfg):
+            return GlossaryStatsResponse(
+                total_terms=0,
+                active_terms=0,
+                candidate_terms=0,
+                total_aliases=0,
+                verified_aliases=0,
+                domains=[],
+            )
+
+        g_repo = _open_glossary_repo_or_error(cfg)
+        domain_filter = domain.strip() or None if domain is not None else None
+        try:
+            s = g_repo.stats(domain_tag=domain_filter)
+        finally:
+            _close_quietly(g_repo)
+
+        return GlossaryStatsResponse(
+            total_terms=s.total_terms,
+            active_terms=s.active_terms,
+            candidate_terms=s.candidate_terms,
+            total_aliases=s.total_aliases,
+            verified_aliases=s.verified_aliases,
+            domains=s.domains,
+        )
+
+    # ── POST /api/v1/glossary/terms/{term_id}/aliases/verify ──────────────
+
+    @app.post(
+        "/api/v1/glossary/terms/{term_id}/aliases/verify",
+        response_model=VerifyAliasResponse,
+    )
+    def verify_glossary_alias(
+        term_id: int,
+        body: VerifyAliasRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VerifyAliasResponse:
+        """將指定標準詞下的誤聽別名標記為已驗證。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            try:
+                g_repo.verify_alias(term_id, body.alias_text)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            alias = g_repo.get_alias(term_id, body.alias_text)
+            if alias is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"找不到別名：{body.alias_text}",
+                )
+            return VerifyAliasResponse(
+                id=alias.id,
+                term_id=term_id,
+                canonical_term=term.canonical_term,
+                alias_text=alias.alias_text,
+                is_verified=bool(alias.is_verified),
+            )
+        finally:
+            _close_quietly(g_repo)
+
+    # ── POST /api/v1/glossary/terms/{term_id}/aliases/unverify ────────────
+
+    @app.post(
+        "/api/v1/glossary/terms/{term_id}/aliases/unverify",
+        response_model=VerifyAliasResponse,
+    )
+    def unverify_glossary_alias(
+        term_id: int,
+        body: VerifyAliasRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VerifyAliasResponse:
+        """取消誤聽別名的驗證（is_verified → 0）；別名保留，但規則替換不再使用。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            try:
+                g_repo.unverify_alias(term_id, body.alias_text)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            alias = g_repo.get_alias(term_id, body.alias_text)
+            if alias is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"找不到別名：{body.alias_text}",
+                )
+            return VerifyAliasResponse(
+                id=alias.id,
+                term_id=term_id,
+                canonical_term=term.canonical_term,
+                alias_text=alias.alias_text,
+                is_verified=bool(alias.is_verified),
+            )
+        finally:
+            _close_quietly(g_repo)
+
+    # ── DELETE /api/v1/glossary/aliases/{alias_id} ────────────────────────
+
+    @app.delete(
+        "/api/v1/glossary/aliases/{alias_id}",
+        response_model=DeleteAliasResponse,
+    )
+    def delete_glossary_alias(
+        alias_id: int,
+        _auth: None = Depends(_check_auth),
+    ) -> DeleteAliasResponse:
+        """依主鍵識別碼刪除單筆誤聽別名，不調整標準詞命中次數。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            alias = g_repo.get_alias_by_id(alias_id)
+            if alias is None:
+                raise HTTPException(status_code=404, detail=f"找不到別名：{alias_id}")
+            deleted = g_repo.delete_alias(alias_id)
+            if not deleted:
+                raise HTTPException(status_code=404, detail=f"找不到別名：{alias_id}")
+            return DeleteAliasResponse(
+                deleted=True,
+                alias_id=alias_id,
+                term_id=alias.term_id,
+                alias_text=alias.alias_text,
+            )
+        finally:
+            _close_quietly(g_repo)
+
+    # ── PATCH /api/v1/glossary/terms/{term_id}/status ─────────────────────
+
+    @app.patch(
+        "/api/v1/glossary/terms/{term_id}/status",
+        response_model=UpdateTermStatusResponse,
+    )
+    def update_glossary_term_status(
+        term_id: int,
+        body: UpdateTermStatusRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> UpdateTermStatusResponse:
+        """變更標準詞狀態（deprecated 詞條不可復原為其他狀態）。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            if term.status == "deprecated" and body.status != "deprecated":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"標準詞 {term_id} 目前已為 deprecated，不可轉為 {body.status}",
+                )
+            try:
+                g_repo.set_term_status(term_id, body.status)
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "deprecated" in msg else 404
+                raise HTTPException(status_code=code, detail=msg) from exc
+            return UpdateTermStatusResponse(
+                id=term.id,
+                canonical_term=term.canonical_term,
+                previous_status=term.status,
+                status=body.status,
+            )
+        finally:
+            _close_quietly(g_repo)
+
+    # ── POST /api/v1/glossary/revoke ──────────────────────────────────────
+
+    @app.post(
+        "/api/v1/glossary/revoke",
+        response_model=RevokeAliasesResponse,
+    )
+    def revoke_glossary_aliases(
+        body: RevokeAliasesRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> RevokeAliasesResponse:
+        """依建立者、起始時間與來源批次撤銷誤聽別名（支援 dry_run 試算）。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        since_dt = datetime.fromisoformat(body.since) if body.since is not None else None
+        try:
+            if body.dry_run:
+                matched = g_repo.preview_revoke_aliases(
+                    created_by=body.created_by,
+                    since=since_dt,
+                    source=body.source,
+                )
+                return RevokeAliasesResponse(
+                    dry_run=True,
+                    created_by=body.created_by,
+                    source=body.source,
+                    since=body.since,
+                    affected_count=len(matched),
+                    deleted=0,
+                    aliases=[
+                        RevokeAliasPreviewItem(
+                            id=a.id,
+                            term_id=a.term_id,
+                            alias_text=a.alias_text,
+                            source=a.source,
+                            created_by=a.created_by,
+                            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+                        )
+                        for a in matched
+                    ],
+                )
+            deleted_count = g_repo.revoke_aliases(
+                created_by=body.created_by,
+                since=since_dt,
+                source=body.source,
+            )
+            return RevokeAliasesResponse(
+                dry_run=False,
+                created_by=body.created_by,
+                source=body.source,
+                since=body.since,
+                affected_count=deleted_count,
+                deleted=deleted_count,
+                aliases=[],
+            )
+        finally:
+            _close_quietly(g_repo)
+
+    def _load_raw_asr_from_record(job_id: str, record: dict[str, Any]) -> tuple[Path, Any]:
+        """從任務紀錄讀取並驗證 raw_asr.json，缺失或無效時拋出 HTTP 400。"""
+        from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+
+        raw_asr_path_str = record.get("raw_asr_path")
+        if not raw_asr_path_str:
+            raise HTTPException(
+                status_code=400,
+                detail=f"任務 {job_id} 未關聯有效的 raw_asr.json 檔案",
+            )
+        raw_asr_path = Path(raw_asr_path_str)
+        if not raw_asr_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=f"找不到任務 {job_id} 的 raw_asr.json 檔案：{raw_asr_path}",
+            )
+        try:
+            raw_asr = read_raw_asr(raw_asr_path)
+        except (RawAsrValidationError, Exception) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"raw_asr.json 無效或讀取失敗：{exc}",
+            ) from exc
+        return raw_asr_path, raw_asr
+
+    # ── POST /api/v1/jobs/{job_id}/eval ───────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/eval",
+        response_model=JobEvalResponse,
+        responses={
+            400: {"description": "raw_asr.json 無效或讀取失敗"},
+            404: {"description": "任務不存在"},
+            503: {"description": "已設定詞庫 URL 但無法開啟"},
+        },
+    )
+    def eval_job(
+        job_id: str,
+        body: JobEvalRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> JobEvalResponse:
+        """針對既有任務執行純唯讀正確稿評測，不寫入磁碟或改動詞庫。"""
+        from pipeline.eval import run_eval  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = (body.domain.strip() if body.domain else None) or _effective_domain(cfg)
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        # 有設定詞庫 URL 但開不起來時要回報錯誤，不能默默只算 raw 階段（看起來像正確稿沒有詞條）
+        g_repo = (
+            _open_glossary_repo_or_error(cfg, error_status_code=503)
+            if _effective_glossary_url(cfg)
+            else None
+        )
+        j_repo = None
+        try:
+            j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+            record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+            raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
+
+            # 只有真的跑過 LLM 融合才產出 llm 階段；未融合時存的是規則替換或引擎原文，
+            # 標成 llm 會誤導（舊任務 llm_fusion_applied 為 NULL，狀態未知，也不產出）
+            transcript_paragraphs: list[str] | None = None
+            if record.get("llm_fusion_applied") == 1:
+                llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
+                transcript_paragraphs = list(llm_texts.values()) or None
+
+            report = run_eval(
+                raw_asr,
+                body.reference_text,
+                glossary_repo=g_repo,
+                job_repo=None,
+                transcript_paragraphs=transcript_paragraphs,
+                domain=dom,
+                raw_asr_path=str(raw_asr_path),
+            )
+            return JobEvalResponse.model_validate(report.to_dict())
+        finally:
+            _close_quietly(g_repo, j_repo)
+
+    # ── POST /api/v1/jobs/{job_id}/learn-reference ────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/learn-reference",
+        response_model=JobLearnReferenceResponse,
+    )
+    def learn_job_from_reference(
+        job_id: str,
+        body: JobLearnReferenceRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> JobLearnReferenceResponse:
+        """從正確稿挖掘既有標準詞的誤聽別名，寫入詞庫與觀察紀錄。"""
+        from pipeline.glossary.learn import run_learn_from_reference  # noqa: PLC0415
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = (body.domain.strip() if body.domain else None) or _effective_domain(cfg)
+        actor = _resolve_actor(x_meeting_user, cfg)
+
+        j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+        g_repo = None
+        try:
+            record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+            g_repo = _open_glossary_repo_or_error(cfg, error_status_code=400)
+            raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
+
+            from pipeline.raw_asr import _is_chinese  # noqa: PLC0415
+
+            report = run_learn_from_reference(
+                raw_asr,
+                body.reference_text,
+                glossary_repo=g_repo,
+                job_repo=j_repo,
+                domain=dom,
+                # 詞庫詞條一律存為 zh（與 CLI 一致）；zh-TW、zh_Hant 等變體統一對應
+                language="zh" if _is_chinese(raw_asr.language or "zh") else raw_asr.language,
+                created_by=actor,
+                terms_only=body.terms_only,
+                raw_asr_path=str(raw_asr_path),
+                gold_path="<http-request>",
+            )
+            return JobLearnReferenceResponse.model_validate(report.to_json())
+        finally:
+            _close_quietly(g_repo, j_repo)
+
+    if static_dir is not None:
+        static_root = Path(static_dir).resolve()
+        if static_root.is_dir():
+            @app.get("/{full_path:path}", include_in_schema=False)
+            def serve_spa(full_path: str) -> Any:
+                """提供前端靜態資源，非 API 路徑找不到實體檔時回退 index.html。"""
+                if full_path == "api" or full_path.startswith("api/"):
+                    raise HTTPException(status_code=404, detail="Not Found")
+
+                if full_path:
+                    candidate = (static_root / full_path).resolve()
+                    if candidate.is_relative_to(static_root) and candidate.is_file():
+                        return FileResponse(candidate)
+
+                index_file = static_root / "index.html"
+                if index_file.is_file():
+                    return FileResponse(index_file)
+                raise HTTPException(status_code=404, detail="Not Found")
 
     return app
 
@@ -470,10 +1475,185 @@ def create_app(
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
 
 
+def _close_quietly(*repos: Any) -> None:
+    """安全關閉一個或多個 Repository，忽略 None 與關閉時的例外。"""
+    for repo in repos:
+        if repo is None:
+            continue
+        try:
+            repo.close()
+        except Exception:
+            pass
+
+
+def _strip_non_empty(value: str, field_name: str = "欄位") -> str:
+    """修剪字串前後空白，若為空字串則拋出 ValueError。"""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field_name} 不可為空或純空白")
+    return stripped
+
+
+def _segment_sort_key(segment_id: str) -> tuple[int, str]:
+    """段落識別碼排序鍵：純整數（含負數）依數值排序，其餘回退至 0 並以字串次序比較。"""
+    sid = str(segment_id)
+    if re.fullmatch(r"-?\d+", sid):
+        return (int(sid), sid)
+    return (0, sid)
+
+
+def _parse_llm_corrected_segments(
+    raw_text: str | dict[str, Any] | None,
+) -> dict[str, str]:
+    """解析 ``llm_corrected_text`` JSON 或段落對應字典，並依段落編號升序排列。"""
+    import json  # noqa: PLC0415
+
+    if not raw_text:
+        return {}
+
+    parsed: Any = raw_text
+    if isinstance(raw_text, str):
+        try:
+            parsed = json.loads(raw_text)
+        except Exception:
+            return {}
+
+    if not isinstance(parsed, dict):
+        return {}
+
+    ordered = sorted(parsed.items(), key=lambda kv: _segment_sort_key(str(kv[0])))
+    return {str(k): ("" if v is None else str(v)) for k, v in ordered}
+
+
+def _clean_actor(value: str | None) -> str:
+    """過濾控制字元、修剪空白並限制上限 64 字元。"""
+    if not value:
+        return ""
+    cleaned = "".join(ch for ch in value if not unicodedata.category(ch).startswith("C"))
+    return cleaned.strip()[:64].strip()
+
+
+def _resolve_actor(x_meeting_user: str | None, cfg: Any) -> str:
+    """依優先序解析操作者身分：``X-Meeting-User`` → 設定檔 ``user`` → ``"system"``。"""
+    actor = _clean_actor(x_meeting_user)
+    if actor:
+        return actor
+    cfg_user = _clean_actor(getattr(cfg, "user", None))
+    if cfg_user:
+        return cfg_user
+    return "system"
+
+
+_ALLOWED_FILE_KINDS: frozenset[str] = frozenset({
+    "srt",
+    "transcript",
+    "ensemble_report",
+    "summary",
+    "raw_asr",
+    "transcript_docx",
+    "ensemble_report_docx",
+    "summary_docx",
+})
+
+_FILE_MEDIA_TYPES: dict[str, str] = {
+    "srt": "text/plain; charset=utf-8",
+    "transcript": "text/markdown; charset=utf-8",
+    "ensemble_report": "text/markdown; charset=utf-8",
+    "summary": "text/markdown; charset=utf-8",
+    "raw_asr": "application/json; charset=utf-8",
+    "transcript_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "ensemble_report_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "summary_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+def _content_disposition(filename: str, *, download: bool) -> str:
+    """組合支援中文檔名的 RFC 5987 Content-Disposition 標頭值。"""
+    disposition = "attachment" if download else "inline"
+    ascii_fallback = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in filename
+    ) or "download"
+    utf8_encoded = quote(filename, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
+
+
+def _find_latest_summary(base_dir: Path, stem: str, ext: str) -> Path | None:
+    """在輸出目錄中尋找最新的總結檔（``<stem>_summary_N.<ext>`` 或 ``<stem>_summary.<ext>``）。"""
+    if not base_dir.is_dir():
+        return None
+    pattern = re.compile(rf"^{re.escape(stem)}_summary(?:_(\d+))?\.{re.escape(ext)}$")
+    best_idx = -1
+    best_path: Path | None = None
+    for entry in base_dir.iterdir():
+        if not entry.is_file():
+            continue
+        match = pattern.match(entry.name)
+        if not match:
+            continue
+        idx = int(match.group(1)) if match.group(1) is not None else 0
+        if idx > best_idx:
+            best_idx = idx
+            best_path = entry
+    return best_path
+
+
+def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
+    """依任務記錄推導目前磁碟上存在的白名單產物路徑。
+
+    路徑完全由資料庫中的 ``raw_asr_path`` 與 ``transcript_path`` 推導，
+    絕不拼接任何來自 HTTP 請求的字串。
+    """
+    resolved: dict[str, Path] = {}
+
+    raw_asr_raw = record.get("raw_asr_path")
+    if raw_asr_raw:
+        raw_asr_path = Path(raw_asr_raw)
+        if raw_asr_path.is_file():
+            resolved["raw_asr"] = raw_asr_path
+
+    transcript_raw = record.get("transcript_path")
+    if transcript_raw:
+        transcript_path = Path(transcript_raw)
+        if transcript_path.is_file():
+            resolved["transcript"] = transcript_path
+
+        if transcript_path.name.endswith("_transcript.md"):
+            stem = transcript_path.name[: -len("_transcript.md")]
+        else:
+            stem = transcript_path.stem
+        base_dir = transcript_path.parent
+
+        candidates = {
+            "srt": base_dir / f"{stem}.srt",
+            "ensemble_report": base_dir / f"{stem}_ensemble_report.md",
+            "transcript_docx": base_dir / f"{stem}_transcript.docx",
+            "ensemble_report_docx": base_dir / f"{stem}_ensemble_report.docx",
+        }
+        for kind, path in candidates.items():
+            if path.is_file():
+                resolved[kind] = path
+
+        latest_summary = _find_latest_summary(base_dir, stem, "md")
+        if latest_summary is not None:
+            resolved["summary"] = latest_summary
+            corresponding_docx = latest_summary.with_suffix(".docx")
+            if corresponding_docx.is_file():
+                resolved["summary_docx"] = corresponding_docx
+
+        if "summary_docx" not in resolved:
+            latest_summary_docx = _find_latest_summary(base_dir, stem, "docx")
+            if latest_summary_docx is not None:
+                resolved["summary_docx"] = latest_summary_docx
+
+    return resolved
+
+
 def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
-    """移除含會議內容的欄位後回傳任務記錄。"""
+    """移除含會議內容的欄位並附加目前存在的可存取產物清單。"""
     _PRIVATE_FIELDS = {"llm_corrected_text", "human_final_text"}
-    return {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+    sanitized = {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+    sanitized["available_files"] = sorted(_resolve_job_files(record).keys())
+    return sanitized
 
 
 # ── serve CLI 入口（供 pipeline.cli 呼叫）────────────────────────────────
@@ -488,6 +1668,8 @@ def run_server(
     config_path: Path | None = None,
     domain: str | None = None,
     jobs_base_dir: Path | None = None,
+    cors_origins: list[str] | None = None,
+    static_dir: Path | None = None,
 ) -> None:
     """以 uvicorn 啟動審閱 API 服務。
 
@@ -499,11 +1681,22 @@ def run_server(
         config_path:   設定檔路徑。
         domain:        詞庫領域標籤。
         jobs_base_dir: API 任務輸出根目錄。
+        cors_origins:  額外允許跨來源存取的來源清單。
+        static_dir:    選填前端靜態資源目錄。
 
     Raises:
-        SystemExit: host 非 loopback 且未設定 SERVICE_API_KEY 時以 exit 2 拒絕。
+        SystemExit: host 非 loopback 且未設定 SERVICE_API_KEY，或 static_dir 不存在時以 exit 2 拒絕。
     """
     import ipaddress  # noqa: PLC0415
+
+    if static_dir is not None:
+        static_path = Path(static_dir)
+        if not static_path.is_dir():
+            print(
+                f"錯誤：找不到靜態前端目錄：{static_path}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
     # ── 安全性：非 loopback 必須設定 SERVICE_API_KEY ─────────────────────
     _LOOPBACK_NETWORKS = (
@@ -544,5 +1737,7 @@ def run_server(
         config_path=config_path,
         domain=domain,
         jobs_base_dir=jobs_base_dir,
+        cors_origins=cors_origins,
+        static_dir=static_dir,
     )
     uvicorn.run(app, host=host, port=port)

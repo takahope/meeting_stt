@@ -39,6 +39,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -245,8 +246,32 @@ def _parse_engine_info(d: Any, name: str) -> RawEngineInfo:
     return RawEngineInfo(model=model, runtime=runtime, seconds=seconds)
 
 
+def _is_chinese(language: str) -> bool:
+    lang = language.lower()
+    return lang == "zh" or lang.startswith("zh-") or lang.startswith("zh_")
+
+
+def _to_traditional_segment(seg: RawSegment) -> RawSegment:
+    """把各引擎 ``text`` 以 OpenCC ``s2tw`` 轉繁體（只轉字形、不換詞）。
+
+    Cohere／Qwen3 輸出簡體，不轉的話繁體別名的規則式替換與精確別名比對都會失效。
+    ``words``（逐字時間戳記）不轉：逐字轉換會讓字與時間對不上，timing 對齊時自行轉換。
+    """
+    from pipeline.text import to_traditional_chars  # noqa: PLC0415
+
+    results = {
+        name: (
+            dataclasses.replace(r, text=to_traditional_chars(r.text)) if r.text else r
+        )
+        for name, r in seg.results.items()
+    }
+    return dataclasses.replace(seg, results=results)
+
+
 def read_raw_asr(path: Path) -> RawAsr:
     """從 JSON 檔案讀取並驗證 ``RawAsr``。
+
+    語言為中文時，各引擎 ``text`` 讀入後以 ``s2tw`` 轉成繁體（檔案本身保留引擎原始輸出）。
 
     Args:
         path: ``raw_asr.json`` 路徑。
@@ -287,6 +312,8 @@ def read_raw_asr(path: Path) -> RawAsr:
 
     raw_segs = _require(data, "segments", list, "")
     segments = [_parse_segment(seg, i) for i, seg in enumerate(raw_segs)]
+    if _is_chinese(language):
+        segments = [_to_traditional_segment(seg) for seg in segments]
 
     raw_engines = data.get("engines", {})
     if not isinstance(raw_engines, dict):

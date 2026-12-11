@@ -432,6 +432,7 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
             job_repo.update_llm_corrected_text(
                 job_id,
                 {str(k): v for k, v in fused_texts.items()},
+                fusion_applied=fusion_result is not None,
             )
         except Exception:
             pass

@@ -8,6 +8,16 @@ _CJK_RE = re.compile(
 )
 _ENG_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*")
 _TO_TRADITIONAL = OpenCC("s2twp")
+_TO_TRADITIONAL_CHARS = OpenCC("s2tw")
+
+
+def to_traditional_chars(text: str) -> str:
+    """簡體轉繁體，只轉字形、不改寫用語（OpenCC ``s2tw``）。
+
+    ``s2twp`` 會把「数据中心」改成「資料中心」、把「信息安全」錯轉成「資訊保安」，
+    改寫了講者實際說的詞；比對、替換與引擎原文一律用此函式。
+    """
+    return _TO_TRADITIONAL_CHARS.convert(text)
 
 
 def to_traditional(text: str) -> str:

@@ -1,0 +1,282 @@
+"""審閱 API v2 工單 06：OpenAPI 3.1 契約同步、全端點 Bearer 認證與 Schema 完整性測試。"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_OPENAPI_CONTRACT_PATH = _REPO_ROOT / "docs" / "api" / "openapi.json"
+
+_EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
+    ("GET", "/health"),
+    ("POST", "/api/v1/jobs"),
+    ("GET", "/api/v1/jobs"),
+    ("GET", "/api/v1/jobs/{job_id}"),
+    ("GET", "/api/v1/jobs/{job_id}/files/{kind}"),
+    ("GET", "/api/v1/jobs/{job_id}/segments"),
+    ("PUT", "/api/v1/jobs/{job_id}/final"),
+    ("POST", "/api/v1/jobs/{job_id}/eval"),
+    ("POST", "/api/v1/jobs/{job_id}/learn-reference"),
+    ("GET", "/api/v1/glossary/terms"),
+    ("POST", "/api/v1/glossary/terms"),
+    ("POST", "/api/v1/glossary/terms/{term_id}/aliases"),
+    ("GET", "/api/v1/glossary/stats"),
+    ("POST", "/api/v1/glossary/terms/{term_id}/aliases/verify"),
+    ("POST", "/api/v1/glossary/terms/{term_id}/aliases/unverify"),
+    ("DELETE", "/api/v1/glossary/aliases/{alias_id}"),
+    ("PATCH", "/api/v1/glossary/terms/{term_id}/status"),
+    ("POST", "/api/v1/glossary/revoke"),
+}
+
+
+@pytest.fixture
+def isolated_app(tmp_path: Path):
+    """建立完全隔離的 FastAPI 審閱應用實例。"""
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.review_api import create_app
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+
+    empty_cfg = tmp_path / "empty_config.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    return create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=empty_cfg,
+        jobs_base_dir=tmp_path / "jobs",
+    )
+
+
+def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
+    """所有 JSON 端點（含早期端點 /health、/segments、/final）皆須有具名 Pydantic Schema。"""
+    openapi = isolated_app.openapi()
+    schemas = openapi["components"]["schemas"]
+    paths = openapi["paths"]
+
+    # 1. /health 應有具名回應模型
+    health_ref = paths["/health"]["get"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    assert health_ref == "#/components/schemas/HealthResponse"
+    assert "HealthResponse" in schemas
+
+    # 2. GET /api/v1/jobs/{job_id}/segments 應有具名回應模型
+    seg_ref = paths["/api/v1/jobs/{job_id}/segments"]["get"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    assert seg_ref == "#/components/schemas/JobSegmentsResponse"
+    assert {"JobSegmentsResponse", "JobSegmentOut", "AppliedCorrectionOut"}.issubset(schemas.keys())
+
+    # 3. PUT /api/v1/jobs/{job_id}/final 應有具名請求與回應模型
+    final_op = paths["/api/v1/jobs/{job_id}/final"]["put"]
+    final_req_ref = final_op["requestBody"]["content"]["application/json"]["schema"].get("$ref")
+    final_res_ref = final_op["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    assert final_req_ref == "#/components/schemas/PutJobFinalRequest"
+    assert final_res_ref == "#/components/schemas/PutJobFinalResponse"
+    assert {"PutJobFinalRequest", "PutJobFinalResponse"}.issubset(schemas.keys())
+
+
+def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
+    """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""
+    assert _OPENAPI_CONTRACT_PATH.is_file(), f"缺少靜態 OpenAPI 契約檔：{_OPENAPI_CONTRACT_PATH}"
+
+    raw_text = _OPENAPI_CONTRACT_PATH.read_text(encoding="utf-8")
+    parsed = json.loads(raw_text)
+    live = isolated_app.openapi()
+
+    assert parsed == live
+    expected_text = json.dumps(live, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    assert raw_text == expected_text
+
+
+def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
+    """OpenAPI 規格必須完整涵蓋 17 個 /api/v1 端點與 /health。"""
+    live = isolated_app.openapi()
+    actual_endpoints: set[tuple[str, str]] = {
+        (method.upper(), path)
+        for path, methods in live["paths"].items()
+        for method in methods
+        if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+    }
+    assert actual_endpoints == _EXPECTED_ENDPOINTS
+
+
+def test_openapi_contract_contains_no_local_machine_paths() -> None:
+    """靜態 OpenAPI 契約不可夾帶執行期本機路徑（如 $HOME）。"""
+    assert _OPENAPI_CONTRACT_PATH.is_file()
+    raw_text = _OPENAPI_CONTRACT_PATH.read_text(encoding="utf-8")
+    home_dir = os.path.expanduser("~")
+    if home_dir and home_dir != "~":
+        assert home_dir not in raw_text
+    assert "/Users/" not in raw_text
+    assert "/home/" not in raw_text
+
+
+_API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
+    ("POST", "/api/v1/jobs", "/api/v1/jobs", {"files": {"raw_asr": ("raw.json", b"{}", "application/json")}}),
+    ("GET", "/api/v1/jobs", "/api/v1/jobs", {}),
+    ("GET", "/api/v1/jobs/{job_id}", "/api/v1/jobs/test-job-id", {}),
+    ("GET", "/api/v1/jobs/{job_id}/files/{kind}", "/api/v1/jobs/test-job-id/files/transcript", {}),
+    ("GET", "/api/v1/jobs/{job_id}/segments", "/api/v1/jobs/test-job-id/segments", {}),
+    ("PUT", "/api/v1/jobs/{job_id}/final", "/api/v1/jobs/test-job-id/final", {"json": {"transcript": "測試文字"}}),
+    ("POST", "/api/v1/jobs/{job_id}/eval", "/api/v1/jobs/test-job-id/eval", {"json": {"reference_text": "測試正確稿"}}),
+    ("POST", "/api/v1/jobs/{job_id}/learn-reference", "/api/v1/jobs/test-job-id/learn-reference", {"json": {"reference_text": "測試正確稿"}}),
+    ("GET", "/api/v1/glossary/terms", "/api/v1/glossary/terms", {}),
+    ("POST", "/api/v1/glossary/terms", "/api/v1/glossary/terms", {"json": {"canonical_term": "零信任"}}),
+    ("POST", "/api/v1/glossary/terms/{term_id}/aliases", "/api/v1/glossary/terms/1/aliases", {"json": {"alias_text": "靈信任"}}),
+    ("GET", "/api/v1/glossary/stats", "/api/v1/glossary/stats", {}),
+    ("POST", "/api/v1/glossary/terms/{term_id}/aliases/verify", "/api/v1/glossary/terms/1/aliases/verify", {"json": {"alias_text": "靈信任"}}),
+    ("POST", "/api/v1/glossary/terms/{term_id}/aliases/unverify", "/api/v1/glossary/terms/1/aliases/unverify", {"json": {"alias_text": "靈信任"}}),
+    ("DELETE", "/api/v1/glossary/aliases/{alias_id}", "/api/v1/glossary/aliases/1", {}),
+    ("PATCH", "/api/v1/glossary/terms/{term_id}/status", "/api/v1/glossary/terms/1/status", {"json": {"status": "active"}}),
+    ("POST", "/api/v1/glossary/revoke", "/api/v1/glossary/revoke", {"json": {"created_by": "tester", "dry_run": True}}),
+]
+
+
+def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 17 個 /api/v1/... 端點。"""
+    openapi_v1 = {
+        (method.upper(), path)
+        for path, methods in isolated_app.openapi()["paths"].items()
+        if path.startswith("/api/v1/")
+        for method in methods
+        if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+    }
+    tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
+    assert tested_v1 == openapi_v1
+    assert len(tested_v1) == 17
+
+
+@pytest.mark.parametrize(
+    ("method", "template", "url_path", "req_kwargs"),
+    _API_V1_AUTH_CASES,
+    ids=[f"{m} {t}" for m, t, _, _ in _API_V1_AUTH_CASES],
+)
+def test_all_api_v1_endpoints_require_valid_bearer_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    template: str,
+    url_path: str,
+    req_kwargs: dict,
+) -> None:
+    """設定 SERVICE_API_KEY 後，全部 /api/v1/... 端點無 token 或錯誤 token 均回傳 401。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.review_api import create_app
+
+    monkeypatch.setenv("SERVICE_API_KEY", "v2-contract-secret-key")
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+    empty_cfg = tmp_path / "empty_config.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=empty_cfg,
+            jobs_base_dir=tmp_path / "jobs",
+        )
+    )
+
+    # 未帶 Authorization 標頭 → 401
+    resp_missing = client.request(method, url_path, **req_kwargs)
+    assert resp_missing.status_code == 401, f"{method} {template} 未帶 token 回傳 {resp_missing.status_code}"
+    assert resp_missing.headers.get("www-authenticate") == "Bearer"
+
+    # 錯誤 Bearer token → 401
+    resp_wrong = client.request(
+        method,
+        url_path,
+        headers={"Authorization": "Bearer wrong-secret-key"},
+        **req_kwargs,
+    )
+    assert resp_wrong.status_code == 401, f"{method} {template} 錯誤 token 回傳 {resp_wrong.status_code}"
+    assert resp_wrong.headers.get("www-authenticate") == "Bearer"
+
+
+def test_health_remains_public_when_service_api_key_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """設定 SERVICE_API_KEY 時，GET /health 不帶 token 仍回傳 200。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    monkeypatch.setenv("SERVICE_API_KEY", "v2-contract-secret-key")
+    empty_cfg = tmp_path / "empty_config.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    client = TestClient(
+        create_app(
+            jobs_db_url=f"sqlite:///{tmp_path / 'jobs.db'}",
+            config_path=empty_cfg,
+            jobs_base_dir=tmp_path / "jobs",
+        )
+    )
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+
+    ok_resp = client.get(
+        "/api/v1/jobs",
+        headers={"Authorization": "Bearer v2-contract-secret-key"},
+    )
+    assert ok_resp.status_code == 200
+
+
+def test_put_job_final_accepts_segments_dict_with_typed_response(tmp_path: Path) -> None:
+    """PUT /api/v1/jobs/{job_id}/final 使用 segments 字典並回傳 PutJobFinalResponse 結構。"""
+    import uuid
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.review_api import create_app
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    j_repo = open_job_repo(j_url)
+    job_id = str(uuid.uuid4())
+    j_repo.create_job(job_id, audio_uri="test://audio.m4a")
+    j_repo.update_llm_corrected_text(job_id, {"1": "我們確認搜艾西的流程"})
+    j_repo.close()
+
+    empty_cfg = tmp_path / "empty_config.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=empty_cfg,
+            jobs_base_dir=tmp_path / "jobs",
+        )
+    )
+    resp = client.put(
+        f"/api/v1/jobs/{job_id}/final",
+        json={"segments": {"1": "我們確認SoIC的流程"}},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["job_id"] == job_id
+    assert set(body.keys()) == {
+        "job_id",
+        "transcript_path",
+        "added_aliases",
+        "new_terms",
+        "skipped",
+        "exit_code",
+    }
+    assert body["exit_code"] == 0
+    assert any(a["canonical_term"] == "SoIC" for a in body["added_aliases"])
+
+
+

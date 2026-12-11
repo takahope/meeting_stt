@@ -640,3 +640,49 @@ class TestConfigNewFields:
         assert config.domain == "資安"
         assert config.glossary_url == "sqlite:///tmp/glossary.db"
         assert config.jobs_db == "sqlite:///tmp/jobs.db"
+
+
+# ── 審查修正（2026-12-11）：任務記錄是否真的跑過 LLM 融合 ─────────────────
+
+
+def _only_job(jobs_url: str) -> dict:
+    from pipeline.glossary.repo import open_job_repo
+
+    repo = open_job_repo(jobs_url)
+    jobs, _ = repo.list_jobs()
+    record = repo.get_job(jobs[0]["job_id"]) if jobs else None
+    repo.close()
+    assert len(jobs) == 1
+    return record
+
+
+def test_import_no_correction_records_fusion_not_applied(tmp_path: Path) -> None:
+    raw_path = _write_fixture(tmp_path)
+    jobs_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    code = main(["import-raw", str(raw_path), "--output-dir", str(tmp_path / "out"),
+                 "--no-summary", "--no-correction", "--jobs-db", jobs_url])
+    assert code == 0
+    assert _only_job(jobs_url)["llm_fusion_applied"] == 0
+
+
+def test_import_fusion_success_records_fusion_applied(tmp_path: Path) -> None:
+    from pipeline.fusion import BatchStats, FusionResult, SegmentFusionResult
+
+    raw_path = _write_fixture(tmp_path)
+    jobs_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    fake_provider = _FakeProvider(responses=[_llm_response(1)], locality="local")
+    with (
+        patch("pipeline.llm.registry.parse_provider", return_value=fake_provider),
+        patch("pipeline.fusion.fuse_raw_asr") as mock_fuse,
+    ):
+        mock_fuse.return_value = FusionResult(
+            segment_results=[SegmentFusionResult(
+                segment_id=1, corrected_text="我們確認", method="llm",
+                applied_corrections=[], warnings=[],
+            )],
+            stats=BatchStats(calls=1, retries=0, fallbacks=0, prompt_bytes=100),
+        )
+        code = main(["import-raw", str(raw_path), "--output-dir", str(tmp_path / "out"),
+                     "--no-summary", "--correction-llm", "local:/fake.gguf", "--jobs-db", jobs_url])
+    assert code == 0
+    assert _only_job(jobs_url)["llm_fusion_applied"] == 1

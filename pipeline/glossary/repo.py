@@ -23,7 +23,7 @@ import os
 import sqlite3
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +172,29 @@ class GlossaryRepo(ABC):
         """依詞條 id 與別名文字查詢單一別名；不存在時回傳 None。"""
 
     @abstractmethod
+    def get_alias_by_id(self, alias_id: int) -> "GlossaryAlias | None":
+        """依別名主鍵 id 查詢單一別名；不存在時回傳 None。"""
+
+    @abstractmethod
+    def delete_alias(self, alias_id: int) -> bool:
+        """依別名主鍵 id 刪除單筆別名，回傳是否實際刪除（不調整詞條 hit_count）。"""
+
+    @abstractmethod
+    def preview_revoke_aliases(
+        self,
+        created_by: str,
+        since: "datetime | None" = None,
+        source: str = "llm_auto",
+    ) -> list[GlossaryAlias]:
+        """預覽將被 ``revoke_aliases`` 刪除的別名清單（不修改資料庫）。
+
+        Args:
+            created_by: 建立者帳號。
+            since:      若提供，只列出 ``last_seen_at >= since`` 的別名。
+            source:     別名來源（預設 ``'llm_auto'``）。
+        """
+
+    @abstractmethod
     def revoke_aliases(
         self,
         created_by: str,
@@ -186,6 +209,49 @@ class GlossaryRepo(ABC):
             created_by: 建立者帳號。
             since:      若提供，只刪除 last_seen_at >= since 的別名。
             source:     別名來源（預設 ``'llm_auto'``）。
+        """
+
+    @abstractmethod
+    def verify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 1（人工確認）。
+
+        Args:
+            term_id:    詞條 id。
+            alias_text: 別名文字。
+
+        Raises:
+            ValueError: 若別名不存在（找不到別名：{alias_text}）。
+        """
+
+    @abstractmethod
+    def unverify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 0（取消驗證，規則替換不再使用）。
+
+        Raises:
+            ValueError: 若別名不存在。
+        """
+
+    @abstractmethod
+    def set_term_status(self, term_id: int, status: str) -> None:
+        """設定詞條狀態（供 promote 等操作使用）。
+
+        允許的轉態：
+          - candidate → active（promote）
+          - active → active（no-op）
+          - active → deprecated（停用）
+          - candidate → deprecated
+
+        不允許的轉態：
+          - deprecated → 任何狀態（已停用詞條不可復原）
+
+        Args:
+            term_id: 詞條 id。
+            status:  目標狀態（active / candidate / deprecated）。
+
+        Raises:
+            ValueError: 若詞條不存在（找不到詞條：{term_id}）。
+            ValueError: 若目前狀態為 deprecated 且目標狀態不同（包含 deprecated 本身
+                        以外的任何值），訊息包含 ``"deprecated"``。
         """
 
     # ── 統計 ──────────────────────────────────────────────────────────
@@ -225,18 +291,45 @@ class JobRepo(ABC):
         """取得任務記錄（以 dict 回傳）。"""
 
     @abstractmethod
+    def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        domain_tag: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """列出任務記錄，依建立時間與插入順序降序排列。
+
+        Args:
+            status:     選填任務狀態篩選。
+            domain_tag: 選填領域標籤篩選。
+            limit:      分頁筆數上限（預設 50）。
+            offset:     分頁位移量（預設 0）。
+
+        Returns:
+            ``(jobs, total)``：分頁後的任務記錄清單與符合篩選條件的總筆數。
+        """
+
+    @abstractmethod
     def update_job_status(self, job_id: str, status: str) -> None:
         """更新任務狀態。"""
 
     @abstractmethod
     def update_llm_corrected_text(
-        self, job_id: str, corrected_texts: dict[str, str]
+        self,
+        job_id: str,
+        corrected_texts: dict[str, str],
+        *,
+        fusion_applied: bool | None = None,
     ) -> None:
         """更新 llm_corrected_text 欄位（segment_id 字串鍵 → 校正文字的 JSON）。
 
         Args:
             job_id:          任務 ID。
             corrected_texts: ``{str(segment_id): corrected_text}`` 字典。
+            fusion_applied:  這份文字是否來自 LLM 融合；None 表示不更動
+                             ``llm_fusion_applied`` 欄位。
         """
 
     @abstractmethod
@@ -301,6 +394,43 @@ class JobRepo(ABC):
 
         Returns:
             校正稽核紀錄清單（每筆為 dict）。
+        """
+
+    @abstractmethod
+    def add_alias_observation(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+        recording_hash: str,
+        engine: str,
+    ) -> None:
+        """記錄一筆別名觀察（INSERT OR IGNORE，同一份 gold 重跑不重複計數）。
+
+        Args:
+            alias_text:     誤聽別名（原文片段）。
+            canonical_term: 對應標準詞。
+            domain_tag:     領域標籤。
+            recording_hash: gold 正規化文字的 sha256（hex）。
+            engine:         引擎名稱。
+        """
+
+    @abstractmethod
+    def count_alias_observations(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+    ) -> tuple[int, int]:
+        """回傳 (distinct_engines_count, distinct_recording_hash_count)。
+
+        Args:
+            alias_text:     誤聽別名。
+            canonical_term: 標準詞。
+            domain_tag:     領域標籤。
+
+        Returns:
+            (不同引擎數, 不同錄音雜湊數)
         """
 
     @abstractmethod
@@ -578,26 +708,108 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         ).fetchone()
         return _row_to_alias(row) if row else None
 
+    def get_alias_by_id(self, alias_id: int) -> GlossaryAlias | None:
+        row = self._conn.execute(
+            "SELECT * FROM glossary_aliases WHERE id=?", (alias_id,)
+        ).fetchone()
+        return _row_to_alias(row) if row else None
+
+    def delete_alias(self, alias_id: int) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM glossary_aliases WHERE id=?", (alias_id,)
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _revoke_where(
+        created_by: str,
+        since: datetime | None,
+        source: str,
+    ) -> tuple[str, tuple[Any, ...]]:
+        if since is not None:
+            # SQLite CURRENT_TIMESTAMP 存的是 UTC「YYYY-MM-DD HH:MM:SS」字串；
+            # 先轉成同格式的 UTC 再比較（naive datetime 視為本機時間）。
+            since_str = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            return (
+                "created_by=? AND source=? AND last_seen_at >= ?",
+                (created_by, source, since_str),
+            )
+        return ("created_by=? AND source=?", (created_by, source))
+
+    def preview_revoke_aliases(
+        self,
+        created_by: str,
+        since: datetime | None = None,
+        source: str = "llm_auto",
+    ) -> list[GlossaryAlias]:
+        """預覽將被 revoke_aliases 刪除的別名清單（SQLite）。"""
+        where, params = self._revoke_where(created_by, since, source)
+        rows = self._conn.execute(
+            f"SELECT * FROM glossary_aliases WHERE {where} ORDER BY id ASC",
+            params,
+        ).fetchall()
+        return [_row_to_alias(r) for r in rows]
+
     def revoke_aliases(
         self,
         created_by: str,
         since: datetime | None = None,
         source: str = "llm_auto",
     ) -> int:
-        if since is not None:
-            since_str = since.isoformat()
-            cur = self._conn.execute(
-                "DELETE FROM glossary_aliases "
-                "WHERE created_by=? AND source=? AND last_seen_at >= ?",
-                (created_by, source, since_str),
-            )
-        else:
-            cur = self._conn.execute(
-                "DELETE FROM glossary_aliases WHERE created_by=? AND source=?",
-                (created_by, source),
-            )
+        where, params = self._revoke_where(created_by, since, source)
+        cur = self._conn.execute(
+            f"DELETE FROM glossary_aliases WHERE {where}",
+            params,
+        )
         self._conn.commit()
         return cur.rowcount
+
+    def verify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 1。"""
+        row = self._conn.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        self._conn.execute(
+            "UPDATE glossary_aliases SET is_verified=1 WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def unverify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 0。"""
+        row = self._conn.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        self._conn.execute(
+            "UPDATE glossary_aliases SET is_verified=0 WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def set_term_status(self, term_id: int, status: str) -> None:
+        """設定詞條狀態。deprecated 詞條不可重新啟用。"""
+        row = self._conn.execute(
+            "SELECT status FROM glossary_terms WHERE id=?", (term_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"找不到詞條：{term_id}")
+        current_status: str = row["status"]
+        if current_status == "deprecated" and status != "deprecated":
+            raise ValueError(
+                f"詞條 {term_id} 目前狀態為 deprecated，不允許轉為 {status!r}"
+            )
+        self._conn.execute(
+            "UPDATE glossary_terms SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (status, term_id),
+        )
+        self._conn.commit()
 
     def stats(self, domain_tag: str | None = None) -> GlossaryStats:
         where = "WHERE domain_tag=?" if domain_tag else ""
@@ -617,12 +829,25 @@ class _SqliteGlossaryRepo(GlossaryRepo):
             + " status='candidate'",
             params,
         ).fetchone()[0]
-        total_aliases = self._conn.execute(
-            "SELECT COUNT(*) FROM glossary_aliases"
-        ).fetchone()[0]
-        verified_aliases = self._conn.execute(
-            "SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1"
-        ).fetchone()[0]
+        if domain_tag:
+            total_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id WHERE t.domain_tag=?",
+                (domain_tag,),
+            ).fetchone()[0]
+            verified_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id "
+                "WHERE t.domain_tag=? AND a.is_verified=1",
+                (domain_tag,),
+            ).fetchone()[0]
+        else:
+            total_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases"
+            ).fetchone()[0]
+            verified_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1"
+            ).fetchone()[0]
         domain_rows = self._conn.execute(
             "SELECT DISTINCT domain_tag FROM glossary_terms ORDER BY domain_tag"
         ).fetchall()
@@ -872,6 +1097,51 @@ class _PgGlossaryRepo(GlossaryRepo):
         cols = [d[0] for d in cur.description]
         return _dict_to_alias(dict(zip(cols, row)))
 
+    def get_alias_by_id(self, alias_id: int) -> GlossaryAlias | None:
+        cur = self._cur()
+        cur.execute("SELECT * FROM glossary_aliases WHERE id=%s", (alias_id,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in cur.description]
+        return _dict_to_alias(dict(zip(cols, row)))
+
+    def delete_alias(self, alias_id: int) -> bool:
+        cur = self._cur()
+        cur.execute("DELETE FROM glossary_aliases WHERE id=%s", (alias_id,))
+        deleted = cur.rowcount > 0
+        self._conn.commit()
+        return deleted
+
+    @staticmethod
+    def _revoke_where(
+        created_by: str,
+        since: datetime | None,
+        source: str,
+    ) -> tuple[str, tuple[Any, ...]]:
+        if since is not None:
+            return (
+                "created_by=%s AND source=%s AND last_seen_at >= %s",
+                (created_by, source, since),
+            )
+        return ("created_by=%s AND source=%s", (created_by, source))
+
+    def preview_revoke_aliases(
+        self,
+        created_by: str,
+        since: datetime | None = None,
+        source: str = "llm_auto",
+    ) -> list[GlossaryAlias]:
+        """預覽將被 revoke_aliases 刪除的別名清單（PostgreSQL）。"""
+        cur = self._cur()
+        where, params = self._revoke_where(created_by, since, source)
+        cur.execute(
+            f"SELECT * FROM glossary_aliases WHERE {where} ORDER BY id ASC",
+            params,
+        )
+        cols = [d[0] for d in cur.description]
+        return [_dict_to_alias(dict(zip(cols, r))) for r in cur.fetchall()]
+
     def revoke_aliases(
         self,
         created_by: str,
@@ -879,20 +1149,62 @@ class _PgGlossaryRepo(GlossaryRepo):
         source: str = "llm_auto",
     ) -> int:
         cur = self._cur()
-        if since is not None:
-            cur.execute(
-                "DELETE FROM glossary_aliases "
-                "WHERE created_by=%s AND source=%s AND last_seen_at >= %s",
-                (created_by, source, since),
-            )
-        else:
-            cur.execute(
-                "DELETE FROM glossary_aliases WHERE created_by=%s AND source=%s",
-                (created_by, source),
-            )
+        where, params = self._revoke_where(created_by, since, source)
+        cur.execute(f"DELETE FROM glossary_aliases WHERE {where}", params)
         count = cur.rowcount
         self._conn.commit()
         return count
+
+    def verify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 1（PostgreSQL）。"""
+        cur = self._cur()
+        cur.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        cur.execute(
+            "UPDATE glossary_aliases SET is_verified=1 WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def unverify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 0（PostgreSQL）。"""
+        cur = self._cur()
+        cur.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        if cur.fetchone() is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        cur.execute(
+            "UPDATE glossary_aliases SET is_verified=0 WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def set_term_status(self, term_id: int, status: str) -> None:
+        """設定詞條狀態（PostgreSQL）。deprecated 詞條不可重新啟用。"""
+        cur = self._cur()
+        cur.execute(
+            "SELECT status FROM glossary_terms WHERE id=%s", (term_id,)
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise ValueError(f"找不到詞條：{term_id}")
+        current_status: str = row[0]
+        if current_status == "deprecated" and status != "deprecated":
+            raise ValueError(
+                f"詞條 {term_id} 目前狀態為 deprecated，不允許轉為 {status!r}"
+            )
+        cur.execute(
+            "UPDATE glossary_terms SET status=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+            (status, term_id),
+        )
+        self._conn.commit()
 
     def stats(self, domain_tag: str | None = None) -> GlossaryStats:
         cur = self._cur()
@@ -911,10 +1223,25 @@ class _PgGlossaryRepo(GlossaryRepo):
             params,
         )
         candidate = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM glossary_aliases")
-        total_aliases = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1")
-        verified_aliases = cur.fetchone()[0]
+        if domain_tag:
+            cur.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id WHERE t.domain_tag=%s",
+                (domain_tag,),
+            )
+            total_aliases = cur.fetchone()[0]
+            cur.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id "
+                "WHERE t.domain_tag=%s AND a.is_verified=1",
+                (domain_tag,),
+            )
+            verified_aliases = cur.fetchone()[0]
+        else:
+            cur.execute("SELECT COUNT(*) FROM glossary_aliases")
+            total_aliases = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1")
+            verified_aliases = cur.fetchone()[0]
         cur.execute(
             "SELECT DISTINCT domain_tag FROM glossary_terms ORDER BY domain_tag"
         )
@@ -970,6 +1297,34 @@ class _SqliteJobRepo(JobRepo):
         ).fetchone()
         return dict(row) if row else None
 
+    def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        domain_tag: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("job_status=?")
+            params.append(status)
+        if domain_tag is not None:
+            clauses.append("domain_tag=?")
+            params.append(domain_tag)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        total: int = self._conn.execute(
+            f"SELECT COUNT(*) FROM transcription_jobs {where}",
+            params,
+        ).fetchone()[0]
+        rows = self._conn.execute(
+            f"SELECT * FROM transcription_jobs {where} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
     def update_job_status(self, job_id: str, status: str) -> None:
         self._conn.execute(
             "UPDATE transcription_jobs SET job_status=? WHERE job_id=?",
@@ -978,12 +1333,24 @@ class _SqliteJobRepo(JobRepo):
         self._conn.commit()
 
     def update_llm_corrected_text(
-        self, job_id: str, corrected_texts: dict[str, str]
+        self,
+        job_id: str,
+        corrected_texts: dict[str, str],
+        *,
+        fusion_applied: bool | None = None,
     ) -> None:
-        self._conn.execute(
-            "UPDATE transcription_jobs SET llm_corrected_text=? WHERE job_id=?",
-            (json.dumps(corrected_texts, ensure_ascii=False), job_id),
-        )
+        payload = json.dumps(corrected_texts, ensure_ascii=False)
+        if fusion_applied is None:
+            self._conn.execute(
+                "UPDATE transcription_jobs SET llm_corrected_text=? WHERE job_id=?",
+                (payload, job_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE transcription_jobs SET llm_corrected_text=?, llm_fusion_applied=? "
+                "WHERE job_id=?",
+                (payload, 1 if fusion_applied else 0, job_id),
+            )
         self._conn.commit()
 
     def add_correction_log(
@@ -1052,6 +1419,43 @@ class _SqliteJobRepo(JobRepo):
             (job_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def add_alias_observation(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+        recording_hash: str,
+        engine: str,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO alias_observations
+                (alias_text, canonical_term, domain_tag, recording_hash, engine)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (alias_text, canonical_term, domain_tag, recording_hash, engine),
+        )
+        self._conn.commit()
+
+    def count_alias_observations(
+        self,
+        alias_text: str,
+        canonical_term: str,
+        domain_tag: str,
+    ) -> tuple[int, int]:
+        row = self._conn.execute(
+            """
+            SELECT COUNT(DISTINCT engine) AS distinct_engines,
+                   COUNT(DISTINCT recording_hash) AS distinct_recordings
+              FROM alias_observations
+             WHERE alias_text=? AND canonical_term=? AND domain_tag=?
+            """,
+            (alias_text, canonical_term, domain_tag),
+        ).fetchone()
+        if row is None:
+            return (0, 0)
+        return (row[0], row[1])
 
     def close(self) -> None:
         self._conn.close()

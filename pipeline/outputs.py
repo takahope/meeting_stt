@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 _TRANSCRIPT_SUFFIX = "_transcript.md"
@@ -59,5 +60,25 @@ def summary_path_for(transcript_path: Path) -> Path:
     n = 1
     while candidate.exists():
         candidate = transcript_path.with_name(f"{stem}_summary_{n}.md")
+        n += 1
+    return candidate
+
+
+def _now() -> datetime:
+    """目前本機時間（獨立成函式方便測試替換）。"""
+    return datetime.now()
+
+
+def timestamped_path(base: Path) -> Path:
+    """在副檔名前加上本機時間戳 ``_YYYYMMDD-HHMMSS``，回傳不存在的路徑。
+
+    同一秒內重複產生（腳本連跑、並行請求）時，再依序加 ``_2``、``_3``…，
+    保證不覆寫既有檔案。例：``report.json`` → ``report_20261211-143052.json``。
+    """
+    stamp = _now().strftime("%Y%m%d-%H%M%S")
+    candidate = base.with_name(f"{base.stem}_{stamp}{base.suffix}")
+    n = 2
+    while candidate.exists():
+        candidate = base.with_name(f"{base.stem}_{stamp}_{n}{base.suffix}")
         n += 1
     return candidate

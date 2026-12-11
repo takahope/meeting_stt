@@ -1,5 +1,6 @@
 """本機 llama-server GGUF Provider（以子程序啟動 llama-server，支援 context manager）。"""
 import atexit
+import os
 import socket
 import subprocess
 import time
@@ -33,7 +34,17 @@ class LocalProvider:
     _HEALTH_TIMEOUT_SEC = 900  # 35B 等級 GGUF 冷啟動載入可能需要數分鐘
     _STOP_TIMEOUT_SEC = 10
 
-    def __init__(self, model_path: str, model: str = "default") -> None:
+    def __init__(
+        self, model_path: str, model: str = "default", thinking: bool | None = None
+    ) -> None:
+        """``thinking``：None → 讀環境變數 ``MEETING_LLM_THINKING``（on/off，預設 off）。
+
+        思考模式（Qwen 系列 ``enable_thinking``）每批會先產生數千 tokens 的推理，
+        實測佔融合校正 85% 以上時間（ticket 23），故本機預設關閉。
+        """
+        if thinking is None:
+            thinking = os.environ.get("MEETING_LLM_THINKING", "off").strip().lower() in ("on", "1", "true")
+        self._thinking = thinking
         self._model_path = model_path
         self._model = model
         self.name: str = f"local:{model_path}"
@@ -58,7 +69,8 @@ class LocalProvider:
             stderr=subprocess.DEVNULL,
         )
         base_url = f"http://127.0.0.1:{port}/v1"
-        self._delegate = OpenAICompatProvider(base_url, model=self._model)
+        extra = None if self._thinking else {"chat_template_kwargs": {"enable_thinking": False}}
+        self._delegate = OpenAICompatProvider(base_url, model=self._model, extra_body=extra)
 
         health_url = f"http://127.0.0.1:{port}/health"
         deadline = time.monotonic() + self._HEALTH_TIMEOUT_SEC
