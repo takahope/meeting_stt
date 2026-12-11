@@ -11,6 +11,7 @@ output/
 *_raw_asr.json
 *_eval.json
 *_eval_*.json
+eval_runs/
 *.tmp
 *.docx
 ~$*
