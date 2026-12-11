@@ -20,6 +20,7 @@ import os
 import sys
 import tempfile
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -104,6 +105,47 @@ def create_app(
         total_aliases: int
         verified_aliases: int
         domains: list[str]
+
+    class CreateGlossaryTermRequest(BaseModel):
+        """手動新增標準詞請求模型。"""
+
+        canonical_term: str = Field(..., min_length=1, description="標準詞")
+        domain: str | None = Field(None, description="領域標籤（未指定時使用服務有效領域）")
+        language: str = Field("zh", min_length=1, description="語言代碼")
+        description: str = Field("", description="語意說明")
+        priority_weight: float = Field(1.0, description="優先權重")
+        status: Literal["active", "candidate"] = Field(
+            "active", description="初始狀態（僅允許 active 或 candidate）"
+        )
+        aliases: list[str] = Field(default_factory=list, description="可選初始誤聽別名清單")
+
+        @field_validator("canonical_term", "language")
+        @classmethod
+        def _must_not_be_blank(cls, v: str) -> str:
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("欄位不可為空或純空白")
+            return stripped
+
+    class CreateAliasRequest(BaseModel):
+        """手動新增誤聽別名請求模型。"""
+
+        alias_text: str = Field(..., min_length=1, description="誤聽別名文字")
+        source: str = Field("manual_seed", min_length=1, description="別名來源")
+        is_verified: bool = Field(True, description="是否已驗證")
+
+        @field_validator("alias_text", "source")
+        @classmethod
+        def _must_not_be_blank(cls, v: str) -> str:
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("欄位不可為空或純空白")
+            return stripped
+
+    class CreateAliasResponse(GlossaryAliasOut):
+        """手動新增誤聽別名回應模型。"""
+
+        term_id: int
 
     class VerifyAliasRequest(BaseModel):
         """人工確認誤聽別名請求模型。"""
@@ -251,6 +293,55 @@ def create_app(
         pending: list[LearnPendingAliasOut]
         exit_code: int
 
+    class RevokeAliasesRequest(BaseModel):
+        """批次撤銷誤聽別名請求模型。"""
+
+        created_by: str = Field(..., min_length=1, description="要撤銷的別名建立者")
+        since: str | None = Field(None, description="選填 ISO-8601 起始時間字串")
+        source: str = Field("llm_auto", min_length=1, description="別名來源")
+        dry_run: bool = Field(False, description="試算模式：true 時只預覽不實際刪除")
+
+        @field_validator("created_by", "source")
+        @classmethod
+        def _must_not_be_blank(cls, v: str) -> str:
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("欄位不可為空或純空白")
+            return stripped
+
+        @field_validator("since")
+        @classmethod
+        def _validate_since_iso(cls, v: str | None) -> str | None:
+            if v is None:
+                return None
+            stripped = v.strip()
+            try:
+                datetime.fromisoformat(stripped)
+            except ValueError as exc:
+                raise ValueError("since 須為合法的 ISO-8601 時間格式") from exc
+            return stripped
+
+    class RevokeAliasPreviewItem(BaseModel):
+        """批次撤銷試算別名明細模型。"""
+
+        id: int
+        term_id: int
+        alias_text: str
+        source: str
+        created_by: str
+        last_seen_at: str
+
+    class RevokeAliasesResponse(BaseModel):
+        """批次撤銷誤聽別名回應模型。"""
+
+        dry_run: bool
+        created_by: str
+        source: str
+        since: str | None = None
+        affected_count: int
+        deleted: int
+        aliases: list[RevokeAliasPreviewItem]
+
     app = FastAPI(
         title="Meeting Pipeline 審閱 API",
         description="會議轉錄任務管理與詞庫審閱 HTTP API（Ticket 15）",
@@ -343,6 +434,31 @@ def create_app(
             return open_glossary_repo(g_url)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
+
+    def _alias_to_out(a: Any) -> GlossaryAliasOut:
+        return GlossaryAliasOut(
+            id=a.id,
+            alias_text=a.alias_text,
+            source=a.source,
+            occurrence_count=a.occurrence_count,
+            confidence_score=a.confidence_score,
+            is_verified=bool(a.is_verified),
+            created_by=a.created_by,
+            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+        )
+
+    def _term_to_out(term: Any, aliases: list[Any]) -> GlossaryTermOut:
+        return GlossaryTermOut(
+            id=term.id,
+            canonical_term=term.canonical_term,
+            domain_tag=term.domain_tag,
+            language=term.language,
+            description=term.description or "",
+            status=term.status,
+            priority_weight=term.priority_weight,
+            hit_count=term.hit_count,
+            aliases=[_alias_to_out(a) for a in aliases],
+        )
 
     # ── 健康檢查 ──────────────────────────────────────────────────────────
 
@@ -678,33 +794,104 @@ def create_app(
                     needle in a.alias_text.lower() for a in aliases
                 ):
                     continue
-            result.append(
-                GlossaryTermOut(
-                    id=term.id,
-                    canonical_term=term.canonical_term,
-                    domain_tag=term.domain_tag,
-                    language=term.language,
-                    description=term.description or "",
-                    status=term.status,
-                    priority_weight=term.priority_weight,
-                    hit_count=term.hit_count,
-                    aliases=[
-                        GlossaryAliasOut(
-                            id=a.id,
-                            alias_text=a.alias_text,
-                            source=a.source,
-                            occurrence_count=a.occurrence_count,
-                            confidence_score=a.confidence_score,
-                            is_verified=bool(a.is_verified),
-                            created_by=a.created_by,
-                            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
-                        )
-                        for a in aliases
-                    ],
-                )
-            )
+            result.append(_term_to_out(term, aliases))
 
         return GlossaryTermsResponse(terms=result, total=len(result))
+
+    # ── POST /api/v1/glossary/terms ───────────────────────────────────────
+
+    @app.post(
+        "/api/v1/glossary/terms",
+        response_model=GlossaryTermOut,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_glossary_term(
+        body: CreateGlossaryTermRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryTermOut:
+        """手動新增標準詞（自動計算無調號拼音並寫入可選初始手動別名）。"""
+        from pipeline.glossary.phonetic import to_pinyin  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = (body.domain or "").strip() or _effective_domain(cfg)
+        created_by = _resolve_actor(x_meeting_user, cfg)
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term_id = g_repo.add_term(
+                body.canonical_term,
+                dom,
+                body.language,
+                phonetic_pinyin=to_pinyin(body.canonical_term),
+                description=body.description,
+                priority_weight=body.priority_weight,
+                status=body.status,
+                created_by=created_by,
+            )
+            for raw_alias in body.aliases:
+                alias_text = raw_alias.strip()
+                if not alias_text:
+                    continue
+                g_repo.upsert_alias(
+                    term_id,
+                    alias_text,
+                    "manual_seed",
+                    alias_pinyin=to_pinyin(alias_text),
+                    is_verified=1,
+                    created_by=created_by,
+                )
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=500, detail="標準詞寫入後無法讀取")
+            aliases = g_repo.list_aliases(term_id)
+            return _term_to_out(term, aliases)
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+
+    # ── POST /api/v1/glossary/terms/{term_id}/aliases ─────────────────────
+
+    @app.post(
+        "/api/v1/glossary/terms/{term_id}/aliases",
+        response_model=CreateAliasResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_glossary_alias(
+        term_id: int,
+        body: CreateAliasRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> CreateAliasResponse:
+        """替指定標準詞手動新增單筆誤聽別名（自動計算別名拼音）。"""
+        from pipeline.glossary.phonetic import to_pinyin  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        created_by = _resolve_actor(x_meeting_user, cfg)
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            alias_id = g_repo.upsert_alias(
+                term_id,
+                body.alias_text,
+                body.source,
+                alias_pinyin=to_pinyin(body.alias_text),
+                is_verified=1 if body.is_verified else 0,
+                created_by=created_by,
+            )
+            alias = g_repo.get_alias_by_id(alias_id)
+            if alias is None:
+                raise HTTPException(status_code=500, detail="別名寫入後無法讀取")
+            base_out = _alias_to_out(alias)
+            return CreateAliasResponse(**base_out.model_dump(), term_id=term_id)
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
 
     # ── GET /api/v1/glossary/stats ────────────────────────────────────────
 
@@ -857,6 +1044,66 @@ def create_app(
                 canonical_term=term.canonical_term,
                 previous_status=term.status,
                 status=body.status,
+            )
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+
+    # ── POST /api/v1/glossary/revoke ──────────────────────────────────────
+
+    @app.post(
+        "/api/v1/glossary/revoke",
+        response_model=RevokeAliasesResponse,
+    )
+    def revoke_glossary_aliases(
+        body: RevokeAliasesRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> RevokeAliasesResponse:
+        """依建立者、起始時間與來源批次撤銷誤聽別名（支援 dry_run 試算）。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        since_dt = datetime.fromisoformat(body.since) if body.since is not None else None
+        try:
+            if body.dry_run:
+                matched = g_repo.preview_revoke_aliases(
+                    created_by=body.created_by,
+                    since=since_dt,
+                    source=body.source,
+                )
+                return RevokeAliasesResponse(
+                    dry_run=True,
+                    created_by=body.created_by,
+                    source=body.source,
+                    since=body.since,
+                    affected_count=len(matched),
+                    deleted=0,
+                    aliases=[
+                        RevokeAliasPreviewItem(
+                            id=a.id,
+                            term_id=a.term_id,
+                            alias_text=a.alias_text,
+                            source=a.source,
+                            created_by=a.created_by,
+                            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+                        )
+                        for a in matched
+                    ],
+                )
+            deleted_count = g_repo.revoke_aliases(
+                created_by=body.created_by,
+                since=since_dt,
+                source=body.source,
+            )
+            return RevokeAliasesResponse(
+                dry_run=False,
+                created_by=body.created_by,
+                source=body.source,
+                since=body.since,
+                affected_count=deleted_count,
+                deleted=deleted_count,
+                aliases=[],
             )
         finally:
             try:

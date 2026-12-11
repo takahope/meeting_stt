@@ -180,6 +180,21 @@ class GlossaryRepo(ABC):
         """依別名主鍵 id 刪除單筆別名，回傳是否實際刪除（不調整詞條 hit_count）。"""
 
     @abstractmethod
+    def preview_revoke_aliases(
+        self,
+        created_by: str,
+        since: "datetime | None" = None,
+        source: str = "llm_auto",
+    ) -> list[GlossaryAlias]:
+        """預覽將被 ``revoke_aliases`` 刪除的別名清單（不修改資料庫）。
+
+        Args:
+            created_by: 建立者帳號。
+            since:      若提供，只列出 ``last_seen_at >= since`` 的別名。
+            source:     別名來源（預設 ``'llm_auto'``）。
+        """
+
+    @abstractmethod
     def revoke_aliases(
         self,
         created_by: str,
@@ -671,26 +686,47 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         self._conn.commit()
         return cur.rowcount > 0
 
+    @staticmethod
+    def _revoke_where(
+        created_by: str,
+        since: datetime | None,
+        source: str,
+    ) -> tuple[str, tuple[Any, ...]]:
+        if since is not None:
+            # SQLite CURRENT_TIMESTAMP 存的是 UTC「YYYY-MM-DD HH:MM:SS」字串；
+            # 先轉成同格式的 UTC 再比較（naive datetime 視為本機時間）。
+            since_str = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            return (
+                "created_by=? AND source=? AND last_seen_at >= ?",
+                (created_by, source, since_str),
+            )
+        return ("created_by=? AND source=?", (created_by, source))
+
+    def preview_revoke_aliases(
+        self,
+        created_by: str,
+        since: datetime | None = None,
+        source: str = "llm_auto",
+    ) -> list[GlossaryAlias]:
+        """預覽將被 revoke_aliases 刪除的別名清單（SQLite）。"""
+        where, params = self._revoke_where(created_by, since, source)
+        rows = self._conn.execute(
+            f"SELECT * FROM glossary_aliases WHERE {where} ORDER BY id ASC",
+            params,
+        ).fetchall()
+        return [_row_to_alias(r) for r in rows]
+
     def revoke_aliases(
         self,
         created_by: str,
         since: datetime | None = None,
         source: str = "llm_auto",
     ) -> int:
-        if since is not None:
-            # SQLite CURRENT_TIMESTAMP 存的是 UTC「YYYY-MM-DD HH:MM:SS」字串；
-            # 先轉成同格式的 UTC 再比較（naive datetime 視為本機時間）。
-            since_str = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            cur = self._conn.execute(
-                "DELETE FROM glossary_aliases "
-                "WHERE created_by=? AND source=? AND last_seen_at >= ?",
-                (created_by, source, since_str),
-            )
-        else:
-            cur = self._conn.execute(
-                "DELETE FROM glossary_aliases WHERE created_by=? AND source=?",
-                (created_by, source),
-            )
+        where, params = self._revoke_where(created_by, since, source)
+        cur = self._conn.execute(
+            f"DELETE FROM glossary_aliases WHERE {where}",
+            params,
+        )
         self._conn.commit()
         return cur.rowcount
 
@@ -1028,6 +1064,35 @@ class _PgGlossaryRepo(GlossaryRepo):
         self._conn.commit()
         return deleted
 
+    @staticmethod
+    def _revoke_where(
+        created_by: str,
+        since: datetime | None,
+        source: str,
+    ) -> tuple[str, tuple[Any, ...]]:
+        if since is not None:
+            return (
+                "created_by=%s AND source=%s AND last_seen_at >= %s",
+                (created_by, source, since),
+            )
+        return ("created_by=%s AND source=%s", (created_by, source))
+
+    def preview_revoke_aliases(
+        self,
+        created_by: str,
+        since: datetime | None = None,
+        source: str = "llm_auto",
+    ) -> list[GlossaryAlias]:
+        """預覽將被 revoke_aliases 刪除的別名清單（PostgreSQL）。"""
+        cur = self._cur()
+        where, params = self._revoke_where(created_by, since, source)
+        cur.execute(
+            f"SELECT * FROM glossary_aliases WHERE {where} ORDER BY id ASC",
+            params,
+        )
+        cols = [d[0] for d in cur.description]
+        return [_dict_to_alias(dict(zip(cols, r))) for r in cur.fetchall()]
+
     def revoke_aliases(
         self,
         created_by: str,
@@ -1035,17 +1100,8 @@ class _PgGlossaryRepo(GlossaryRepo):
         source: str = "llm_auto",
     ) -> int:
         cur = self._cur()
-        if since is not None:
-            cur.execute(
-                "DELETE FROM glossary_aliases "
-                "WHERE created_by=%s AND source=%s AND last_seen_at >= %s",
-                (created_by, source, since),
-            )
-        else:
-            cur.execute(
-                "DELETE FROM glossary_aliases WHERE created_by=%s AND source=%s",
-                (created_by, source),
-            )
+        where, params = self._revoke_where(created_by, since, source)
+        cur.execute(f"DELETE FROM glossary_aliases WHERE {where}", params)
         count = cur.rowcount
         self._conn.commit()
         return count
