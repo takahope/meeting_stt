@@ -219,7 +219,7 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
         try:
             from pipeline.fusion import FusionConfig, fuse_raw_asr
             from pipeline.llm.registry import parse_provider
-            correction_provider = parse_provider(request.effective_correction_llm)  # type: ignore[arg-type]
+            correction_provider = parse_provider(request.effective_correction_llm, purpose="correction")  # type: ignore[arg-type]
             fusion_config = FusionConfig(timing_engine=request.timing_engine)
             if not request.json_output:
                 _log("[1/4] LLM 融合校正…")
@@ -406,7 +406,7 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
         summary_path_out = outputs.summary
         if request.effective_summary_llm:
             from pipeline.llm.registry import parse_provider
-            provider = parse_provider(request.effective_summary_llm)
+            provider = parse_provider(request.effective_summary_llm, purpose="summary")
             ok = generate_meeting_summary(outputs.transcript, summary_path_out, provider=provider)
         else:
             ok = generate_meeting_summary(

@@ -166,7 +166,7 @@ LLM 有兩個用途，可以各自指定 Provider：
 
 | Provider 規格 | 位置 | 說明 |
 |---|---|---|
-| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` ；預設關閉思考模式（`MEETING_LLM_THINKING=on` 可開啟） |
+| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` ；融合校正預設關閉思考模式、會議總結預設開啟（見下方） |
 | `openai-compat:http://localhost:8080/v1` | 視網址而定 | 任何 OpenAI 相容 API（自架的 llama-server、vLLM 等） |
 | `agy`、`agy:<model>` | 雲端 | Antigravity CLI |
 | `claude` | 雲端 | Claude Code CLI（`claude -p`） |
@@ -186,7 +186,14 @@ meeting transcribe meeting.m4a \
 
 ### 隱私開關（`--local-only`）
 
-**思考模式**：Qwen 系列本機模型預設會先輸出一段推理再作答。實測 2.5 小時錄音的融合校正，思考開啟約 58 分鐘、關閉約 11.5 分鐘，專業詞命中率相同（97.4%），因此 `local:` 預設關閉；需要時設環境變數 `MEETING_LLM_THINKING=on`。
+**思考模式**：Qwen 系列本機模型預設會先輸出一段推理再作答。融合校正與會議總結各有一個開關：
+
+| 環境變數 | 用途 | 預設 |
+|---|---|---|
+| `MEETING_CORRECTION_THINKING` | 融合校正（分批呼叫數十次） | `off` |
+| `MEETING_SUMMARY_THINKING` | 會議總結（只呼叫一次） | `on` |
+
+實測 2.5 小時錄音的融合校正，思考開啟約 58 分鐘、關閉約 11.5 分鐘，專業詞命中率相同（97.4%），所以校正預設關閉；總結需要整體歸納，保留思考。只對 `local:` 有效。
 
 加上 `--local-only`（或設定檔 `privacy = "local-only"`）後，所有雲端 Provider 都會被拒絕（結束碼 2，且不會建立任何輸出）。校正與總結都只能用 `local:` 或本機的 `openai-compat:`。機密會議請一律加上。
 

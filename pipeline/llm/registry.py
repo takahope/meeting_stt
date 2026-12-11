@@ -16,13 +16,15 @@ from pipeline.llm.providers.local import LocalProvider
 from pipeline.llm.providers.openai_compat import OpenAICompatProvider
 
 
-def parse_provider(spec: str) -> Provider:
+def parse_provider(spec: str, *, purpose: str | None = None) -> Provider:
     """將規格字串解析為 Provider 實例。
 
     Parameters
     ----------
     spec:
         Provider 規格字串（見模組說明）。
+    purpose:
+        ``"correction"`` 或 ``"summary"``；目前只影響 ``local:`` 的思考模式預設值。
 
     Raises
     ------
@@ -55,7 +57,7 @@ def parse_provider(spec: str) -> Provider:
             raise ValueError(
                 "local: 格式需要模型路徑，例如 local:/path/to/model.gguf"
             )
-        return LocalProvider(path)
+        return LocalProvider(path, purpose=purpose)
     raise ValueError(
         f"無法辨識的 LLM Provider 規格：{spec!r}；"
         f"支援格式：agy、agy:<model>、claude、codex、"

@@ -35,15 +35,27 @@ class LocalProvider:
     _STOP_TIMEOUT_SEC = 10
 
     def __init__(
-        self, model_path: str, model: str = "default", thinking: bool | None = None
+        self,
+        model_path: str,
+        model: str = "default",
+        thinking: bool | None = None,
+        purpose: str | None = None,
     ) -> None:
-        """``thinking``：None → 讀環境變數 ``MEETING_LLM_THINKING``（on/off，預設 off）。
+        """``thinking`` 為 None 時依 ``purpose`` 讀環境變數決定（ticket 26）：
 
-        思考模式（Qwen 系列 ``enable_thinking``）每批會先產生數千 tokens 的推理，
-        實測佔融合校正 85% 以上時間（ticket 23），故本機預設關閉。
+        - ``"correction"``（融合校正）→ ``MEETING_CORRECTION_THINKING``，預設 off：
+          分批呼叫數十次，思考佔 85% 以上時間且不提升命中率（ticket 23 實測）。
+        - 其他（``"summary"`` 或 None）→ ``MEETING_SUMMARY_THINKING``，預設 on：
+          總結只呼叫一次、需要整體歸納，保留模型原本的思考行為。
         """
         if thinking is None:
-            thinking = os.environ.get("MEETING_LLM_THINKING", "off").strip().lower() in ("on", "1", "true")
+            var, default = (
+                ("MEETING_CORRECTION_THINKING", "off")
+                if purpose == "correction"
+                else ("MEETING_SUMMARY_THINKING", "on")
+            )
+            thinking = os.environ.get(var, default).strip().lower() in ("on", "1", "true")
+        self._purpose = purpose
         self._thinking = thinking
         self._model_path = model_path
         self._model = model

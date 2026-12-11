@@ -119,5 +119,6 @@ ticket 02–09 在 WSL 上都做完了：整套測試 50 passed、1 skipped（Ma
 | 23 本機 LLM 預設關閉思考模式 | done | 11 |
 | 24 unverify-alias 取消別名驗證 | done | 19 |
 | 25 審閱 API 取消驗證端點 | done | 24 |
+| 26 校正／總結思考開關分開 | done | 23 |
 
 00–16 已合併至 master（2026-12-10）。17–24 完成，feat/reference-eval-learn 已併入 feat/review-api-v2（2026-12-11，尚未併入 master）；下一步：使用者提供第一份正確逐字稿後跑 meeting eval，再討論方案 2 的調整與 replace.py 邊界檢查。

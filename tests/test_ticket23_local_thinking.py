@@ -31,13 +31,17 @@ def test_openai_compat_default_has_no_extra_keys():
     assert "chat_template_kwargs" not in body
 
 
+_ENV_VARS = ("MEETING_CORRECTION_THINKING", "MEETING_SUMMARY_THINKING", "MEETING_LLM_THINKING")
+
+
 def _local_delegate_body(monkeypatch, env=None, **kw):
+    """建立 LocalProvider 並攔截啟動，回傳送出的請求 body。env：{變數: 值}。"""
     from pipeline.llm.providers import local as local_mod
 
-    if env is None:
-        monkeypatch.delenv("MEETING_LLM_THINKING", raising=False)
-    else:
-        monkeypatch.setenv("MEETING_LLM_THINKING", env)
+    for k in _ENV_VARS:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in (env or {}).items():
+        monkeypatch.setenv(k, v)
     p = local_mod.LocalProvider("/m.gguf", **kw)
     with patch.object(local_mod.subprocess, "Popen") as popen, \
             patch.object(local_mod.urllib.request, "urlopen"):
@@ -46,16 +50,71 @@ def _local_delegate_body(monkeypatch, env=None, **kw):
     return _capture(p._delegate)
 
 
-def test_local_thinking_off_by_default(monkeypatch):
-    body = _local_delegate_body(monkeypatch)
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+_OFF = {"enable_thinking": False}
 
 
-def test_local_thinking_on_via_env(monkeypatch):
-    body = _local_delegate_body(monkeypatch, env="on")
+# ── Ticket 26：校正與總結各自的思考開關 ──────────────────────────────────
+
+
+def test_correction_thinking_off_by_default(monkeypatch):
+    assert _local_delegate_body(monkeypatch, purpose="correction")["chat_template_kwargs"] == _OFF
+
+
+def test_correction_thinking_on_via_env(monkeypatch):
+    body = _local_delegate_body(monkeypatch, {"MEETING_CORRECTION_THINKING": "on"}, purpose="correction")
     assert "chat_template_kwargs" not in body
 
 
-def test_local_thinking_param_overrides_env(monkeypatch):
-    body = _local_delegate_body(monkeypatch, env="on", thinking=False)
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+def test_summary_thinking_on_by_default(monkeypatch):
+    assert "chat_template_kwargs" not in _local_delegate_body(monkeypatch, purpose="summary")
+
+
+def test_summary_thinking_off_via_env(monkeypatch):
+    body = _local_delegate_body(monkeypatch, {"MEETING_SUMMARY_THINKING": "off"}, purpose="summary")
+    assert body["chat_template_kwargs"] == _OFF
+
+
+def test_no_purpose_behaves_like_summary(monkeypatch):
+    assert "chat_template_kwargs" not in _local_delegate_body(monkeypatch)
+
+
+def test_switches_are_independent(monkeypatch):
+    env = {"MEETING_CORRECTION_THINKING": "off", "MEETING_SUMMARY_THINKING": "on"}
+    assert _local_delegate_body(monkeypatch, env, purpose="correction")["chat_template_kwargs"] == _OFF
+    assert "chat_template_kwargs" not in _local_delegate_body(monkeypatch, env, purpose="summary")
+
+
+def test_explicit_thinking_param_overrides_env(monkeypatch):
+    body = _local_delegate_body(
+        monkeypatch, {"MEETING_SUMMARY_THINKING": "on"}, purpose="summary", thinking=False
+    )
+    assert body["chat_template_kwargs"] == _OFF
+
+
+def test_old_single_switch_is_ignored(monkeypatch):
+    """MEETING_LLM_THINKING 已移除，不再影響任何用途。"""
+    body = _local_delegate_body(monkeypatch, {"MEETING_LLM_THINKING": "on"}, purpose="correction")
+    assert body["chat_template_kwargs"] == _OFF
+
+
+def test_parse_provider_passes_purpose():
+    from pipeline.llm.registry import parse_provider
+
+    assert parse_provider("local:/m.gguf", purpose="correction")._purpose == "correction"
+    assert parse_provider("local:/m.gguf")._purpose is None
+    parse_provider("agy", purpose="summary")  # 非 local Provider 忽略 purpose
+
+
+def test_call_sites_pass_purpose():
+    """校正呼叫點傳 correction、總結呼叫點傳 summary。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "pipeline"
+    calls = []
+    for f in (root / "cli" / "__init__.py", root / "import_service.py"):
+        calls += re.findall(r"parse_provider\(([^)]*effective_(?:correction|summary)_llm[^)]*)\)", f.read_text(encoding="utf-8"))
+    corr = [c for c in calls if "correction_llm" in c]
+    assert len(corr) == 2 and all('purpose="correction"' in c for c in corr)
+    summ = [c for c in calls if "summary_llm" in c]
+    assert len(summ) == 3 and all('purpose="summary"' in c for c in summ)

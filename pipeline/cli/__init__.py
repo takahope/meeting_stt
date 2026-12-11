@@ -444,7 +444,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         # LLM 融合路徑
         try:
             from pipeline.fusion import FusionConfig, fuse_raw_asr  # noqa: PLC0415
-            correction_provider = parse_provider(effective_correction_llm)
+            correction_provider = parse_provider(effective_correction_llm, purpose="correction")
             fusion_config = FusionConfig(timing_engine=timing_engine)
             if not json_output:
                 _log("[1/4] LLM 融合校正…")
@@ -660,7 +660,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             _log(f"[{last_step}/{total_steps}] 會議總結…")
         summary_path_out = outputs.summary
         if effective_summary_llm:
-            provider = parse_provider(effective_summary_llm)
+            provider = parse_provider(effective_summary_llm, purpose="summary")
             ok = generate_meeting_summary(outputs.transcript, summary_path_out, provider=provider)
         else:
             ok = generate_meeting_summary(
@@ -784,7 +784,7 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 
     target = summary_path_for(transcript)
     if effective_summary_llm:
-        provider = parse_provider(effective_summary_llm)
+        provider = parse_provider(effective_summary_llm, purpose="summary")
         ok = generate_meeting_summary(transcript, target, provider=provider)
     else:
         ok = generate_meeting_summary(transcript, target, agy_model=getattr(args, "agy_model", None))
