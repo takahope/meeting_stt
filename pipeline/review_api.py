@@ -19,6 +19,7 @@ FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 creat
 import os
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,8 @@ def create_app(
     config_path: Path | None = None,
     domain: str | None = None,
     jobs_base_dir: Path | None = None,
+    cors_origins: list[str] | None = None,
+    static_dir: Path | None = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -44,6 +47,8 @@ def create_app(
         config_path:   設定檔路徑（TOML）。
         domain:        詞庫領域標籤（預設 ``'資安'``）。
         jobs_base_dir: API 任務輸出根目錄（預設 ``~/.local/share/meeting-stt/jobs/``）。
+        cors_origins:  額外允許跨來源存取的來源清單（與 ``MEETING_CORS_ORIGINS`` 合併）。
+        static_dir:    選填打包後的前端靜態資源目錄（支援單頁應用路由回退）。
 
     Returns:
         FastAPI 應用實例。
@@ -51,7 +56,8 @@ def create_app(
     Raises:
         ImportError: fastapi 未安裝時。
     """
-    from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, UploadFile, status  # noqa: PLC0415
+    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, status  # noqa: PLC0415
+    from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
     from fastapi.responses import JSONResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
 
@@ -59,6 +65,22 @@ def create_app(
         title="Meeting Pipeline 審閱 API",
         description="會議轉錄任務管理與詞庫審閱 HTTP API（Ticket 15）",
         version="1.0.0",
+    )
+
+    env_origins_raw = os.environ.get("MEETING_CORS_ORIGINS", "")
+    raw_origins = list(cors_origins or ()) + env_origins_raw.split(",")
+    allowed_origins: list[str] = []
+    for item in raw_origins:
+        cleaned = item.strip()
+        if cleaned and cleaned != "*" and cleaned not in allowed_origins:
+            allowed_origins.append(cleaned)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Meeting-User"],
     )
 
     _bearer_scheme = HTTPBearer(auto_error=False)
@@ -138,6 +160,7 @@ def create_app(
         summary_llm: str | None = Form(None),
         local_only: bool = Form(False),
         domain_override: str | None = Form(None, alias="domain"),
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
     ) -> JSONResponse:
         """上傳 raw_asr.json 建立任務，執行融合校正並匯出輸出。
@@ -153,7 +176,7 @@ def create_app(
 
         cfg = _resolve_config()
         dom = domain_override or _effective_domain(cfg)
-        created_by: str = getattr(cfg, "user", None) or "system"
+        created_by: str = _resolve_actor(x_meeting_user, cfg)
 
         # 隱私檢查（exit 2 鏡像，HTTP 400）
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
@@ -328,6 +351,7 @@ def create_app(
     def put_job_final(
         job_id: str,
         body: dict[str, Any] = Body(...),
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
     ) -> JSONResponse:
         """送出人工定稿，觸發軌道 B 回寫。
@@ -358,7 +382,7 @@ def create_app(
 
         cfg = _resolve_config()
         dom = _effective_domain(cfg)
-        created_by: str = getattr(cfg, "user", None) or "system"
+        created_by: str = _resolve_actor(x_meeting_user, cfg)
         g_url = _effective_glossary_url(cfg)
 
         if not g_url:
@@ -464,10 +488,50 @@ def create_app(
 
         return JSONResponse(content={"terms": result, "total": len(result)})
 
+    if static_dir is not None:
+        static_root = Path(static_dir).resolve()
+        if static_root.is_dir():
+            from fastapi.responses import FileResponse  # noqa: PLC0415
+
+            @app.get("/{full_path:path}", include_in_schema=False)
+            def serve_spa(full_path: str) -> Any:
+                """提供前端靜態資源，非 API 路徑找不到實體檔時回退 index.html。"""
+                if full_path == "api" or full_path.startswith("api/"):
+                    raise HTTPException(status_code=404, detail="Not Found")
+
+                if full_path:
+                    candidate = (static_root / full_path).resolve()
+                    if candidate.is_relative_to(static_root) and candidate.is_file():
+                        return FileResponse(candidate)
+
+                index_file = static_root / "index.html"
+                if index_file.is_file():
+                    return FileResponse(index_file)
+                raise HTTPException(status_code=404, detail="Not Found")
+
     return app
 
 
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
+
+
+def _clean_actor(value: str | None) -> str:
+    """過濾控制字元、修剪空白並限制上限 64 字元。"""
+    if not value:
+        return ""
+    cleaned = "".join(ch for ch in value if not unicodedata.category(ch).startswith("C"))
+    return cleaned.strip()[:64].strip()
+
+
+def _resolve_actor(x_meeting_user: str | None, cfg: Any) -> str:
+    """依優先序解析操作者身分：``X-Meeting-User`` → 設定檔 ``user`` → ``"system"``。"""
+    actor = _clean_actor(x_meeting_user)
+    if actor:
+        return actor
+    cfg_user = _clean_actor(getattr(cfg, "user", None))
+    if cfg_user:
+        return cfg_user
+    return "system"
 
 
 def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
@@ -488,6 +552,8 @@ def run_server(
     config_path: Path | None = None,
     domain: str | None = None,
     jobs_base_dir: Path | None = None,
+    cors_origins: list[str] | None = None,
+    static_dir: Path | None = None,
 ) -> None:
     """以 uvicorn 啟動審閱 API 服務。
 
@@ -499,11 +565,22 @@ def run_server(
         config_path:   設定檔路徑。
         domain:        詞庫領域標籤。
         jobs_base_dir: API 任務輸出根目錄。
+        cors_origins:  額外允許跨來源存取的來源清單。
+        static_dir:    選填前端靜態資源目錄。
 
     Raises:
-        SystemExit: host 非 loopback 且未設定 SERVICE_API_KEY 時以 exit 2 拒絕。
+        SystemExit: host 非 loopback 且未設定 SERVICE_API_KEY，或 static_dir 不存在時以 exit 2 拒絕。
     """
     import ipaddress  # noqa: PLC0415
+
+    if static_dir is not None:
+        static_path = Path(static_dir)
+        if not static_path.is_dir():
+            print(
+                f"錯誤：找不到靜態前端目錄：{static_path}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
     # ── 安全性：非 loopback 必須設定 SERVICE_API_KEY ─────────────────────
     _LOOPBACK_NETWORKS = (
@@ -544,5 +621,7 @@ def run_server(
         config_path=config_path,
         domain=domain,
         jobs_base_dir=jobs_base_dir,
+        cors_origins=cors_origins,
+        static_dir=static_dir,
     )
     uvicorn.run(app, host=host, port=port)
