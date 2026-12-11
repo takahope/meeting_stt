@@ -283,6 +283,27 @@ class JobRepo(ABC):
         """取得任務記錄（以 dict 回傳）。"""
 
     @abstractmethod
+    def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        domain_tag: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """列出任務記錄，依建立時間與插入順序降序排列。
+
+        Args:
+            status:     選填任務狀態篩選。
+            domain_tag: 選填領域標籤篩選。
+            limit:      分頁筆數上限（預設 50）。
+            offset:     分頁位移量（預設 0）。
+
+        Returns:
+            ``(jobs, total)``：分頁後的任務記錄清單與符合篩選條件的總筆數。
+        """
+
+    @abstractmethod
     def update_job_status(self, job_id: str, status: str) -> None:
         """更新任務狀態。"""
 
@@ -1232,6 +1253,34 @@ class _SqliteJobRepo(JobRepo):
             "SELECT * FROM transcription_jobs WHERE job_id=?", (job_id,)
         ).fetchone()
         return dict(row) if row else None
+
+    def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        domain_tag: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("job_status=?")
+            params.append(status)
+        if domain_tag is not None:
+            clauses.append("domain_tag=?")
+            params.append(domain_tag)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        total: int = self._conn.execute(
+            f"SELECT COUNT(*) FROM transcription_jobs {where}",
+            params,
+        ).fetchone()[0]
+        rows = self._conn.execute(
+            f"SELECT * FROM transcription_jobs {where} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+        return [dict(r) for r in rows], total
 
     def update_job_status(self, job_id: str, status: str) -> None:
         self._conn.execute(
