@@ -857,3 +857,27 @@ def test_alias_used_correctly_in_reference_is_not_promoted(tmp_path):
     assert r.promoted == []
     assert [p.reason for p in r.pending if p.alias_text == "資訊安全"] == ["in_reference"]
     assert alias is not None and alias.is_verified == 0
+
+
+def test_alias_with_extra_surrounding_words_is_skipped(tmp_path):
+    """誤聽片段比詞條多出 2 字以上（如「這個治安」→「資安」）→ 跳過，避免替換時刪字。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    g.add_term("資安", "general", "zh", status="active")
+    raw = _raw(tmp_path, {"cohere": "我說這個治安很重要", "breeze": "我說這個治安很重要"}, "a")
+    r = run_learn_from_reference(raw, "我說資安很重要", g, j, **kw)
+    g.close(); j.close()
+    assert all(a.alias_text != "這個治安" for a in r.added_aliases)
+    assert r.promoted == []
+
+
+def test_alias_with_leading_filler_is_skipped(tmp_path):
+    """誤聽片段以贅字開頭（如「啊治安署」）→ 跳過，替換會吃掉贅字。"""
+    from pipeline.glossary.learn import run_learn_from_reference
+
+    g, j, kw = _ref_env(tmp_path)
+    raw = _raw(tmp_path, {"cohere": "今天啊治安署來函", "breeze": "今天啊治安署來函"}, "a")
+    r = run_learn_from_reference(raw, "今天資安署來函", g, j, **kw)
+    g.close(); j.close()
+    assert all(a.alias_text != "啊治安署" for a in r.added_aliases)

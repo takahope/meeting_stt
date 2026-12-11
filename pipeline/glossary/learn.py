@@ -778,6 +778,7 @@ class ReferenceLearnReport:
         }
 
 
+_FILLER_CHARS = set("嗯啊呃唔喔哦哇哈吶")
 _CHINESE_NUMERAL_CHARS = set("零〇一二兩三四五六七八九十百千萬億點")
 
 
@@ -816,6 +817,11 @@ def _process_reference_pair(
     # 數字寫法差異（一六五 vs 165）不是誤聽
     if _is_numeral_style_change(wrong, corrected):
         report.skipped.append(SkippedChange(wrong, corrected, "數字寫法差異"))
+        return
+
+    # 片段比詞條多／少 2 字以上，或以贅字開頭／結尾 → 對齊多吃了周邊字，替換會刪字
+    if abs(len(wrong) - len(corrected)) > 1 or wrong[0] in _FILLER_CHARS or wrong[-1] in _FILLER_CHARS:
+        report.skipped.append(SkippedChange(wrong, corrected, "片段含周邊字，邊界不可靠"))
         return
 
     # 只學既有詞條的誤聽：正確稿是完整逐字稿，其餘差異多為口語、虛詞或對齊誤差；
