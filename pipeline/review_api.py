@@ -17,11 +17,13 @@ FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 creat
 """
 
 import os
+import re
 import sys
 import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
 # ── 預設值 ────────────────────────────────────────────────────────────────
 _DEFAULT_JOBS_BASE = Path.home() / ".local" / "share" / "meeting-stt" / "jobs"
@@ -56,13 +58,48 @@ def create_app(
     Raises:
         ImportError: fastapi 未安裝時。
     """
-    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, status  # noqa: PLC0415
+    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
-    from fastapi.responses import JSONResponse  # noqa: PLC0415
+    from fastapi.responses import FileResponse, JSONResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
     from pydantic import BaseModel, Field, field_validator  # noqa: PLC0415
 
-    # ── 詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）────────
+    # ── 任務與詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）──
+
+    class JobOut(BaseModel):
+        """單筆任務摘要模型（已過濾敏感會議內容）。"""
+
+        job_id: str
+        audio_uri: str
+        domain_tag: str
+        raw_asr_path: str | None = None
+        output_stem: str | None = None
+        transcript_path: str | None = None
+        job_status: str
+        created_at: str | None = None
+        reviewed_at: str | None = None
+        available_files: list[str] = Field(default_factory=list)
+
+    class JobListResponse(BaseModel):
+        """任務列表回應模型。"""
+
+        jobs: list[JobOut]
+        total: int
+        limit: int
+        offset: int
+
+    class CreateJobResponse(BaseModel):
+        """建立任務回應模型。"""
+
+        job_id: str | None
+        outputs: dict[str, str | None]
+        engines: dict[str, Any]
+        segments: dict[str, Any]
+        timing: dict[str, int]
+        fusion: dict[str, Any]
+        summary: str
+        warnings: list[str]
+        exit_code: int
 
     class GlossaryAliasOut(BaseModel):
         """誤聽別名輸出模型。"""
@@ -250,20 +287,22 @@ def create_app(
 
     # ── POST /api/v1/jobs ─────────────────────────────────────────────────
 
-    @app.post("/api/v1/jobs")
+    @app.post("/api/v1/jobs", response_model=CreateJobResponse)
     def create_job(
         raw_asr: UploadFile = File(..., description="raw_asr.json 檔案"),
         speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
         timing_engine: str = Form("cohere"),
         language: str | None = Form(None),
         no_summary: bool = Form(True),
+        no_correction: bool = Form(False),
+        docx: bool = Form(False),
         correction_llm: str | None = Form(None),
         summary_llm: str | None = Form(None),
         local_only: bool = Form(False),
         domain_override: str | None = Form(None, alias="domain"),
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> CreateJobResponse:
         """上傳 raw_asr.json 建立任務，執行融合校正並匯出輸出。
 
         刻意用同步 ``def``：FastAPI 放到 threadpool，不阻塞事件迴圈。
@@ -279,9 +318,38 @@ def create_app(
         dom = domain_override or _effective_domain(cfg)
         created_by: str = _resolve_actor(x_meeting_user, cfg)
 
-        # 隱私檢查（exit 2 鏡像，HTTP 400）
+        # 繼承設定檔預設 Provider（顯式關閉時不繼承）
+        correction_input = (
+            (correction_llm.strip() or None) if correction_llm is not None else None
+        )
+        summary_input = (
+            (summary_llm.strip() or None) if summary_llm is not None else None
+        )
+        effective_correction_llm: str | None = (
+            None
+            if no_correction
+            else (
+                correction_input
+                or getattr(cfg, "correction_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+        effective_summary_llm: str | None = (
+            None
+            if no_summary
+            else (
+                summary_input
+                or getattr(cfg, "summary_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+
+        # 隱私檢查（exit 2 鏡像，HTTP 400，必須在建立輸出目錄前執行）
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
-        for label, spec in [("correction_llm", correction_llm), ("summary_llm", summary_llm)]:
+        for label, spec in [
+            ("correction_llm", effective_correction_llm),
+            ("summary_llm", effective_summary_llm),
+        ]:
             if spec:
                 try:
                     p = parse_provider(spec)
@@ -311,16 +379,16 @@ def create_app(
             speakers=speakers,
             language=language,
             no_summary=no_summary,
-            effective_summary_llm=summary_llm,
-            effective_correction_llm=correction_llm,
-            no_correction=correction_llm is None,
+            effective_summary_llm=effective_summary_llm,
+            effective_correction_llm=effective_correction_llm,
+            no_correction=no_correction or (effective_correction_llm is None),
             domain=dom,
             glossary_url=_effective_glossary_url(cfg),
             jobs_db_url=_effective_jobs_db_url(cfg),
             created_by=created_by,
             privacy=privacy,
-            agy_model=None,
-            docx=False,
+            agy_model=getattr(cfg, "agy_model", None) if not effective_summary_llm else None,
+            docx=docx,
             json_output=True,
             job_id=job_id,
         )
@@ -332,28 +400,60 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"任務執行失敗：{exc}") from exc
 
-        return JSONResponse(
-            content={
-                "job_id": result.job_id,
-                "outputs": result.outputs,
-                "engines": result.engines,
-                "segments": result.segments,
-                "timing": result.timing,
-                "fusion": result.fusion,
-                "summary": result.summary,
-                "warnings": result.warnings,
-                "exit_code": result.exit_code,
-            },
-            status_code=200,
+        return CreateJobResponse(
+            job_id=result.job_id,
+            outputs=result.outputs,
+            engines=result.engines,
+            segments=result.segments,
+            timing=result.timing,
+            fusion=result.fusion,
+            summary=result.summary,
+            warnings=result.warnings,
+            exit_code=result.exit_code,
+        )
+
+    # ── GET /api/v1/jobs ──────────────────────────────────────────────────
+
+    @app.get("/api/v1/jobs", response_model=JobListResponse)
+    def list_jobs(
+        status: str | None = None,
+        domain: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        _auth: None = Depends(_check_auth),
+    ) -> JobListResponse:
+        """查詢歷史轉錄任務列表（依建立時間降序，不含敏感會議內文）。"""
+        cfg = _resolve_config()
+        _, j_repo = _open_repos(cfg)
+        status_filter = status.strip() or None if status is not None else None
+        domain_filter = domain.strip() or None if domain is not None else None
+        try:
+            rows, total = j_repo.list_jobs(
+                status=status_filter,
+                domain_tag=domain_filter,
+                limit=limit,
+                offset=offset,
+            )
+        finally:
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+
+        return JobListResponse(
+            jobs=[JobOut(**_sanitize_job(r)) for r in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
         )
 
     # ── GET /api/v1/jobs/{id} ─────────────────────────────────────────────
 
-    @app.get("/api/v1/jobs/{job_id}")
+    @app.get("/api/v1/jobs/{job_id}", response_model=JobOut)
     def get_job(
         job_id: str,
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
+    ) -> JobOut:
         """回傳任務狀態與輸出路徑。"""
         cfg = _resolve_config()
         _, j_repo = _open_repos(cfg)
@@ -368,7 +468,64 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-        return JSONResponse(content=_sanitize_job(record))
+        return JobOut(**_sanitize_job(record))
+
+    # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
+
+    @app.get(
+        "/api/v1/jobs/{job_id}/files/{kind}",
+        responses={
+            200: {"description": "產物檔案內容"},
+            400: {"description": "非法的產物類型"},
+            404: {"description": "任務或產物檔案不存在"},
+        },
+    )
+    def get_job_file(
+        job_id: str,
+        kind: str,
+        download: bool = False,
+        _auth: None = Depends(_check_auth),
+    ) -> Any:
+        """預覽或下載任務白名單產物。"""
+        if (
+            kind not in _ALLOWED_FILE_KINDS
+            or ".." in kind
+            or "/" in kind
+            or "\\" in kind
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的產物類型：{kind}",
+            )
+
+        cfg = _resolve_config()
+        _, j_repo = _open_repos(cfg)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        resolved = _resolve_job_files(record)
+        target_path = resolved.get(kind)
+        if target_path is None or not target_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"找不到任務產物：{kind}",
+            )
+
+        media_type = _FILE_MEDIA_TYPES[kind]
+        headers = {
+            "Content-Disposition": _content_disposition(
+                target_path.name, download=download
+            )
+        }
+        return FileResponse(target_path, media_type=media_type, headers=headers)
 
     # ── GET /api/v1/jobs/{id}/segments ───────────────────────────────────
 
@@ -764,8 +921,6 @@ def create_app(
     if static_dir is not None:
         static_root = Path(static_dir).resolve()
         if static_root.is_dir():
-            from fastapi.responses import FileResponse  # noqa: PLC0415
-
             @app.get("/{full_path:path}", include_in_schema=False)
             def serve_spa(full_path: str) -> Any:
                 """提供前端靜態資源，非 API 路徑找不到實體檔時回退 index.html。"""
@@ -807,10 +962,116 @@ def _resolve_actor(x_meeting_user: str | None, cfg: Any) -> str:
     return "system"
 
 
+_ALLOWED_FILE_KINDS: frozenset[str] = frozenset({
+    "srt",
+    "transcript",
+    "ensemble_report",
+    "summary",
+    "raw_asr",
+    "transcript_docx",
+    "ensemble_report_docx",
+    "summary_docx",
+})
+
+_FILE_MEDIA_TYPES: dict[str, str] = {
+    "srt": "text/plain; charset=utf-8",
+    "transcript": "text/markdown; charset=utf-8",
+    "ensemble_report": "text/markdown; charset=utf-8",
+    "summary": "text/markdown; charset=utf-8",
+    "raw_asr": "application/json; charset=utf-8",
+    "transcript_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "ensemble_report_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "summary_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+def _content_disposition(filename: str, *, download: bool) -> str:
+    """組合支援中文檔名的 RFC 5987 Content-Disposition 標頭值。"""
+    disposition = "attachment" if download else "inline"
+    ascii_fallback = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in filename
+    ) or "download"
+    utf8_encoded = quote(filename, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
+
+
+def _find_latest_summary(base_dir: Path, stem: str, ext: str) -> Path | None:
+    """在輸出目錄中尋找最新的總結檔（``<stem>_summary_N.<ext>`` 或 ``<stem>_summary.<ext>``）。"""
+    if not base_dir.is_dir():
+        return None
+    pattern = re.compile(rf"^{re.escape(stem)}_summary(?:_(\d+))?\.{re.escape(ext)}$")
+    best_idx = -1
+    best_path: Path | None = None
+    for entry in base_dir.iterdir():
+        if not entry.is_file():
+            continue
+        match = pattern.match(entry.name)
+        if not match:
+            continue
+        idx = int(match.group(1)) if match.group(1) is not None else 0
+        if idx > best_idx:
+            best_idx = idx
+            best_path = entry
+    return best_path
+
+
+def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
+    """依任務記錄推導目前磁碟上存在的白名單產物路徑。
+
+    路徑完全由資料庫中的 ``raw_asr_path`` 與 ``transcript_path`` 推導，
+    絕不拼接任何來自 HTTP 請求的字串。
+    """
+    resolved: dict[str, Path] = {}
+
+    raw_asr_raw = record.get("raw_asr_path")
+    if raw_asr_raw:
+        raw_asr_path = Path(raw_asr_raw)
+        if raw_asr_path.is_file():
+            resolved["raw_asr"] = raw_asr_path
+
+    transcript_raw = record.get("transcript_path")
+    if transcript_raw:
+        transcript_path = Path(transcript_raw)
+        if transcript_path.is_file():
+            resolved["transcript"] = transcript_path
+
+        if transcript_path.name.endswith("_transcript.md"):
+            stem = transcript_path.name[: -len("_transcript.md")]
+        else:
+            stem = transcript_path.stem
+        base_dir = transcript_path.parent
+
+        candidates = {
+            "srt": base_dir / f"{stem}.srt",
+            "ensemble_report": base_dir / f"{stem}_ensemble_report.md",
+            "transcript_docx": base_dir / f"{stem}_transcript.docx",
+            "ensemble_report_docx": base_dir / f"{stem}_ensemble_report.docx",
+        }
+        for kind, path in candidates.items():
+            if path.is_file():
+                resolved[kind] = path
+
+        latest_summary = _find_latest_summary(base_dir, stem, "md")
+        if latest_summary is not None:
+            resolved["summary"] = latest_summary
+            corresponding_docx = latest_summary.with_suffix(".docx")
+            if corresponding_docx.is_file():
+                resolved["summary_docx"] = corresponding_docx
+
+        if "summary_docx" not in resolved:
+            latest_summary_docx = _find_latest_summary(base_dir, stem, "docx")
+            if latest_summary_docx is not None:
+                resolved["summary_docx"] = latest_summary_docx
+
+    return resolved
+
+
 def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
-    """移除含會議內容的欄位後回傳任務記錄。"""
+    """移除含會議內容的欄位並附加目前存在的可存取產物清單。"""
     _PRIVATE_FIELDS = {"llm_corrected_text", "human_final_text"}
-    return {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+    sanitized = {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+    sanitized["available_files"] = sorted(_resolve_job_files(record).keys())
+    return sanitized
 
 
 # ── serve CLI 入口（供 pipeline.cli 呼叫）────────────────────────────────
