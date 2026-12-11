@@ -172,6 +172,14 @@ class GlossaryRepo(ABC):
         """依詞條 id 與別名文字查詢單一別名；不存在時回傳 None。"""
 
     @abstractmethod
+    def get_alias_by_id(self, alias_id: int) -> "GlossaryAlias | None":
+        """依別名主鍵 id 查詢單一別名；不存在時回傳 None。"""
+
+    @abstractmethod
+    def delete_alias(self, alias_id: int) -> bool:
+        """依別名主鍵 id 刪除單筆別名，回傳是否實際刪除（不調整詞條 hit_count）。"""
+
+    @abstractmethod
     def revoke_aliases(
         self,
         created_by: str,
@@ -650,6 +658,19 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         ).fetchone()
         return _row_to_alias(row) if row else None
 
+    def get_alias_by_id(self, alias_id: int) -> GlossaryAlias | None:
+        row = self._conn.execute(
+            "SELECT * FROM glossary_aliases WHERE id=?", (alias_id,)
+        ).fetchone()
+        return _row_to_alias(row) if row else None
+
+    def delete_alias(self, alias_id: int) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM glossary_aliases WHERE id=?", (alias_id,)
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def revoke_aliases(
         self,
         created_by: str,
@@ -723,12 +744,25 @@ class _SqliteGlossaryRepo(GlossaryRepo):
             + " status='candidate'",
             params,
         ).fetchone()[0]
-        total_aliases = self._conn.execute(
-            "SELECT COUNT(*) FROM glossary_aliases"
-        ).fetchone()[0]
-        verified_aliases = self._conn.execute(
-            "SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1"
-        ).fetchone()[0]
+        if domain_tag:
+            total_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id WHERE t.domain_tag=?",
+                (domain_tag,),
+            ).fetchone()[0]
+            verified_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id "
+                "WHERE t.domain_tag=? AND a.is_verified=1",
+                (domain_tag,),
+            ).fetchone()[0]
+        else:
+            total_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases"
+            ).fetchone()[0]
+            verified_aliases = self._conn.execute(
+                "SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1"
+            ).fetchone()[0]
         domain_rows = self._conn.execute(
             "SELECT DISTINCT domain_tag FROM glossary_terms ORDER BY domain_tag"
         ).fetchall()
@@ -978,6 +1012,22 @@ class _PgGlossaryRepo(GlossaryRepo):
         cols = [d[0] for d in cur.description]
         return _dict_to_alias(dict(zip(cols, row)))
 
+    def get_alias_by_id(self, alias_id: int) -> GlossaryAlias | None:
+        cur = self._cur()
+        cur.execute("SELECT * FROM glossary_aliases WHERE id=%s", (alias_id,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in cur.description]
+        return _dict_to_alias(dict(zip(cols, row)))
+
+    def delete_alias(self, alias_id: int) -> bool:
+        cur = self._cur()
+        cur.execute("DELETE FROM glossary_aliases WHERE id=%s", (alias_id,))
+        deleted = cur.rowcount > 0
+        self._conn.commit()
+        return deleted
+
     def revoke_aliases(
         self,
         created_by: str,
@@ -1053,10 +1103,25 @@ class _PgGlossaryRepo(GlossaryRepo):
             params,
         )
         candidate = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM glossary_aliases")
-        total_aliases = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1")
-        verified_aliases = cur.fetchone()[0]
+        if domain_tag:
+            cur.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id WHERE t.domain_tag=%s",
+                (domain_tag,),
+            )
+            total_aliases = cur.fetchone()[0]
+            cur.execute(
+                "SELECT COUNT(*) FROM glossary_aliases a "
+                "JOIN glossary_terms t ON a.term_id = t.id "
+                "WHERE t.domain_tag=%s AND a.is_verified=1",
+                (domain_tag,),
+            )
+            verified_aliases = cur.fetchone()[0]
+        else:
+            cur.execute("SELECT COUNT(*) FROM glossary_aliases")
+            total_aliases = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM glossary_aliases WHERE is_verified=1")
+            verified_aliases = cur.fetchone()[0]
         cur.execute(
             "SELECT DISTINCT domain_tag FROM glossary_terms ORDER BY domain_tag"
         )

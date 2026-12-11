@@ -21,7 +21,7 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 # ── 預設值 ────────────────────────────────────────────────────────────────
 _DEFAULT_JOBS_BASE = Path.home() / ".local" / "share" / "meeting-stt" / "jobs"
@@ -60,6 +60,93 @@ def create_app(
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
     from fastapi.responses import JSONResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
+    from pydantic import BaseModel, Field, field_validator  # noqa: PLC0415
+
+    # ── 詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）────────
+
+    class GlossaryAliasOut(BaseModel):
+        """誤聽別名輸出模型。"""
+
+        id: int
+        alias_text: str
+        source: str
+        occurrence_count: int
+        confidence_score: float
+        is_verified: bool
+        created_by: str
+        last_seen_at: str
+
+    class GlossaryTermOut(BaseModel):
+        """標準詞輸出模型（含誤聽別名清單）。"""
+
+        id: int
+        canonical_term: str
+        domain_tag: str
+        language: str
+        description: str
+        status: str
+        priority_weight: float
+        hit_count: int
+        aliases: list[GlossaryAliasOut]
+
+    class GlossaryTermsResponse(BaseModel):
+        """詞庫查詢回應模型。"""
+
+        terms: list[GlossaryTermOut]
+        total: int
+
+    class GlossaryStatsResponse(BaseModel):
+        """詞庫統計回應模型。"""
+
+        total_terms: int
+        active_terms: int
+        candidate_terms: int
+        total_aliases: int
+        verified_aliases: int
+        domains: list[str]
+
+    class VerifyAliasRequest(BaseModel):
+        """人工確認誤聽別名請求模型。"""
+
+        alias_text: str = Field(..., min_length=1, description="要確認為已驗證的誤聽別名文字")
+
+        @field_validator("alias_text")
+        @classmethod
+        def _must_not_be_blank(cls, v: str) -> str:
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("alias_text 不可為空或純空白")
+            return stripped
+
+    class VerifyAliasResponse(BaseModel):
+        """人工確認誤聽別名回應模型。"""
+
+        id: int
+        term_id: int
+        canonical_term: str
+        alias_text: str
+        is_verified: bool
+
+    class DeleteAliasResponse(BaseModel):
+        """單筆刪除誤聽別名回應模型。"""
+
+        deleted: bool
+        alias_id: int
+        term_id: int
+        alias_text: str
+
+    class UpdateTermStatusRequest(BaseModel):
+        """變更標準詞狀態請求模型。"""
+
+        status: Literal["active", "candidate", "deprecated"]
+
+    class UpdateTermStatusResponse(BaseModel):
+        """變更標準詞狀態回應模型。"""
+
+        id: int
+        canonical_term: str
+        previous_status: str
+        status: Literal["active", "candidate", "deprecated"]
 
     app = FastAPI(
         title="Meeting Pipeline 審閱 API",
@@ -139,6 +226,20 @@ def create_app(
 
         j_repo = open_job_repo(_effective_jobs_db_url(cfg))
         return g_repo, j_repo
+
+    def _open_glossary_repo_or_error(cfg: Any) -> Any:
+        """開啟詞庫 Repository，未設定 URL 時回傳 HTTP 400、開啟失敗時回傳 HTTP 500。"""
+        g_url = _effective_glossary_url(cfg)
+        if not g_url:
+            raise HTTPException(
+                status_code=400,
+                detail="詞庫 URL 未設定，請在 meeting_stt.toml 或 --glossary-url 指定",
+            )
+        try:
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+            return open_glossary_repo(g_url)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
 
     # ── 健康檢查 ──────────────────────────────────────────────────────────
 
@@ -427,18 +528,19 @@ def create_app(
 
     # ── GET /api/v1/glossary/terms ────────────────────────────────────────
 
-    @app.get("/api/v1/glossary/terms")
+    @app.get("/api/v1/glossary/terms", response_model=GlossaryTermsResponse)
     def list_glossary_terms(
         domain: str | None = None,
         status: str | None = None,
         q: str | None = None,
+        pending: bool = False,
         _auth: None = Depends(_check_auth),
-    ) -> JSONResponse:
-        """查詢詞庫詞條（含別名；只回傳 verified 旗標與 source，不含會議內容）。"""
+    ) -> GlossaryTermsResponse:
+        """查詢詞庫詞條（含別名；只回傳驗證旗標與來源，不含會議內容）。"""
         cfg = _resolve_config()
         g_url = _effective_glossary_url(cfg)
         if not g_url:
-            return JSONResponse(content={"terms": [], "total": 0})
+            return GlossaryTermsResponse(terms=[], total=0)
 
         try:
             from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
@@ -459,8 +561,13 @@ def create_app(
             except Exception:
                 pass
 
-        result = []
+        result: list[GlossaryTermOut] = []
         for term, aliases in terms_with_aliases:
+            # 待審篩選：candidate 詞條，或底下至少有一筆未驗證別名
+            if pending and term.status != "candidate" and not any(
+                a.is_verified == 0 for a in aliases
+            ):
+                continue
             # 可選關鍵字過濾
             if q:
                 needle = q.lower()
@@ -468,25 +575,191 @@ def create_app(
                     needle in a.alias_text.lower() for a in aliases
                 ):
                     continue
-            result.append({
-                "id": term.id,
-                "canonical_term": term.canonical_term,
-                "domain_tag": term.domain_tag,
-                "language": term.language,
-                "status": term.status,
-                "priority_weight": term.priority_weight,
-                "hit_count": term.hit_count,
-                "aliases": [
-                    {
-                        "alias_text": a.alias_text,
-                        "source": a.source,
-                        "is_verified": bool(a.is_verified),
-                    }
-                    for a in aliases
-                ],
-            })
+            result.append(
+                GlossaryTermOut(
+                    id=term.id,
+                    canonical_term=term.canonical_term,
+                    domain_tag=term.domain_tag,
+                    language=term.language,
+                    description=term.description or "",
+                    status=term.status,
+                    priority_weight=term.priority_weight,
+                    hit_count=term.hit_count,
+                    aliases=[
+                        GlossaryAliasOut(
+                            id=a.id,
+                            alias_text=a.alias_text,
+                            source=a.source,
+                            occurrence_count=a.occurrence_count,
+                            confidence_score=a.confidence_score,
+                            is_verified=bool(a.is_verified),
+                            created_by=a.created_by,
+                            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+                        )
+                        for a in aliases
+                    ],
+                )
+            )
 
-        return JSONResponse(content={"terms": result, "total": len(result)})
+        return GlossaryTermsResponse(terms=result, total=len(result))
+
+    # ── GET /api/v1/glossary/stats ────────────────────────────────────────
+
+    @app.get("/api/v1/glossary/stats", response_model=GlossaryStatsResponse)
+    def get_glossary_stats(
+        domain: str | None = None,
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryStatsResponse:
+        """查詢詞庫整體或分領域統計。"""
+        cfg = _resolve_config()
+        g_url = _effective_glossary_url(cfg)
+        if not g_url:
+            return GlossaryStatsResponse(
+                total_terms=0,
+                active_terms=0,
+                candidate_terms=0,
+                total_aliases=0,
+                verified_aliases=0,
+                domains=[],
+            )
+
+        try:
+            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+            g_repo = open_glossary_repo(g_url)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"詞庫 Repository 開啟失敗：{exc}") from exc
+
+        domain_filter = domain.strip() or None if domain is not None else None
+        try:
+            s = g_repo.stats(domain_tag=domain_filter)
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+
+        return GlossaryStatsResponse(
+            total_terms=s.total_terms,
+            active_terms=s.active_terms,
+            candidate_terms=s.candidate_terms,
+            total_aliases=s.total_aliases,
+            verified_aliases=s.verified_aliases,
+            domains=s.domains,
+        )
+
+    # ── POST /api/v1/glossary/terms/{term_id}/aliases/verify ──────────────
+
+    @app.post(
+        "/api/v1/glossary/terms/{term_id}/aliases/verify",
+        response_model=VerifyAliasResponse,
+    )
+    def verify_glossary_alias(
+        term_id: int,
+        body: VerifyAliasRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VerifyAliasResponse:
+        """將指定標準詞下的誤聽別名標記為已驗證。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            try:
+                g_repo.verify_alias(term_id, body.alias_text)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            alias = g_repo.get_alias(term_id, body.alias_text)
+            if alias is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"找不到別名：{body.alias_text}",
+                )
+            return VerifyAliasResponse(
+                id=alias.id,
+                term_id=term_id,
+                canonical_term=term.canonical_term,
+                alias_text=alias.alias_text,
+                is_verified=bool(alias.is_verified),
+            )
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+
+    # ── DELETE /api/v1/glossary/aliases/{alias_id} ────────────────────────
+
+    @app.delete(
+        "/api/v1/glossary/aliases/{alias_id}",
+        response_model=DeleteAliasResponse,
+    )
+    def delete_glossary_alias(
+        alias_id: int,
+        _auth: None = Depends(_check_auth),
+    ) -> DeleteAliasResponse:
+        """依主鍵識別碼刪除單筆誤聽別名，不調整標準詞命中次數。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            alias = g_repo.get_alias_by_id(alias_id)
+            if alias is None:
+                raise HTTPException(status_code=404, detail=f"找不到別名：{alias_id}")
+            deleted = g_repo.delete_alias(alias_id)
+            if not deleted:
+                raise HTTPException(status_code=404, detail=f"找不到別名：{alias_id}")
+            return DeleteAliasResponse(
+                deleted=True,
+                alias_id=alias_id,
+                term_id=alias.term_id,
+                alias_text=alias.alias_text,
+            )
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
+
+    # ── PATCH /api/v1/glossary/terms/{term_id}/status ─────────────────────
+
+    @app.patch(
+        "/api/v1/glossary/terms/{term_id}/status",
+        response_model=UpdateTermStatusResponse,
+    )
+    def update_glossary_term_status(
+        term_id: int,
+        body: UpdateTermStatusRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> UpdateTermStatusResponse:
+        """變更標準詞狀態（deprecated 詞條不可復原為其他狀態）。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            if term.status == "deprecated" and body.status != "deprecated":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"標準詞 {term_id} 目前已為 deprecated，不可轉為 {body.status}",
+                )
+            try:
+                g_repo.set_term_status(term_id, body.status)
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "deprecated" in msg else 404
+                raise HTTPException(status_code=code, detail=msg) from exc
+            return UpdateTermStatusResponse(
+                id=term.id,
+                canonical_term=term.canonical_term,
+                previous_status=term.status,
+                status=body.status,
+            )
+        finally:
+            try:
+                g_repo.close()
+            except Exception:
+                pass
 
     if static_dir is not None:
         static_root = Path(static_dir).resolve()
