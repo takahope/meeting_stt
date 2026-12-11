@@ -224,6 +224,14 @@ class GlossaryRepo(ABC):
         """
 
     @abstractmethod
+    def unverify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 0（取消驗證，規則替換不再使用）。
+
+        Raises:
+            ValueError: 若別名不存在。
+        """
+
+    @abstractmethod
     def set_term_status(self, term_id: int, status: str) -> None:
         """設定詞條狀態（供 promote 等操作使用）。
 
@@ -771,6 +779,20 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         )
         self._conn.commit()
 
+    def unverify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 0。"""
+        row = self._conn.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        self._conn.execute(
+            "UPDATE glossary_aliases SET is_verified=0 WHERE term_id=? AND alias_text=?",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
     def set_term_status(self, term_id: int, status: str) -> None:
         """設定詞條狀態。deprecated 詞條不可重新啟用。"""
         row = self._conn.execute(
@@ -1145,6 +1167,21 @@ class _PgGlossaryRepo(GlossaryRepo):
             raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
         cur.execute(
             "UPDATE glossary_aliases SET is_verified=1 WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        self._conn.commit()
+
+    def unverify_alias(self, term_id: int, alias_text: str) -> None:
+        """將指定別名的 is_verified 設為 0（PostgreSQL）。"""
+        cur = self._cur()
+        cur.execute(
+            "SELECT id FROM glossary_aliases WHERE term_id=%s AND alias_text=%s",
+            (term_id, alias_text),
+        )
+        if cur.fetchone() is None:
+            raise ValueError(f"找不到別名：{alias_text}（term_id={term_id}）")
+        cur.execute(
+            "UPDATE glossary_aliases SET is_verified=0 WHERE term_id=%s AND alias_text=%s",
             (term_id, alias_text),
         )
         self._conn.commit()

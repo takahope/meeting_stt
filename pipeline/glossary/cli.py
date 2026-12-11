@@ -368,6 +368,7 @@ def _cmd_verify_alias(args: Namespace, use_json: bool) -> int:
         _err("未指定資料庫 URL")
         return 2
 
+    unverify: bool = args.subcmd == "unverify-alias"
     alias_text: str = args.alias
     term_filter: str | None = getattr(args, "term", None)
     domain_tag: str = args.domain
@@ -408,7 +409,10 @@ def _cmd_verify_alias(args: Namespace, use_json: bool) -> int:
             term = matched_terms[0]
 
         try:
-            repo.verify_alias(term.id, alias_text)
+            if unverify:
+                repo.unverify_alias(term.id, alias_text)
+            else:
+                repo.verify_alias(term.id, alias_text)
         except ValueError as exc:
             _err(str(exc))
             return 2
@@ -417,17 +421,17 @@ def _cmd_verify_alias(args: Namespace, use_json: bool) -> int:
         repo.close()
 
     output: dict[str, Any] = {
-        "action": "verify_alias",
+        "action": "unverify_alias" if unverify else "verify_alias",
         "term_id": term.id,
         "canonical_term": term.canonical_term,
         "alias_text": alias_text,
-        "is_verified": 1,
+        "is_verified": 0 if unverify else 1,
     }
     if use_json:
         print(json.dumps(output, ensure_ascii=False))
     else:
         print(
-            f"已驗證別名 {alias_text!r} → [{term.id}] {term.canonical_term}",
+            f"{'已取消驗證' if unverify else '已驗證'}別名 {alias_text!r} → [{term.id}] {term.canonical_term}",
             file=sys.stderr,
         )
     return 0
@@ -728,6 +732,14 @@ def build_parser() -> ArgumentParser:
     p_apply = sub.add_parser("apply-review", help="套用待審別名審查檔中勾選的項目")
     p_apply.add_argument("review_file", metavar="FILE", help="meeting learn --reference 產生的 *_alias_review.md")
 
+    # unverify-alias
+    p_unverify = sub.add_parser("unverify-alias", help="取消別名驗證（is_verified → 0，規則替換不再使用）")
+    p_unverify.add_argument("alias", metavar="ALIAS", help="別名文字")
+    p_unverify.add_argument(
+        "--term", metavar="TERM", dest="term",
+        help="標準詞（同一別名對應多個詞條時用於消歧義）",
+    )
+
     # promote
     p_promote = sub.add_parser("promote", help="將候選詞條（candidate）升格為 active")
     p_promote.add_argument("term_name", metavar="TERM", help="標準詞")
@@ -762,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
         "export-prompts": _cmd_export_prompts,
         "revoke": _cmd_revoke,
         "verify-alias": _cmd_verify_alias,
+        "unverify-alias": _cmd_verify_alias,
         "promote": _cmd_promote,
         "apply-review": _cmd_apply_review,
     }
