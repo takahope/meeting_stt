@@ -272,7 +272,7 @@ def test_get_job_file_whitelist_preview_download_and_errors(
     assert api_client.get("/api/v1/jobs/job-files/files/ensemble_report_docx").content == b"PK\x03\x04ens"
 
     # 4. 非白名單或路徑穿越字元 → 400
-    for bad_kind in ["unknown", "secret", "..%5Csecret", "srt.."]:
+    for bad_kind in ["unknown", "secret", "a/b", "..%2Fsecret", "..%5Csecret", "srt.."]:
         bad_resp = api_client.get(f"/api/v1/jobs/job-files/files/{bad_kind}")
         assert bad_resp.status_code == 400, f"kind={bad_kind!r} got {bad_resp.status_code}"
 

@@ -174,6 +174,32 @@ class TestGlossaryTermsPendingAndFields:
         assert resp_all.status_code == 200
         assert resp_all.json()["total"] == 4
 
+    def test_terms_filter_by_language_and_default_zh(self, api_client):
+        """POST /api/v1/glossary/terms 建立 'en' 詞條後，可用 ?language=en 查出，且預設仍只查 'zh'。"""
+        create_zh = api_client.post(
+            "/api/v1/glossary/terms",
+            json={"canonical_term": "零信任", "domain": "資安", "language": "zh"},
+        )
+        assert create_zh.status_code == 201
+
+        create_en = api_client.post(
+            "/api/v1/glossary/terms",
+            json={"canonical_term": "Zero Trust", "domain": "資安", "language": "en"},
+        )
+        assert create_en.status_code == 201
+
+        resp_default = api_client.get("/api/v1/glossary/terms", params={"domain": "資安"})
+        assert resp_default.status_code == 200
+        assert [t["canonical_term"] for t in resp_default.json()["terms"]] == ["零信任"]
+
+        resp_en = api_client.get(
+            "/api/v1/glossary/terms", params={"domain": "資安", "language": "en"}
+        )
+        assert resp_en.status_code == 200
+        en_terms = resp_en.json()["terms"]
+        assert [t["canonical_term"] for t in en_terms] == ["Zero Trust"]
+        assert en_terms[0]["language"] == "en"
+
 
 # ── Slice 2：GET /api/v1/glossary/stats ───────────────────────────────────
 
@@ -551,6 +577,7 @@ class TestAuthAndOpenApiSchema:
             p["name"] for p in paths["/api/v1/glossary/terms"]["get"]["parameters"]
         }
         assert "pending" in terms_params
+        assert "language" in terms_params
 
         schemas = schema["components"]["schemas"]
         assert "GlossaryTermsResponse" in schemas
