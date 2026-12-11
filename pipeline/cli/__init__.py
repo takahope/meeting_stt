@@ -1545,12 +1545,34 @@ def _build_serve_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentPar
     p.add_argument("--config", type=Path, metavar="TOML", help="設定檔路徑")
     p.add_argument("--domain", metavar="TAG", help="詞庫領域標籤（預設讀設定檔，再退到 資安）")
     p.add_argument("--jobs-base-dir", type=Path, metavar="DIR", help="API 任務輸出根目錄（預設：~/.local/share/meeting-stt/jobs/）")
+    p.add_argument(
+        "--cors-origins",
+        action="append",
+        metavar="ORIGINS",
+        help="額外允許跨來源存取的來源（逗號分隔或重複指定）",
+    )
+    p.add_argument(
+        "--static-dir",
+        type=Path,
+        metavar="DIR",
+        help="打包後的前端靜態資源目錄（支援單頁應用路由回退）",
+    )
     return p
 
 
 def _run_serve(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
     """執行 ``meeting serve``：啟動 FastAPI 審閱 API。"""
     from pipeline.review_api import run_server  # noqa: PLC0415
+
+    raw_cors: list[str] | None = getattr(args, "cors_origins", None)
+    cors_origins: list[str] | None = None
+    if raw_cors:
+        cors_origins = [
+            item.strip()
+            for entry in raw_cors
+            for item in entry.split(",")
+            if item.strip()
+        ]
 
     run_server(
         host=args.host,
@@ -1560,6 +1582,8 @@ def _run_serve(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> in
         config_path=getattr(args, "config", None),
         domain=getattr(args, "domain", None),
         jobs_base_dir=getattr(args, "jobs_base_dir", None),
+        cors_origins=cors_origins,
+        static_dir=getattr(args, "static_dir", None),
     )
     return 0
 

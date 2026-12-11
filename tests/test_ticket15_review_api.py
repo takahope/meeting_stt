@@ -49,15 +49,19 @@ def jobs_db(tmp_path: Path):
 
 @pytest.fixture
 def api_client(tmp_path: Path, glossary_db, jobs_db):
-    """建立 TestClient（注入 SQLite 路徑，不讀使用者設定檔）。"""
+    """建立 TestClient（注入 SQLite 路徑與隔離空設定檔，不讀使用者設定檔）。"""
     from fastapi.testclient import TestClient
     from pipeline.review_api import create_app
+
+    empty_config = tmp_path / "empty_config.toml"
+    empty_config.write_text("", encoding="utf-8")
 
     _, g_url = glossary_db
     _, j_url = jobs_db
     app = create_app(
         glossary_url=g_url,
         jobs_db_url=j_url,
+        config_path=empty_config,
         jobs_base_dir=tmp_path / "jobs",
     )
     return TestClient(app)
@@ -367,9 +371,12 @@ def test_bearer_auth_required(tmp_path: Path, monkeypatch):
     from fastapi.testclient import TestClient
     from pipeline.review_api import create_app
 
+    empty_config = tmp_path / "empty_config.toml"
+    empty_config.write_text("", encoding="utf-8")
     db = tmp_path / "jobs.db"
     app = create_app(
         jobs_db_url=f"sqlite:///{db}",
+        config_path=empty_config,
         jobs_base_dir=tmp_path / "jobs",
     )
     client = TestClient(app, raise_server_exceptions=False)
@@ -386,9 +393,12 @@ def test_bearer_auth_valid_token(tmp_path: Path, monkeypatch):
     from fastapi.testclient import TestClient
     from pipeline.review_api import create_app
 
+    empty_config = tmp_path / "empty_config.toml"
+    empty_config.write_text("", encoding="utf-8")
     db = tmp_path / "jobs.db"
     app = create_app(
         jobs_db_url=f"sqlite:///{db}",
+        config_path=empty_config,
         jobs_base_dir=tmp_path / "jobs",
     )
     client = TestClient(app)
@@ -503,7 +513,15 @@ def test_glossary_terms_lists_candidate_and_matches_alias(tmp_path):
     repo.add_term("資安", "資安", "zh", status="active")
     repo.close()
 
-    c = TestClient(create_app(glossary_url=g_url, jobs_db_url=f"sqlite:///{tmp_path / 'j.db'}"))
+    empty_config = tmp_path / "empty_config.toml"
+    empty_config.write_text("", encoding="utf-8")
+    c = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=f"sqlite:///{tmp_path / 'j.db'}",
+            config_path=empty_config,
+        )
+    )
     all_terms = c.get("/api/v1/glossary/terms", params={"domain": "資安"}).json()
     assert {t["canonical_term"] for t in all_terms["terms"]} == {"SoIC", "資安"}
     by_alias = c.get("/api/v1/glossary/terms", params={"domain": "資安", "q": "搜艾"}).json()
