@@ -166,7 +166,7 @@ LLM 有兩個用途，可以各自指定 Provider：
 
 | Provider 規格 | 位置 | 說明 |
 |---|---|---|
-| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` |
+| `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` ；預設關閉思考模式（`MEETING_LLM_THINKING=on` 可開啟） |
 | `openai-compat:http://localhost:8080/v1` | 視網址而定 | 任何 OpenAI 相容 API（自架的 llama-server、vLLM 等） |
 | `agy`、`agy:<model>` | 雲端 | Antigravity CLI |
 | `claude` | 雲端 | Claude Code CLI（`claude -p`） |
@@ -185,6 +185,8 @@ meeting transcribe meeting.m4a \
 - **聽不清楚的地方**：LLM 會標成 `[?]`，數量會列在比對報告裡，方便你回頭聽。
 
 ### 隱私開關（`--local-only`）
+
+**思考模式**：Qwen 系列本機模型預設會先輸出一段推理再作答。實測 2.5 小時錄音的融合校正，思考開啟約 58 分鐘、關閉約 11.5 分鐘，專業詞命中率相同（97.4%），因此 `local:` 預設關閉；需要時設環境變數 `MEETING_LLM_THINKING=on`。
 
 加上 `--local-only`（或設定檔 `privacy = "local-only"`）後，所有雲端 Provider 都會被拒絕（結束碼 2，且不會建立任何輸出）。校正與總結都只能用 `local:` 或本機的 `openai-compat:`。機密會議請一律加上。
 
@@ -218,6 +220,7 @@ meeting glossary --url $G revoke --by kih --since 2026-12-01 --dry-run          
 meeting glossary --url $G --domain 資安 list --pending           # 列出待確認：candidate 詞條、未驗證別名
 meeting glossary --url $G --domain 資安 verify-alias 治安署       # 把別名升為已驗證（之後會觸發規則式替換）
 meeting glossary --url $G --domain 資安 verify-alias 治安 --term 資安  # 同一別名對應多個詞時用 --term 指定
+meeting glossary --url $G --domain 資安 unverify-alias 自然            # 取消驗證（發現會誤改正常用語時；別名保留但不再替換）
 meeting glossary --url $G --domain 資安 promote SoIC             # candidate → active（之後 LLM 校正時看得到）
 ```
 
