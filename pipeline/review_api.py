@@ -148,6 +148,109 @@ def create_app(
         previous_status: str
         status: Literal["active", "candidate", "deprecated"]
 
+    class JobEvalRequest(BaseModel):
+        """任務正確稿唯讀評測請求模型。"""
+
+        reference_text: str = Field(..., min_length=1, description="人工確認的正確稿文字")
+        domain: str | None = Field(None, description="詞庫領域標籤（選填，預設沿用服務有效領域）")
+
+        @field_validator("reference_text")
+        @classmethod
+        def _reference_must_not_be_blank(cls, v: str) -> str:
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("reference_text 不可為空或純空白")
+            return stripped
+
+    class MissedTermOut(BaseModel):
+        """評測報告漏詞項目。"""
+
+        term: str
+        expected: int
+        found: int
+        misheard: list[str]
+
+    class RuleOvercorrectionOut(BaseModel):
+        """評測報告規則替換誤改項目。"""
+
+        alias: str
+        canonical: str
+        context: str
+
+    class EvalStageOut(BaseModel):
+        """評測報告單一階段結果。"""
+
+        stage: str
+        cer: float
+        term_hit_rate: float
+        term_hits: int
+        term_total: int
+        missed_terms: list[MissedTermOut]
+        rule_overcorrections: list[RuleOvercorrectionOut]
+
+    class JobEvalResponse(BaseModel):
+        """任務正確稿唯讀評測回應模型。"""
+
+        raw_asr_path: str
+        gold_chars: int
+        stages: list[EvalStageOut]
+
+    class JobLearnReferenceRequest(BaseModel):
+        """任務參考稿學習請求模型。"""
+
+        reference_text: str = Field(..., min_length=1, description="人工確認的正確稿文字")
+        terms_only: bool = Field(False, description="是否啟用嚴格音韻相似篩選模式")
+        domain: str | None = Field(None, description="詞庫領域標籤（選填，預設沿用服務有效領域）")
+
+        @field_validator("reference_text")
+        @classmethod
+        def _reference_must_not_be_blank(cls, v: str) -> str:
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("reference_text 不可為空或純空白")
+            return stripped
+
+    class LearnAliasResultOut(BaseModel):
+        """參考稿學習新增或更新的誤聽別名項目。"""
+
+        alias_text: str
+        canonical_term: str
+        term_id: int
+        action: str
+        is_new_term: bool
+
+    class LearnSkippedChangeOut(BaseModel):
+        """參考稿學習跳過項目。"""
+
+        wrong_span: str
+        corrected_span: str
+        reason: str
+
+    class LearnPromotedAliasOut(BaseModel):
+        """參考稿學習自動升級的誤聽別名項目。"""
+
+        alias_text: str
+        canonical_term: str
+
+    class LearnPendingAliasOut(BaseModel):
+        """參考稿學習待人工確認的誤聽別名項目。"""
+
+        alias_text: str
+        canonical_term: str
+        reason: str
+
+    class JobLearnReferenceResponse(BaseModel):
+        """任務參考稿學習回應模型。"""
+
+        raw_asr_path: str
+        gold_path: str
+        added_aliases: list[LearnAliasResultOut]
+        new_terms: list[str]
+        skipped: list[LearnSkippedChangeOut]
+        promoted: list[LearnPromotedAliasOut]
+        pending: list[LearnPendingAliasOut]
+        exit_code: int
+
     app = FastAPI(
         title="Meeting Pipeline 審閱 API",
         description="會議轉錄任務管理與詞庫審閱 HTTP API（Ticket 15）",
@@ -758,6 +861,162 @@ def create_app(
         finally:
             try:
                 g_repo.close()
+            except Exception:
+                pass
+
+    def _load_raw_asr_from_record(job_id: str, record: dict[str, Any]) -> tuple[Path, Any]:
+        """從任務紀錄讀取並驗證 raw_asr.json，缺失或無效時拋出 HTTP 400。"""
+        from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+
+        raw_asr_path_str = record.get("raw_asr_path")
+        if not raw_asr_path_str:
+            raise HTTPException(
+                status_code=400,
+                detail=f"任務 {job_id} 未關聯有效的 raw_asr.json 檔案",
+            )
+        raw_asr_path = Path(raw_asr_path_str)
+        if not raw_asr_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=f"找不到任務 {job_id} 的 raw_asr.json 檔案：{raw_asr_path}",
+            )
+        try:
+            raw_asr = read_raw_asr(raw_asr_path)
+        except (RawAsrValidationError, Exception) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"raw_asr.json 無效或讀取失敗：{exc}",
+            ) from exc
+        return raw_asr_path, raw_asr
+
+    # ── POST /api/v1/jobs/{job_id}/eval ───────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/eval",
+        response_model=JobEvalResponse,
+    )
+    def eval_job(
+        job_id: str,
+        body: JobEvalRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> JobEvalResponse:
+        """針對既有任務執行純唯讀正確稿評測，不寫入磁碟或改動詞庫。"""
+        import json as _json  # noqa: PLC0415
+        from pipeline.eval import run_eval  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = (body.domain.strip() if body.domain else None) or _effective_domain(cfg)
+        g_repo, j_repo = _open_repos(cfg)
+        try:
+            record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+            raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
+
+            transcript_paragraphs: list[str] | None = None
+            llm_raw = record.get("llm_corrected_text")
+            if llm_raw:
+                try:
+                    llm_texts = _json.loads(llm_raw)
+                    if isinstance(llm_texts, dict) and llm_texts:
+                        ordered = sorted(
+                            llm_texts.items(),
+                            key=lambda kv: (
+                                (int(kv[0]), str(kv[0]))
+                                if str(kv[0]).lstrip("-").isdigit()
+                                else (0, str(kv[0]))
+                            ),
+                        )
+                        transcript_paragraphs = [str(v) for _, v in ordered]
+                except Exception:
+                    pass
+
+            report = run_eval(
+                raw_asr,
+                body.reference_text,
+                glossary_repo=g_repo,
+                job_repo=None,
+                transcript_paragraphs=transcript_paragraphs,
+                domain=dom,
+                raw_asr_path=str(raw_asr_path),
+            )
+            return JobEvalResponse.model_validate(report.to_dict())
+        finally:
+            if g_repo is not None:
+                try:
+                    g_repo.close()
+                except Exception:
+                    pass
+            try:
+                j_repo.close()
+            except Exception:
+                pass
+
+    # ── POST /api/v1/jobs/{job_id}/learn-reference ────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/learn-reference",
+        response_model=JobLearnReferenceResponse,
+    )
+    def learn_job_from_reference(
+        job_id: str,
+        body: JobLearnReferenceRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> JobLearnReferenceResponse:
+        """從正確稿挖掘既有標準詞的誤聽別名，寫入詞庫與觀察紀錄。"""
+        from pipeline.glossary.learn import run_learn_from_reference  # noqa: PLC0415
+        from pipeline.glossary.repo import open_glossary_repo, open_job_repo  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        dom = (body.domain.strip() if body.domain else None) or _effective_domain(cfg)
+        actor = _resolve_actor(x_meeting_user, cfg)
+
+        j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+        g_repo = None
+        try:
+            record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+            g_url = _effective_glossary_url(cfg)
+            if not g_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail="詞庫 URL 未設定，請在 meeting_stt.toml 或 --glossary-url 指定",
+                )
+            try:
+                g_repo = open_glossary_repo(g_url)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"詞庫 Repository 開啟失敗：{exc}",
+                ) from exc
+
+            raw_asr_path, raw_asr = _load_raw_asr_from_record(job_id, record)
+
+            report = run_learn_from_reference(
+                raw_asr,
+                body.reference_text,
+                glossary_repo=g_repo,
+                job_repo=j_repo,
+                domain=dom,
+                language=raw_asr.language or "zh",
+                created_by=actor,
+                terms_only=body.terms_only,
+                raw_asr_path=str(raw_asr_path),
+                gold_path="<http-request>",
+            )
+            return JobLearnReferenceResponse.model_validate(report.to_json())
+        finally:
+            if g_repo is not None:
+                try:
+                    g_repo.close()
+                except Exception:
+                    pass
+            try:
+                j_repo.close()
             except Exception:
                 pass
 
