@@ -268,6 +268,54 @@ class TestGlossaryStats:
         }
 
 
+# ── Ticket 25：POST /api/v1/glossary/terms/{term_id}/aliases/unverify ────
+
+
+class TestUnverifyAliasEndpoint:
+    def test_unverify_alias_success_and_persists(self, api_client, glossary_db):
+        """取消驗證後 is_verified=0，別名仍保留。"""
+        g_repo, _ = glossary_db
+        tid = g_repo.add_term("資安", "資安", "zh", status="active")
+        aid = g_repo.upsert_alias(tid, "自然", "reference_diff", is_verified=1)
+
+        resp = api_client.post(
+            f"/api/v1/glossary/terms/{tid}/aliases/unverify",
+            json={"alias_text": "自然"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["id"] == aid
+        assert body["canonical_term"] == "資安"
+        assert body["is_verified"] is False
+        alias = g_repo.get_alias(tid, "自然")
+        assert alias is not None and alias.is_verified == 0
+
+    def test_unverify_alias_term_not_found_returns_404(self, api_client):
+        resp = api_client.post(
+            "/api/v1/glossary/terms/99999/aliases/unverify",
+            json={"alias_text": "自然"},
+        )
+        assert resp.status_code == 404
+
+    def test_unverify_alias_not_found_returns_404(self, api_client, glossary_db):
+        g_repo, _ = glossary_db
+        tid = g_repo.add_term("資安", "資安", "zh", status="active")
+        resp = api_client.post(
+            f"/api/v1/glossary/terms/{tid}/aliases/unverify",
+            json={"alias_text": "不存在別名"},
+        )
+        assert resp.status_code == 404
+
+    def test_unverify_alias_empty_text_returns_422(self, api_client, glossary_db):
+        g_repo, _ = glossary_db
+        tid = g_repo.add_term("資安", "資安", "zh", status="active")
+        resp = api_client.post(
+            f"/api/v1/glossary/terms/{tid}/aliases/unverify",
+            json={"alias_text": "   "},
+        )
+        assert resp.status_code == 422
+
+
 # ── Slice 3：POST /api/v1/glossary/terms/{term_id}/aliases/verify ─────────
 
 

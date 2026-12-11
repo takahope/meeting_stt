@@ -1900,6 +1900,61 @@
         "summary": "Create Glossary Alias"
       }
     },
+    "/api/v1/glossary/terms/{term_id}/aliases/unverify": {
+      "post": {
+        "description": "取消誤聽別名的驗證（is_verified → 0）；別名保留，但規則替換不再使用。",
+        "operationId": "unverify_glossary_alias_api_v1_glossary_terms__term_id__aliases_unverify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "term_id",
+            "required": true,
+            "schema": {
+              "title": "Term Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyAliasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyAliasResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Unverify Glossary Alias"
+      }
+    },
     "/api/v1/glossary/terms/{term_id}/aliases/verify": {
       "post": {
         "description": "將指定標準詞下的誤聽別名標記為已驗證。",

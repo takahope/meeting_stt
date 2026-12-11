@@ -106,6 +106,8 @@
   - 接收 JSON：`alias_text`（必填非空）、`source`（預設 `"manual_seed"`）、`is_verified`（預設 `true`）；驗證詞條存在（不存在回傳 HTTP 404）、自動計算別名拼音並寫入，成功回傳 HTTP 201。
 - **人工確認別名（`POST /api/v1/glossary/terms/{term_id}/aliases/verify`）**：
   - 接收 JSON：`alias_text`（必填非空）；呼叫詞庫儲存層將該別名標記為已驗證，找不到詞條或別名回傳 HTTP 404。
+- **取消別名驗證（`POST /api/v1/glossary/terms/{term_id}/aliases/unverify`）**：
+  - 接收 JSON：`alias_text`（必填非空）；將該別名的 `is_verified` 設為 0，別名保留但規則替換不再使用；回應格式與 verify 相同（`is_verified: false`），找不到詞條或別名回傳 HTTP 404。
 - **單筆駁回刪除別名（`DELETE /api/v1/glossary/aliases/{alias_id}`）**：
   - 依別名主鍵識別碼刪除單筆誤聽別名；不存在回傳 HTTP 404，成功回傳刪除確認 JSON。
 - **變更標準詞狀態（`PATCH /api/v1/glossary/terms/{term_id}/status`）**：

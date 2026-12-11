@@ -1,6 +1,6 @@
 """HTTP 審閱 API（Ticket 15 + Review API v2）。
 
-提供以下 17 個端點（16 個 ``/api/v1`` 端點 + ``/health``）：
+提供以下 18 個端點（17 個 ``/api/v1`` 端點 + ``/health``）：
 - ``GET    /health``                                      健康檢查（免認證）
 - ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務
 - ``GET    /api/v1/jobs``                                 查詢歷史轉錄任務列表
@@ -15,6 +15,7 @@
 - ``POST   /api/v1/glossary/terms/{term_id}/aliases``     為既有標準詞手動新增誤聽別名
 - ``GET    /api/v1/glossary/stats``                       查詢詞庫整體或分領域統計
 - ``POST   /api/v1/glossary/terms/{term_id}/aliases/verify`` 人工確認誤聽別名為已驗證
+- ``POST   /api/v1/glossary/terms/{term_id}/aliases/unverify`` 取消誤聽別名的驗證
 - ``DELETE /api/v1/glossary/aliases/{alias_id}``          單筆駁回並刪除誤聽別名
 - ``PATCH  /api/v1/glossary/terms/{term_id}/status``      變更標準詞狀態
 - ``POST   /api/v1/glossary/revoke``                      依條件批次撤銷誤聽別名
@@ -1137,6 +1138,44 @@ def create_app(
                 raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
             try:
                 g_repo.verify_alias(term_id, body.alias_text)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            alias = g_repo.get_alias(term_id, body.alias_text)
+            if alias is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"找不到別名：{body.alias_text}",
+                )
+            return VerifyAliasResponse(
+                id=alias.id,
+                term_id=term_id,
+                canonical_term=term.canonical_term,
+                alias_text=alias.alias_text,
+                is_verified=bool(alias.is_verified),
+            )
+        finally:
+            _close_quietly(g_repo)
+
+    # ── POST /api/v1/glossary/terms/{term_id}/aliases/unverify ────────────
+
+    @app.post(
+        "/api/v1/glossary/terms/{term_id}/aliases/unverify",
+        response_model=VerifyAliasResponse,
+    )
+    def unverify_glossary_alias(
+        term_id: int,
+        body: VerifyAliasRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VerifyAliasResponse:
+        """取消誤聽別名的驗證（is_verified → 0）；別名保留，但規則替換不再使用。"""
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            term = g_repo.get_term(term_id)
+            if term is None:
+                raise HTTPException(status_code=404, detail=f"找不到標準詞：{term_id}")
+            try:
+                g_repo.unverify_alias(term_id, body.alias_text)
             except ValueError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             alias = g_repo.get_alias(term_id, body.alias_text)

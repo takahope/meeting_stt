@@ -459,6 +459,7 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `POST` | `/api/v1/glossary/terms` | 手動新增標準詞（自動計算拼音，可附帶初始已驗證別名） |
 | `POST` | `/api/v1/glossary/terms/{term_id}/aliases` | 為既有標準詞手動新增單筆誤聽別名 |
 | `POST` | `/api/v1/glossary/terms/{term_id}/aliases/verify` | 人工確認單筆誤聽別名為已驗證 |
+| `POST` | `/api/v1/glossary/terms/{term_id}/aliases/unverify` | 取消單筆誤聽別名的驗證（保留別名，不再替換） |
 | `DELETE` | `/api/v1/glossary/aliases/{alias_id}` | 單筆駁回並刪除誤聽別名 |
 | `PATCH` | `/api/v1/glossary/terms/{term_id}/status` | 變更標準詞狀態（`active` / `candidate` / `deprecated`，已廢棄不可復原） |
 | `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽） |
