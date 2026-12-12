@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cpu, Play, Power, RefreshCw } from 'lucide-react';
+import { Cpu, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
-import { LlamaServerStatusBox } from '../../components/settings/LlamaServerStatusBox';
 import { LocalityBadge } from '../../components/settings/LocalityBadge';
 import {
+  LLAMA_STATE_META,
   extractProfileNameFromSpec,
   formatBytes,
+  formatIdleRemaining,
+  formatRssMb,
 } from '../../components/settings/llmHelpers';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -162,6 +164,16 @@ export function SystemStatusPage() {
       ? Math.min(100, Math.round((data.memory.used_bytes / data.memory.total_bytes) * 100))
       : null;
 
+  const lastUpdated = statusQuery.dataUpdatedAt
+    ? (() => {
+        const diff = Math.floor((Date.now() - statusQuery.dataUpdatedAt) / 1000);
+        if (diff < 5) return '剛剛';
+        if (diff < 60) return `${diff} 秒前`;
+        if (diff < 3600) return `${Math.floor(diff / 60)} 分鐘前`;
+        return `${Math.floor(diff / 3600)} 小時前`;
+      })()
+    : null;
+
   return (
     <div className="min-h-full flex flex-col">
       {/* 頁首 */}
@@ -191,40 +203,50 @@ export function SystemStatusPage() {
       <div className="flex-1 p-5 flex flex-col gap-5 overflow-y-auto">
         {/* 總狀態橫幅 */}
         <section
-          className={`rounded-md border px-4 py-3 flex flex-col gap-2 ${readyMeta.boxCls}`}
+          className={`rounded-md border px-4 py-3 flex items-center justify-between gap-3 flex-wrap ${readyMeta.boxCls}`}
           aria-label="系統總狀態"
         >
-          <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center gap-2.5">
-              <span className={`w-2.5 h-2.5 rounded-full ${readyMeta.dotCls}`} aria-hidden="true" />
+              <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${readyMeta.dotCls}`} aria-hidden="true" />
               <span className={`text-ui-md font-semibold ${readyMeta.textCls}`}>
                 {readyMeta.label}
               </span>
             </div>
-            <span className="font-mono text-ui-xs text-text-muted">ready: {data.ready}</span>
+            {data.reasons.length > 0 ? (
+              <ul className="list-disc list-inside text-ui-xs text-text-muted flex flex-col gap-0.5 ml-5">
+                {data.reasons.map((reason, idx) => (
+                  <li key={`${idx}-${reason}`}>{reason}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
-          {data.reasons.length > 0 ? (
-            <ul className="list-disc list-inside text-ui-sm text-text-main flex flex-col gap-0.5">
-              {data.reasons.map((reason, idx) => (
-                <li key={`${idx}-${reason}`}>{reason}</li>
-              ))}
-            </ul>
+          {lastUpdated ? (
+            <span className="text-ui-xs text-text-muted shrink-0">最後更新：{lastUpdated}</span>
           ) : null}
         </section>
 
-        {/* 核心狀態格狀卡片 */}
+        {/* 核心狀態 3×2 格狀卡片 */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* ASR 引擎清單 */}
+          {/* 左欄：ASR 引擎（含平台環境摘要） */}
           <section
             className="rounded-md bg-surface border border-border p-4 flex flex-col gap-3"
             aria-label="ASR 引擎"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="text-ui-md font-semibold text-text-main">ASR 引擎</h2>
-              <span className="text-ui-xs text-text-muted tabular-nums">
-                {data.engines.length} 個引擎
-              </span>
+              <div className="flex items-center gap-1.5">
+                <Badge tone={data.platform.mac_extras_ok ? 'success' : 'danger'}>
+                  {data.platform.is_macos ? 'macOS' : '非 macOS'} ·{' '}
+                  {data.platform.mac_extras_ok ? '已安裝' : '缺少套件'}
+                </Badge>
+              </div>
             </div>
+            {data.platform.missing.length > 0 ? (
+              <p className="font-mono text-ui-xs text-danger">
+                缺少元件：{data.platform.missing.join(', ')}
+              </p>
+            ) : null}
             <div className="divide-y divide-border text-ui-sm">
               {data.engines.map((eng) => (
                 <div key={eng.name} className="py-2 flex items-center justify-between gap-2">
@@ -242,28 +264,8 @@ export function SystemStatusPage() {
             </div>
           </section>
 
-          {/* 平台、說話者辨識、詞庫 */}
+          {/* 中欄：說話者辨識 + 詞庫 */}
           <div className="flex flex-col gap-4">
-            <section
-              className="rounded-md bg-surface border border-border p-4 flex flex-col gap-2"
-              aria-label="平台環境"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-ui-md font-semibold text-text-main">平台環境</h2>
-                <Badge tone={data.platform.mac_extras_ok ? 'success' : 'danger'}>
-                  {data.platform.is_macos ? 'macOS' : '非 macOS'} ·{' '}
-                  {data.platform.mac_extras_ok ? 'mac_extras 就緒' : '缺少套件'}
-                </Badge>
-              </div>
-              {data.platform.missing.length > 0 ? (
-                <p className="font-mono text-ui-xs text-danger">
-                  缺少元件：{data.platform.missing.join(', ')}
-                </p>
-              ) : (
-                <p className="text-ui-xs text-text-muted">無缺少的平台相依套件</p>
-              )}
-            </section>
-
             <section
               className="rounded-md bg-surface border border-border p-4 flex items-center justify-between gap-2"
               aria-label="說話者辨識"
@@ -300,12 +302,10 @@ export function SystemStatusPage() {
                   <Badge tone="danger">連線異常</Badge>
                 )}
               </div>
-              <div className="flex items-center justify-between text-ui-xs text-text-muted tabular-nums">
-                <span>
-                  {data.glossary.term_count != null
-                    ? `${data.glossary.term_count.toLocaleString('en-US')} 個標準詞`
-                    : '未取得詞數'}
-                </span>
+              <div className="text-ui-xs text-text-muted tabular-nums">
+                {data.glossary.term_count != null
+                  ? `${data.glossary.term_count.toLocaleString('zh-TW')} 個標準詞`
+                  : '未取得詞數'}
               </div>
               {data.glossary.error ? (
                 <p className="text-ui-xs text-danger break-words">{data.glossary.error}</p>
@@ -313,7 +313,7 @@ export function SystemStatusPage() {
             </section>
           </div>
 
-          {/* 佇列、磁碟與系統記憶體 */}
+          {/* 右欄：佇列 + 磁碟與記憶體 */}
           <div className="flex flex-col gap-4">
             <section
               className="rounded-md bg-surface border border-border p-4 flex flex-col gap-2"
@@ -322,7 +322,9 @@ export function SystemStatusPage() {
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-ui-md font-semibold text-text-main">佇列狀態</h2>
                 <Badge tone={data.queue.queued > 0 || data.queue.running_job_id ? 'primary' : 'neutral'}>
-                  排隊 {data.queue.queued}
+                  {data.queue.queued > 0 || data.queue.running_job_id
+                    ? `排隊 ${data.queue.queued} · 執行中 ${data.queue.running_job_id ? 1 : 0}`
+                    : `排隊 ${data.queue.queued}`}
                 </Badge>
               </div>
               {data.queue.running_job_id ? (
@@ -375,7 +377,7 @@ export function SystemStatusPage() {
           </div>
         </div>
 
-        {/* LLM Providers 與 llama-server 控制卡片 */}
+        {/* LLM Providers 緊湊列 */}
         <section className="flex flex-col gap-3" aria-label="LLM Provider 狀態">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-ui-md font-semibold text-text-main">LLM Provider 與常駐模型</h2>
@@ -393,7 +395,7 @@ export function SystemStatusPage() {
               description="可在「流程設定」或「LLM 設定」指定融合校正與會議總結使用的模型。"
             />
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2">
               {data.llm.map((item) => {
                 const profileName = extractProfileNameFromSpec(item.spec);
                 const isLlama = item.kind === 'llama-server';
@@ -405,76 +407,95 @@ export function SystemStatusPage() {
                   Boolean(profileName) &&
                   stopMutation.isPending &&
                   stopMutation.variables === profileName;
+                const isInWarmingSet = Boolean(profileName) && warmingProfiles.has(profileName!);
+                const llamaMeta = item.state
+                  ? LLAMA_STATE_META[item.state] ?? { label: item.state, tone: 'neutral' as const }
+                  : null;
+                const idleRemainingStr =
+                  item.idle_remaining_sec != null
+                    ? `${formatIdleRemaining(item.idle_remaining_sec)} 後關閉`
+                    : null;
+                const isIdleCountdown = idleRemainingStr != null;
 
                 return (
                   <article
                     key={`${item.name}:${item.spec}`}
-                    aria-label={`LLM ${profileName ?? item.name} 狀態卡片`}
-                    className="rounded-md bg-surface border border-border p-4 flex flex-col gap-3"
+                    aria-label={`LLM ${profileName ?? item.name} 狀態`}
+                    className="rounded-md bg-surface border border-border px-4 py-3 flex items-center justify-between gap-4 flex-wrap"
                   >
-                    <div className="flex items-center justify-between gap-4 flex-wrap">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center shrink-0">
-                          <Cpu className="w-4 h-4" aria-hidden="true" />
-                        </div>
-                        <div className="flex flex-col gap-0.5 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-ui-md font-semibold text-text-main font-mono">
-                              {profileName ?? item.name}
-                            </h3>
-                            <Badge tone="neutral">{item.kind}</Badge>
-                            <LocalityBadge locality={item.locality} />
-                            <span className="font-mono text-ui-xs text-text-muted">
-                              用途：{item.name} · {item.spec}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center shrink-0">
+                        <Cpu className="w-4 h-4" aria-hidden="true" />
+                      </div>
+                      <div className="flex flex-col gap-0.5 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-ui-sm font-semibold text-text-main font-mono">
+                            LLM {profileName ?? item.name}
+                          </h3>
+                          <span className="px-1.5 bg-surface-elevated text-text-muted text-ui-xs rounded font-mono">
+                            {item.kind}
+                          </span>
+                          <LocalityBadge locality={item.locality} />
+                          {llamaMeta ? (
+                            <Badge tone={llamaMeta.tone} dot pulse={llamaMeta.pulse}>
+                              {llamaMeta.label}
+                            </Badge>
+                          ) : null}
+                          {isIdleCountdown ? (
+                            <span className="px-1.5 bg-amber-bg text-amber-text text-ui-xs rounded font-mono">
+                              {idleRemainingStr}
                             </span>
-                          </div>
-                          {item.model_path ? (
-                            <p className="font-mono text-ui-xs text-text-muted truncate">
-                              {item.model_path}
-                            </p>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-3 text-ui-xs text-text-muted font-mono tabular-nums">
+                          {item.port != null ? (
+                            <span>{item.port}</span>
+                          ) : null}
+                          {item.rss_mb != null ? (
+                            <span>記憶體 {formatRssMb(item.rss_mb)}</span>
+                          ) : null}
+                          {item.port == null && item.rss_mb == null ? (
+                            <span>{item.spec}</span>
                           ) : null}
                         </div>
                       </div>
-
-                      {isLlama ? (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Button
-                            variant="danger"
-                            size="md"
-                            disabled={
-                              !profileName ||
-                              isStoppingThis ||
-                              isWarmingThis ||
-                              item.state === 'stopped'
-                            }
-                            onClick={() => {
-                              if (profileName) stopMutation.mutate(profileName);
-                            }}
-                          >
-                            <Power className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{isStoppingThis ? '關閉中…' : '立即關閉'}</span>
-                          </Button>
-                          <Button
-                            variant="primary"
-                            size="md"
-                            disabled={
-                              !profileName ||
-                              isWarmingThis ||
-                              isStoppingThis ||
-                              item.state === 'loading'
-                            }
-                            onClick={() => {
-                              if (profileName) warmupMutation.mutate(profileName);
-                            }}
-                          >
-                            <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{isWarmingThis ? '啟動中…' : '預先載入'}</span>
-                          </Button>
-                        </div>
-                      ) : null}
                     </div>
 
-                    {isLlama ? <LlamaServerStatusBox status={item} compact /> : null}
+                    {isLlama ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          disabled={
+                            !profileName ||
+                            isStoppingThis ||
+                            isWarmingThis ||
+                            item.state === 'stopped'
+                          }
+                          onClick={() => {
+                            if (profileName) stopMutation.mutate(profileName);
+                          }}
+                        >
+                          <span>{isStoppingThis ? '關閉中…' : '立即關閉'}</span>
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={
+                            !profileName ||
+                            isWarmingThis ||
+                            isStoppingThis ||
+                            isInWarmingSet ||
+                            item.state === 'loading'
+                          }
+                          onClick={() => {
+                            if (profileName) warmupMutation.mutate(profileName);
+                          }}
+                        >
+                          <span>{isWarmingThis || isInWarmingSet ? '啟動中…' : '預先載入'}</span>
+                        </Button>
+                      </div>
+                    ) : null}
                   </article>
                 );
               })}

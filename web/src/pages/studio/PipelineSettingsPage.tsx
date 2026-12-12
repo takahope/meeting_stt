@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, Lock, RotateCcw, Save } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { useGlossaryStatsQuery } from '../../components/glossary/api';
 import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
 import { Badge } from '../../components/ui/Badge';
@@ -65,6 +66,8 @@ export function PipelineSettingsPage() {
     queryKey: ['settings', 'llm'],
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
   });
+
+  const statsQuery = useGlossaryStatsQuery();
 
   const [form, setForm] = useState<PipelineFormState | null>(null);
   const [dirtyFields, setDirtyFields] = useState<Set<PipelineFieldKey>>(() => new Set());
@@ -199,6 +202,7 @@ export function PipelineSettingsPage() {
   const data = pipelineQuery.data;
   const providers = llmSettingsQuery.data?.providers ?? [];
   const privacy = llmSettingsQuery.data?.privacy ?? 'allow-cloud';
+  const availableDomains = statsQuery.data?.domains ?? [];
   const isLocalOnly = privacy === 'local-only';
   const inheritedCorrectionLlm =
     llmSettingsQuery.data?.correction_llm || llmSettingsQuery.data?.llm || null;
@@ -404,13 +408,20 @@ export function PipelineSettingsPage() {
               <div className="flex flex-col gap-1">
                 <label className="flex flex-col gap-1">
                   <span className="text-ui-xs font-medium text-text-muted">領域（預設詞庫）</span>
-                  <input
-                    type="text"
+                  <select
+                    aria-label="領域（預設詞庫）"
                     value={form.domain}
                     onChange={(e) => updateField('domain', e.target.value)}
-                    placeholder="例如：資安（留空不指定）"
                     className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
-                  />
+                  >
+                    <option value="">（不指定領域）</option>
+                    {Array.from(new Set([
+                      ...availableDomains,
+                      ...(form.domain ? [form.domain] : []),
+                    ])).map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
                 </label>
                 {data.domain == null ? (
                   <p className="text-ui-xs text-text-muted">預設：不指定領域</p>
@@ -475,12 +486,12 @@ export function PipelineSettingsPage() {
                 3. 預設輸出與流程開關
               </h2>
 
-              <label className="flex items-center justify-between py-1 cursor-pointer">
-                <span className="text-ui-sm text-text-main">
+              <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                <span className={`text-ui-sm ${form.docx ? 'text-text-main' : 'text-text-muted'}`}>
                   輸出 Word 文件（.docx）
                   {data.docx == null ? (
                     <span className="text-ui-xs text-text-muted ml-2">
-                      預設：{data.effective_docx ? '開啟' : '關閉'}
+                      · 預設：{data.effective_docx ? '開啟' : '關閉'}
                     </span>
                   ) : null}
                 </span>
@@ -492,12 +503,12 @@ export function PipelineSettingsPage() {
                 />
               </label>
 
-              <label className="flex items-center justify-between py-1 cursor-pointer border-t border-border pt-2">
-                <span className="text-ui-sm text-text-main">
+              <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                <span className={`text-ui-sm ${form.no_correction ? 'text-text-main' : 'text-text-muted'}`}>
                   不校正（略過 LLM 融合校正）
                   {data.no_correction == null ? (
                     <span className="text-ui-xs text-text-muted ml-2">
-                      預設：{data.effective_no_correction ? '開啟' : '關閉'}
+                      · 預設：{data.effective_no_correction ? '開啟' : '關閉'}
                     </span>
                   ) : null}
                 </span>
@@ -509,12 +520,12 @@ export function PipelineSettingsPage() {
                 />
               </label>
 
-              <label className="flex items-center justify-between py-1 cursor-pointer border-t border-border pt-2">
-                <span className="text-ui-sm text-text-main">
+              <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                <span className={`text-ui-sm ${form.no_summary ? 'text-text-main' : 'text-text-muted'}`}>
                   不產總結
                   {data.no_summary == null ? (
                     <span className="text-ui-xs text-text-muted ml-2">
-                      預設：{data.effective_no_summary ? '開啟' : '關閉'}
+                      · 預設：{data.effective_no_summary ? '開啟' : '關閉'}
                     </span>
                   ) : null}
                 </span>

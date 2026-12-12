@@ -670,7 +670,7 @@ describe('Ticket 36 詞庫與維護', () => {
 
     renderAppAt(['/studio/maintenance']);
 
-    const executeBtn = screen.getByRole('button', { name: /確認執行撤銷/ });
+    const executeBtn = screen.getByRole('button', { name: /確認撤銷/ });
     expect(executeBtn).toBeDisabled();
 
     const createdByInput = screen.getByLabelText(/建立者/);
@@ -682,7 +682,7 @@ describe('Ticket 36 詞庫與維護', () => {
     await user.selectOptions(sourceSelect, 'llm_auto');
 
     // 第一步：試算預覽 (dry_run: true)
-    await user.click(screen.getByRole('button', { name: '試算預覽' }));
+    await user.click(screen.getByRole('button', { name: '試算' }));
 
     await waitFor(() => {
       expect(revokePayloads).toHaveLength(1);
@@ -696,21 +696,21 @@ describe('Ticket 36 詞庫與維護', () => {
     expect(await screen.findByText('身份證號')).toBeInTheDocument();
     expect(screen.getByText('高進分流')).toBeInTheDocument();
     expect(screen.getByText('共 2 筆')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /確認執行撤銷/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /確認撤銷/ })).toBeEnabled();
 
     // 條件變動時清空先前的試算結果，強制重新試算
     await user.selectOptions(sourceSelect, 'human_review');
     expect(screen.queryByText('身份證號')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /確認執行撤銷/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /確認撤銷/ })).toBeDisabled();
 
     // 重新試算
-    await user.click(screen.getByRole('button', { name: '試算預覽' }));
+    await user.click(screen.getByRole('button', { name: '試算' }));
     expect(await screen.findByText('身份證號')).toBeInTheDocument();
 
     // 第二步：點擊執行並經 ConfirmDialog 二次確認 (dry_run: false)
-    await user.click(screen.getByRole('button', { name: /確認執行撤銷/ }));
+    await user.click(screen.getByRole('button', { name: /確認撤銷/ }));
     const confirmDialog = await screen.findByRole('dialog');
-    await user.click(within(confirmDialog).getByRole('button', { name: '確認執行撤銷' }));
+    await user.click(within(confirmDialog).getByRole('button', { name: '確認撤銷 2 筆' }));
 
     await waitFor(() => {
       expect(revokePayloads).toHaveLength(3);
@@ -744,9 +744,9 @@ describe('Ticket 36 詞庫與維護', () => {
 
     renderAppAt(['/studio/maintenance']);
     await user.type(screen.getByLabelText(/建立者/), 'nobody');
-    await user.click(screen.getByRole('button', { name: '試算預覽' }));
+    await user.click(screen.getByRole('button', { name: '試算' }));
 
     expect(await screen.findByText('沒有符合條件的誤聽別名')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /確認執行撤銷/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /確認撤銷/ })).toBeDisabled();
   });
 });

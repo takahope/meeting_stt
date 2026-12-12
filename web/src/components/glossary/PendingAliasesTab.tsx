@@ -237,7 +237,7 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
                     onClick={() => setFocusedIndex(idx)}
                     className={
                       isFocused
-                        ? 'bg-primary-soft border-l-2 border-l-primary-accent transition-colors cursor-pointer'
+                        ? 'bg-primary-soft ring-1 ring-inset ring-primary-accent/50 border-l-2 border-l-primary-accent transition-colors cursor-pointer'
                         : 'hover:bg-surface-hover transition-colors cursor-pointer'
                     }
                   >
@@ -261,7 +261,7 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
                         </span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-4 font-mono text-ui-xs text-text-main">
+                    <td className="py-2.5 px-4 font-mono text-ui-xs text-text-muted">
                       {row.alias.source}
                     </td>
                     <td className="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">
@@ -285,7 +285,11 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
                             setFocusedIndex(idx);
                             void handleApprove(row);
                           }}
-                          className="h-7 px-2.5 rounded-md bg-success-soft text-success border border-success/40 hover:bg-success hover:text-on-primary text-ui-xs font-medium disabled:opacity-50"
+                          className={`h-7 px-2.5 rounded-md text-ui-xs font-medium disabled:opacity-50 border transition-colors ${
+                            isFocused
+                              ? 'bg-success-soft text-success border-success/40 hover:bg-success hover:text-on-primary'
+                              : 'bg-transparent text-text-muted border-border hover:border-success/40 hover:text-success'
+                          }`}
                         >
                           核准
                         </button>
@@ -298,7 +302,11 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
                             setFocusedIndex(idx);
                             void handleReject(row);
                           }}
-                          className="h-7 px-2.5 rounded-md bg-danger-soft text-danger border border-danger/40 hover:bg-danger hover:text-on-primary text-ui-xs font-medium disabled:opacity-50"
+                          className={`h-7 px-2.5 rounded-md text-ui-xs font-medium disabled:opacity-50 border transition-colors ${
+                            isFocused
+                              ? 'bg-danger-soft text-danger border-danger/40 hover:bg-danger hover:text-on-primary'
+                              : 'bg-transparent text-text-muted border-border hover:border-danger/40 hover:text-danger'
+                          }`}
                         >
                           駁回
                         </button>
@@ -314,9 +322,9 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
 
       <footer
         aria-label="快捷鍵說明"
-        className="mt-auto rounded-md bg-surface border border-border px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-ui-xs text-text-muted"
+        className="sticky bottom-0 z-10 h-8 shrink-0 border-t border-border bg-surface px-4 flex items-center justify-between gap-2 text-ui-xs text-text-muted"
       >
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex items-center gap-4">
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded font-mono text-[10px] text-text-main">
               J

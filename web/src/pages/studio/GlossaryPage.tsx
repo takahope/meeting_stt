@@ -92,7 +92,7 @@ export function GlossaryPage() {
         </Button>
       </header>
 
-      <div className="flex-1 p-5 flex flex-col gap-4">
+      <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
         {activeTab === 'terms' ? (
           <TermsTab
             domains={domains}

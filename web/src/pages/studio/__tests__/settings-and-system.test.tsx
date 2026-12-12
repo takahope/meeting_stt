@@ -413,7 +413,9 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
 
       renderAppAt(['/studio/settings/llm']);
 
-      await user.click(await screen.findByRole('button', { name: '儲存全域設定' }));
+      // 切換隱私模式以標記 dirty，才能點擊「儲存預設設定」
+      await user.click(await screen.findByRole('button', { name: '允許雲端' }));
+      await user.click(screen.getByRole('button', { name: '儲存預設設定' }));
 
       const alert = await screen.findByRole('alert');
       expect(within(alert).getByText(/line 12 語法錯誤/)).toBeInTheDocument();
@@ -579,8 +581,8 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
 
       renderAppAt(['/studio/settings/pipeline']);
 
-      const domainInput = await screen.findByLabelText('領域（預設詞庫）');
-      await user.clear(domainInput);
+      const domainSelect = await screen.findByLabelText('領域（預設詞庫）');
+      await user.selectOptions(domainSelect, '');
       await user.click(screen.getByRole('button', { name: '儲存' }));
 
       await waitFor(() => expect(putCount).toBe(1));

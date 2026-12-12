@@ -158,7 +158,7 @@ export function MaintenancePage() {
               disabled={revokeMutation.isPending}
             >
               <Eye className="w-4 h-4" aria-hidden="true" />
-              <span>{revokeMutation.isPending ? '試算中…' : '試算預覽'}</span>
+              <span>{revokeMutation.isPending ? '試算中…' : '試算'}</span>
             </Button>
           </form>
 
@@ -230,19 +230,22 @@ export function MaintenancePage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
-                    <th className="py-2 px-4 font-medium">誤聽別名</th>
-                    <th className="py-2 px-4 font-medium">標準詞 ID</th>
+                    <th className="py-2 px-4 font-medium">別名 → 標準詞</th>
                     <th className="py-2 px-4 font-medium">來源</th>
                     <th className="py-2 px-4 font-medium">建立者</th>
                     <th className="py-2 px-4 font-medium">最後出現時間</th>
+                    <th className="py-2 px-4 font-medium">狀態</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border text-ui-sm">
                   {previewResult.aliases.map((item) => (
                     <tr key={item.id} className="hover:bg-surface-hover">
-                      <td className="py-2 px-4 font-mono text-text-main">{item.alias_text}</td>
-                      <td className="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">
-                        #{item.term_id}
+                      <td className="py-2 px-4 font-mono text-text-main">
+                        <span>{item.alias_text}</span>
+                        <span className="text-text-muted mx-1.5">→</span>
+                        <span className="text-text-muted">
+                          {item.canonical_term ?? `#${item.term_id}`}
+                        </span>
                       </td>
                       <td className="py-2 px-4 font-mono text-ui-xs text-text-muted">
                         {item.source}
@@ -253,6 +256,13 @@ export function MaintenancePage() {
                       <td className="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">
                         {item.last_seen_at || '—'}
                       </td>
+                      <td className="py-2 px-4 text-ui-xs">
+                        {item.is_verified ? (
+                          <span className="px-1.5 bg-success-soft text-success rounded">已啟用</span>
+                        ) : (
+                          <span className="px-1.5 bg-surface-elevated text-text-muted rounded">待審</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -261,47 +271,46 @@ export function MaintenancePage() {
           )}
         </section>
 
-        <section
-          aria-label="危險操作區"
-          className="rounded-md bg-danger-soft/40 border border-danger/40 p-4 flex flex-wrap items-center justify-between gap-4"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-5 h-5 text-danger shrink-0 mt-0.5" aria-hidden="true" />
-            <div className="flex flex-col gap-0.5">
-              <h2 className="text-ui-md font-semibold text-danger">危險操作：永久撤銷誤學別名</h2>
-              <p className="text-ui-xs text-text-main">
-                {previewResult && previewResult.affected_count > 0 ? (
-                  <>
-                    執行後將永久刪除上述{' '}
-                    <span className="font-mono font-semibold tabular-nums">
-                      {previewResult.affected_count}
-                    </span>{' '}
-                    筆由 <code className="font-mono bg-canvas px-1 rounded">{previewResult.source}</code>{' '}
-                    建立的別名，此動作無法復原。
-                  </>
-                ) : (
-                  '須先完成「試算預覽」且確認有受影響別名後，方可執行批次撤銷。'
-                )}
-              </p>
-            </div>
-          </div>
-
-          <Button
-            type="button"
-            variant="danger-solid"
-            size="md"
-            disabled={!canExecute}
-            onClick={() => setConfirmOpen(true)}
-          >
-            <Trash2 className="w-4 h-4" aria-hidden="true" />
-            <span>
-              {previewResult && previewResult.affected_count > 0
-                ? `確認執行撤銷（${previewResult.affected_count} 筆）`
-                : '確認執行撤銷'}
-            </span>
-          </Button>
-        </section>
       </div>
+
+      <footer
+        aria-label="危險操作區"
+        className="shrink-0 border-t border-danger/40 bg-danger-soft/30 px-5 py-3 flex flex-wrap items-center justify-between gap-4"
+      >
+        <div className="flex items-center gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-danger shrink-0" aria-hidden="true" />
+          <span className="text-ui-sm font-semibold text-danger">危險操作：永久撤銷誤學別名</span>
+          <span className="text-ui-xs text-text-main">
+            {previewResult && previewResult.affected_count > 0 ? (
+              <>
+                執行後將永久刪除上述{' '}
+                <span className="font-mono font-semibold tabular-nums">
+                  {previewResult.affected_count}
+                </span>{' '}
+                筆由 <code className="font-mono">{previewResult.source}</code>{' '}
+                建立的別名，此動作無法復原。
+              </>
+            ) : (
+              '須先完成試算且確認有受影響別名後，方可執行批次撤銷。'
+            )}
+          </span>
+        </div>
+
+        <Button
+          type="button"
+          variant="danger-solid"
+          size="md"
+          disabled={!canExecute}
+          onClick={() => setConfirmOpen(true)}
+        >
+          <Trash2 className="w-4 h-4" aria-hidden="true" />
+          <span>
+            {previewResult && previewResult.affected_count > 0
+              ? `確認撤銷 ${previewResult.affected_count} 筆`
+              : '確認撤銷'}
+          </span>
+        </Button>
+      </footer>
 
       <ConfirmDialog
         open={confirmOpen}
@@ -313,7 +322,7 @@ export function MaintenancePage() {
               }），此動作無法復原。確定要執行嗎？`
             : ''
         }
-        confirmLabel="確認執行撤銷"
+        confirmLabel={previewResult ? `確認撤銷 ${previewResult.affected_count} 筆` : '確認撤銷'}
         danger
         busy={revokeMutation.isPending}
         onConfirm={() => void handleConfirmExecute()}

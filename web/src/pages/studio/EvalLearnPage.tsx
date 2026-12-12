@@ -1,16 +1,23 @@
-import { useMutation } from '@tanstack/react-query';
-import { ArrowLeft } from 'lucide-react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
 import { EvalResultsPanel } from '../../components/eval/EvalResultsPanel';
 import { GroundTruthPanel } from '../../components/eval/GroundTruthPanel';
 import { LearnReferencePanel } from '../../components/eval/LearnReferencePanel';
+import { Button } from '../../components/ui/Button';
 import { useToast } from '../../context/ToastContext';
 
 export function EvalLearnPage() {
   const { id = '' } = useParams<{ id: string }>();
   const { pushToast } = useToast();
+
+  const jobQuery = useQuery({
+    queryKey: ['job', id],
+    queryFn: () => apiRequest<Schemas['JobOut']>(`/api/v1/jobs/${encodeURIComponent(id)}`),
+    enabled: Boolean(id),
+  });
 
   const [referenceText, setReferenceText] = useState('');
   const [domain, setDomain] = useState('');
@@ -53,6 +60,8 @@ export function EvalLearnPage() {
 
   const trimmedReference = referenceText.trim();
   const canSubmit = Boolean(id) && trimmedReference.length > 0;
+  const jobTitle = jobQuery.data?.title ?? null;
+  const hasEvalResult = evalMutation.data != null;
 
   function handleRunEval() {
     if (!canSubmit || evalInFlightRef.current || evalMutation.isPending) return;
@@ -86,8 +95,7 @@ export function EvalLearnPage() {
             className="text-text-muted hover:text-text-main inline-flex items-center gap-1.5 text-ui-sm shrink-0"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>返回任務</span>
-            <span className="font-mono">{id}</span>
+            <span className="font-mono truncate max-w-[200px]">{jobTitle ?? id}</span>
           </Link>
           <span className="text-border" aria-hidden="true">
             /
@@ -97,12 +105,16 @@ export function EvalLearnPage() {
           </h1>
         </div>
 
-        <Link
-          to={`/studio/jobs/${encodeURIComponent(id)}/review`}
-          className="text-ui-xs text-text-muted hover:text-primary-accent shrink-0"
+        <Button
+          variant="secondary"
+          size="md"
+          disabled={!hasEvalResult || evalMutation.isPending}
+          onClick={handleRunEval}
+          aria-label="重新計算量測"
         >
-          前往逐段審閱
-        </Link>
+          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>重新計算量測</span>
+        </Button>
       </header>
 
       <div className="flex-1 min-h-0 grid grid-cols-[440px_1fr]">
