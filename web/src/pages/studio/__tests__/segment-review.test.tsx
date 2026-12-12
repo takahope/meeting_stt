@@ -342,6 +342,65 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     expect(pendingLink).toHaveAttribute('href', '/studio/glossary?tab=pending');
   });
 
+  it('定稿成功後同一份內容不可重複送出（避免軌道 B 重複學習），再次修改後才可送出', async () => {
+    const user = userEvent.setup();
+    setupReviewHandlers();
+    let putCallCount = 0;
+    server.use(
+      http.put(`/api/v1/jobs/${JOB_ID}/final`, () => {
+        putCallCount += 1;
+        const response: Schemas['PutJobFinalResponse'] = {
+          job_id: JOB_ID,
+          exit_code: 0,
+          transcript_path: '/tmp/out/sec_weekly_transcript.md',
+          added_aliases: [],
+          new_terms: [],
+          skipped: [],
+          re_exported_kinds: ['transcript', 'srt'],
+          warnings: [],
+        };
+        return HttpResponse.json(response);
+      }),
+    );
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+    const editor = (await screen.findByLabelText('定稿編輯內容')) as HTMLTextAreaElement;
+    await user.clear(editor);
+    await user.type(editor, '人工修訂第 1 段。');
+
+    const submitBtn = screen.getByRole('button', { name: '送出定稿' });
+    await user.click(submitBtn);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '繼續檢視' }));
+
+    expect(putCallCount).toBe(1);
+    expect(screen.getByRole('button', { name: '送出定稿' })).toBeDisabled();
+
+    await user.type(editor, '補充');
+    expect(screen.getByRole('button', { name: '送出定稿' })).toBeEnabled();
+  });
+
+  it('任務沒有 LLM 校正稿時停用送出定稿並說明原因', async () => {
+    const user = userEvent.setup();
+    setupReviewHandlers(
+      makeSegmentsResponse({
+        segments: makeSegmentsResponse().segments.map((seg) => ({
+          ...seg,
+          llm_corrected_text: null,
+          applied_corrections: [],
+        })),
+      }),
+    );
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+    const editor = (await screen.findByLabelText('定稿編輯內容')) as HTMLTextAreaElement;
+    await user.clear(editor);
+    await user.type(editor, '人工修訂第 1 段。');
+
+    expect(screen.getByRole('button', { name: '送出定稿' })).toBeDisabled();
+    expect(screen.getByText(/沒有 LLM 校正稿/)).toBeInTheDocument();
+  });
+
   it('支援快捷鍵 J / K / ⌘↵ / ?，且輸入框內不觸發 J / K', async () => {
     const user = userEvent.setup();
     setupReviewHandlers();

@@ -49,6 +49,8 @@ export function SegmentReviewPage() {
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [finalResult, setFinalResult] = useState<Schemas['PutJobFinalResponse'] | null>(null);
   const [resultModalOpen, setResultModalOpen] = useState(false);
+  // 最近一次成功送出的段落內容；內容未再變動前不可重複送出，避免軌道 B 對同一份編輯重複學習
+  const [submittedSnapshot, setSubmittedSnapshot] = useState<string | null>(null);
 
   const initializedJobRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -175,6 +177,17 @@ export function SegmentReviewPage() {
   }, [segments, edits, timingEngine]);
 
   const modifiedCount = Object.keys(changedSegments).length;
+  const changedSnapshot = useMemo(() => JSON.stringify(changedSegments), [changedSegments]);
+  const alreadySubmitted = submittedSnapshot !== null && submittedSnapshot === changedSnapshot;
+  // 軌道 B 學習以 llm_corrected_text 為比對基準（未融合時存的是後備文字）；整份任務都沒有時後端會回 400
+  const hasLlmCorrection = useMemo(
+    () => segments.some((seg) => seg.llm_corrected_text !== null && seg.llm_corrected_text !== undefined),
+    [segments],
+  );
+  const submitBlockedReason =
+    segments.length > 0 && !hasLlmCorrection
+      ? '此任務沒有 LLM 校正稿可供比對（任務未跑完或資料缺失），無法送出定稿學習詞庫'
+      : null;
   const doneCount = useMemo(
     () => segments.filter((seg) => doneSet.has(String(seg.segment_id))).length,
     [segments, doneSet],
@@ -336,7 +349,8 @@ export function SegmentReviewPage() {
         method: 'PUT',
         body: payload,
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
+      setSubmittedSnapshot(JSON.stringify(variables.segments ?? {}));
       clearReviewDraft(jobId);
       setLastSavedAt('');
       setFinalResult(data);
@@ -350,7 +364,13 @@ export function SegmentReviewPage() {
   });
 
   const handleSubmitFinal = () => {
-    if (modifiedCount === 0 || submitMutation.isPending || conflictDraft) {
+    if (
+      modifiedCount === 0 ||
+      submitMutation.isPending ||
+      conflictDraft ||
+      alreadySubmitted ||
+      submitBlockedReason
+    ) {
       return;
     }
     submitMutation.mutate({ segments: changedSegments });
@@ -452,13 +472,23 @@ export function SegmentReviewPage() {
             variant="primary"
             size="md"
             onClick={handleSubmitFinal}
-            disabled={modifiedCount === 0 || submitMutation.isPending || Boolean(conflictDraft)}
+            disabled={
+              modifiedCount === 0 ||
+              submitMutation.isPending ||
+              Boolean(conflictDraft) ||
+              alreadySubmitted ||
+              Boolean(submitBlockedReason)
+            }
             title={
-              modifiedCount === 0
-                ? '請先修改至少一個段落再送出定稿'
-                : conflictDraft
-                  ? '請先解決草稿衝突'
-                  : '將有改動的段落送出定稿'
+              submitBlockedReason
+                ? submitBlockedReason
+                : modifiedCount === 0
+                  ? '請先修改至少一個段落再送出定稿'
+                  : conflictDraft
+                    ? '請先解決草稿衝突'
+                    : alreadySubmitted
+                      ? '此內容已送出定稿；再次修改後才能重新送出'
+                      : '將有改動的段落送出定稿'
             }
           >
             <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
@@ -466,6 +496,15 @@ export function SegmentReviewPage() {
           </Button>
         </div>
       </header>
+
+      {submitBlockedReason ? (
+        <div
+          role="note"
+          className="shrink-0 px-4 py-2 bg-surface border-b border-border text-ui-sm text-text-muted"
+        >
+          {submitBlockedReason}
+        </div>
+      ) : null}
 
       {/* 草稿與伺服器衝突橫幅 */}
       {conflictDraft ? (
