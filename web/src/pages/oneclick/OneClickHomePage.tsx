@@ -1,8 +1,462 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, AudioLines, FileAudio, Play, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import {
+  formatCreatedAt,
+  formatDuration,
+  formatFileSize,
+  formatJobListStatus,
+  getJobDisplayName,
+  hasSupportedAudioExtension,
+  isJobInProgress,
+  stripFileExtension,
+} from '../../components/oneclick/formatters';
+import { Badge, type BadgeTone } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Spinner } from '../../components/ui/Spinner';
+import { useToast } from '../../context/ToastContext';
+import { useSmartPollInterval } from '../../hooks/useSmartPoll';
+
+const NOTIFICATION_ASKED_KEY = 'meeting_notification_asked';
+
+interface QueuedFile {
+  id: string;
+  file: File;
+  title: string;
+}
+
+function requestNotificationPermissionOnce(): void {
+  if (typeof Notification === 'undefined' || typeof Notification.requestPermission !== 'function') {
+    return;
+  }
+  if (Notification.permission !== 'default') {
+    return;
+  }
+  try {
+    if (window.localStorage.getItem(NOTIFICATION_ASKED_KEY) === '1') {
+      return;
+    }
+    window.localStorage.setItem(NOTIFICATION_ASKED_KEY, '1');
+  } catch {
+    // 忽略儲存區存取錯誤
+  }
+  try {
+    void Notification.requestPermission();
+  } catch {
+    // 忽略瀏覽器拒絕或舊版 API 例外
+  }
+}
+
+function getStatusTone(status: string): { tone: BadgeTone; pulse?: boolean } {
+  switch (status) {
+    case 'running':
+      return { tone: 'primary', pulse: true };
+    case 'llm_done':
+      return { tone: 'success' };
+    case 'human_reviewed':
+      return { tone: 'purple' };
+    case 'failed':
+      return { tone: 'danger' };
+    default:
+      return { tone: 'neutral' };
+  }
+}
+
 export function OneClickHomePage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { pushToast } = useToast();
+  const fileInputId = useId();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+
+  const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const statusQuery = useQuery({
+    queryKey: ['system-status'],
+    queryFn: () => apiRequest<Schemas['SystemStatusResponse']>('/api/v1/system/status'),
+    staleTime: 4000,
+  });
+
+  const isRed = statusQuery.data?.ready === 'red';
+  const redReasons = statusQuery.data?.reasons ?? [];
+
+  const [hasActiveJobs, setHasActiveJobs] = useState(false);
+  const pollInterval = useSmartPollInterval(hasActiveJobs);
+
+  const jobsQuery = useQuery({
+    queryKey: ['oneclick-jobs'],
+    queryFn: () =>
+      apiRequest<Schemas['JobListResponse']>('/api/v1/jobs', {
+        query: { kind: 'recording', limit: 20 },
+      }),
+    refetchInterval: pollInterval,
+  });
+
+  useEffect(() => {
+    const list = jobsQuery.data?.jobs ?? [];
+    setHasActiveJobs(list.some((j) => isJobInProgress(j.job_status)));
+  }, [jobsQuery.data]);
+
+  const addFiles = (incoming: FileList | File[]) => {
+    if (isRed || submitting) return;
+    setUploadError(null);
+    const valid: QueuedFile[] = [];
+    const rejected: string[] = [];
+
+    for (const file of Array.from(incoming)) {
+      if (!hasSupportedAudioExtension(file.name)) {
+        rejected.push(file.name);
+        continue;
+      }
+      valid.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        title: stripFileExtension(file.name),
+      });
+    }
+
+    if (rejected.length > 0) {
+      setUploadError(
+        `不支援的檔案格式：${rejected.join('、')}（僅支援 .m4a、.mp3、.mp4、.wav）`,
+      );
+    }
+
+    if (valid.length > 0) {
+      setQueuedFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (isRed || submitting) return;
+    if (e.dataTransfer?.files?.length) {
+      addFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (submittingRef.current || isRed || queuedFiles.length === 0) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setUploadError(null);
+
+    requestNotificationPermissionOnce();
+
+    const batch = [...queuedFiles];
+    const succeededIds = new Set<string>();
+    const createdJobs: Schemas['CreateJobAcceptedResponse'][] = [];
+
+    try {
+      for (const item of batch) {
+        const formData = new FormData();
+        formData.append('audio', item.file);
+        const trimmedTitle = item.title.trim();
+        if (trimmedTitle) {
+          formData.append('title', trimmedTitle);
+        }
+
+        try {
+          const res = await apiRequest<Schemas['CreateJobAcceptedResponse']>(
+            '/api/v1/recordings',
+            {
+              method: 'POST',
+              body: formData,
+              silentStatuses: [400, 503, 507],
+            },
+          );
+          succeededIds.add(item.id);
+          createdJobs.push(res);
+        } catch (err) {
+          if (err instanceof ApiError) {
+            if (err.status !== 401) {
+              setUploadError(err.detail);
+            }
+          } else {
+            setUploadError('上傳錄音失敗，請稍後再試');
+          }
+          break;
+        }
+      }
+
+      if (succeededIds.size > 0) {
+        setQueuedFiles((prev) => prev.filter((item) => !succeededIds.has(item.id)));
+        void queryClient.invalidateQueries({ queryKey: ['oneclick-jobs'] });
+        void queryClient.invalidateQueries({ queryKey: ['system-status'] });
+      }
+
+      // 單檔全部成功時直接導向處理頁；多檔時留在首頁並刷新列表
+      if (batch.length === 1 && createdJobs.length === 1) {
+        navigate(`/m/${encodeURIComponent(createdJobs[0].job_id)}`);
+        return;
+      }
+
+      if (createdJobs.length > 0 && createdJobs.length === batch.length) {
+        pushToast({
+          variant: 'success',
+          title: `已建立 ${createdJobs.length} 個會議處理任務`,
+        });
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const jobs = jobsQuery.data?.jobs ?? [];
+
   return (
-    <div className="p-8 max-w-[920px] mx-auto">
-      <h1 className="text-page-title text-text-main">一鍵會議記錄</h1>
-      <p className="text-ui-sm text-text-muted mt-1">拖入錄音檔即可自動轉錄與產生會議總結。</p>
+    <div className="px-8 py-8">
+      <div className="max-w-[920px] mx-auto flex flex-col gap-8">
+        {/* 拖放區卡片 */}
+        <section
+          aria-label="上傳會議錄音"
+          data-disabled={isRed ? 'true' : 'false'}
+          className="rounded-lg bg-surface border border-border p-6 flex flex-col gap-5"
+        >
+          {isRed ? (
+            <div
+              role="alert"
+              className="rounded-md bg-danger-soft border border-danger/40 px-4 py-3 flex items-start gap-2.5 text-ui-sm text-danger"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex flex-col gap-1">
+                <p className="font-semibold">系統尚未就緒，暫時無法上傳錄音</p>
+                {redReasons.length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-0.5 text-text-main">
+                    {redReasons.map((reason, idx) => (
+                      <li key={idx}>{reason}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <div
+            data-testid="recording-dropzone"
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isRed && !submitting) setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => {
+              if (!isRed && !submitting) {
+                fileInputRef.current?.click();
+              }
+            }}
+            onKeyDown={(e) => {
+              if ((e.key === 'Enter' || e.key === ' ') && !isRed && !submitting) {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            role="button"
+            tabIndex={isRed ? -1 : 0}
+            aria-disabled={isRed || submitting}
+            className={`rounded-md border-2 border-dashed px-6 py-8 flex flex-col items-center justify-center text-center gap-2 transition-colors ${
+              isRed
+                ? 'border-border bg-canvas/30 opacity-50 cursor-not-allowed'
+                : dragOver
+                  ? 'border-primary bg-primary-soft/30 cursor-pointer'
+                  : 'border-primary/50 bg-canvas/70 hover:border-primary hover:bg-canvas cursor-pointer'
+            }`}
+          >
+            <input
+              id={fileInputId}
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".m4a,.mp3,.mp4,.wav,audio/*,video/mp4"
+              aria-label="選擇錄音檔案"
+              disabled={isRed || submitting}
+              className="sr-only"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  addFiles(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+            <div className="w-11 h-11 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center mb-1">
+              <FileAudio className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <p className="text-ui-title text-text-main">
+              拖入會議錄音（m4a、mp3、wav、mp4），可多檔
+            </p>
+            <p className="text-ui-sm text-text-muted">
+              或點擊此處瀏覽本機檔案 · 全程本機運算不外傳
+            </p>
+          </div>
+
+          {uploadError ? (
+            <div
+              role="alert"
+              className="rounded-md bg-danger-soft border border-danger/40 px-4 py-2.5 flex items-center gap-2 text-ui-sm text-danger"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{uploadError}</span>
+            </div>
+          ) : null}
+
+          {queuedFiles.length > 0 ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between text-ui-sm text-text-muted">
+                <span>已加入 {queuedFiles.length} 個錄音檔</span>
+              </div>
+
+              <div className="rounded-md bg-canvas border border-border divide-y divide-border">
+                {queuedFiles.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3.5 flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4"
+                  >
+                    <div className="flex items-center gap-3 sm:w-64 shrink-0 min-w-0">
+                      <AudioLines
+                        className="w-5 h-5 text-primary-accent shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-mono text-ui-sm text-text-main truncate">
+                          {item.file.name}
+                        </div>
+                        <div className="text-ui-xs text-text-muted tabular-nums">
+                          {formatFileSize(item.file.size)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <label className="flex-1 flex items-center gap-2 min-w-0">
+                      <span className="text-ui-xs text-text-muted shrink-0">會議名稱</span>
+                      <input
+                        type="text"
+                        value={item.title}
+                        disabled={submitting}
+                        placeholder="選填會議名稱（預設為檔名）"
+                        onChange={(e) => {
+                          const nextTitle = e.target.value;
+                          setQueuedFiles((prev) =>
+                            prev.map((q) => (q.id === item.id ? { ...q, title: nextTitle } : q)),
+                          );
+                        }}
+                        className="flex-1 h-9 px-3 rounded-md bg-surface border border-border text-ui-md text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30 disabled:opacity-50"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      aria-label={`移除 ${item.file.name}`}
+                      onClick={() => {
+                        setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id));
+                      }}
+                      className="w-8 h-8 rounded-md text-text-muted hover:text-danger hover:bg-danger-soft/50 flex items-center justify-center shrink-0 self-end sm:self-center disabled:opacity-50"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-end pt-1">
+                <Button
+                  variant="primary"
+                  size="lg"
+                  disabled={isRed || submitting || queuedFiles.length === 0}
+                  onClick={() => void handleSubmit()}
+                >
+                  <Play className="w-4 h-4" aria-hidden="true" />
+                  <span>{submitting ? '上傳建立中…' : '開始處理'}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+
+        {/* 最近的會議 */}
+        <section className="flex flex-col gap-3" aria-label="最近的會議">
+          <div className="flex items-center justify-between">
+            <h2 className="text-ui-title text-text-main">最近的會議</h2>
+            {jobsQuery.data ? (
+              <span className="text-ui-sm text-text-muted tabular-nums">
+                共 {jobsQuery.data.total} 筆
+              </span>
+            ) : null}
+          </div>
+
+          {jobsQuery.isLoading ? (
+            <div className="rounded-md bg-surface border border-border p-6">
+              <Spinner label="載入最近的會議…" />
+            </div>
+          ) : jobs.length === 0 ? (
+            <EmptyState
+              title="尚無會議記錄"
+              description="拖入上方錄音檔即可開始自動轉錄與整理會議總結。"
+            />
+          ) : (
+            <div className="rounded-md bg-surface border border-border overflow-hidden">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-border bg-surface-elevated/50 text-ui-xs text-text-muted">
+                    <th className="py-2.5 px-4 font-medium">會議名稱</th>
+                    <th className="py-2.5 px-4 font-medium">狀態</th>
+                    <th className="py-2.5 px-4 font-medium">錄音長度</th>
+                    <th className="py-2.5 px-4 font-medium">建立時間</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border text-ui-md">
+                  {jobs.map((job) => {
+                    const statusBadge = getStatusTone(job.job_status);
+                    const statusLabel = formatJobListStatus(job);
+                    const meetingPath = `/m/${encodeURIComponent(job.job_id)}`;
+                    return (
+                      <tr
+                        key={job.job_id}
+                        onClick={() => navigate(meetingPath)}
+                        className="hover:bg-surface-hover transition-colors cursor-pointer"
+                      >
+                        <td className="py-3 px-4 font-medium text-text-main">
+                          <Link
+                            to={meetingPath}
+                            onClick={(e) => e.stopPropagation()}
+                            className="hover:text-primary-accent hover:underline"
+                          >
+                            {getJobDisplayName(job)}
+                          </Link>
+                        </td>
+                        <td className="py-3 px-4">
+                          <Badge
+                            tone={statusBadge.tone}
+                            dot
+                            pulse={statusBadge.pulse}
+                            className="tabular-nums"
+                          >
+                            {statusLabel}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">
+                          {formatDuration(job.audio_duration_sec)}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">
+                          {formatCreatedAt(job.created_at)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

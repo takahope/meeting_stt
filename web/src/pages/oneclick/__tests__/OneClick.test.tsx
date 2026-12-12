@@ -1,0 +1,591 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
+import { makeJob, makeSystemStatus } from '../../../test/factories';
+import { server } from '../../../test/msw';
+import { renderAppAt } from '../../../test/render';
+
+function makeSegmentsResponse(
+  jobId: string,
+  segments: Array<Partial<Schemas['JobSegmentOut']>>,
+): Schemas['JobSegmentsResponse'] {
+  return {
+    job_id: jobId,
+    segments: segments.map((seg, idx) => ({
+      segment_id: idx + 1,
+      start: idx * 10,
+      end: idx * 10 + 8,
+      speaker: `SPEAKER_0${idx}`,
+      display_name: null,
+      engine_texts: { cohere: '測試文字' },
+      llm_corrected_text: '測試文字',
+      applied_corrections: [],
+      ...seg,
+    })),
+  };
+}
+
+function makeJobListResponse(jobs: Schemas['JobOut'][]): Schemas['JobListResponse'] {
+  return {
+    jobs,
+    total: jobs.length,
+    limit: 20,
+    offset: 0,
+  };
+}
+
+function mockNotification(permission: NotificationPermission = 'default') {
+  const calls: Array<{ title: string; options?: NotificationOptions }> = [];
+  const requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+
+  class MockNotification {
+    static permission: NotificationPermission = permission;
+    static requestPermission = requestPermission;
+    constructor(title: string, options?: NotificationOptions) {
+      calls.push({ title, options });
+    }
+  }
+
+  Object.defineProperty(globalThis, 'Notification', {
+    configurable: true,
+    writable: true,
+    value: MockNotification,
+  });
+
+  return { calls, requestPermission, MockNotification };
+}
+
+describe('Ticket 45 一鍵層前端', () => {
+  const originalNotification = globalThis.Notification;
+  const originalTitle = document.title;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.title = originalTitle;
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      writable: true,
+      value: originalNotification,
+    });
+  });
+
+  it('系統狀態紅燈時停用拖放區與選檔，並清楚顯示 reasons', async () => {
+    server.use(
+      http.get('/api/v1/system/status', () =>
+        HttpResponse.json(
+          makeSystemStatus({
+            ready: 'red',
+            reasons: ['未安裝 mac extras：mlx_whisper', '磁碟剩餘空間低於 5 GB'],
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+    );
+
+    renderAppAt(['/']);
+
+    const dropzone = screen.getByRole('region', { name: '上傳會議錄音' });
+    expect(await within(dropzone).findByText('未安裝 mac extras：mlx_whisper')).toBeInTheDocument();
+    expect(within(dropzone).getByText('磁碟剩餘空間低於 5 GB')).toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText('選擇錄音檔案') as HTMLInputElement;
+    expect(fileInput).toBeDisabled();
+    expect(dropzone).toHaveAttribute('data-disabled', 'true');
+  });
+
+  it('首頁支援多檔拖放與選檔、預設去副檔名標題、移除單檔、首次請求 Notification 權限並防連點送出', async () => {
+    const user = userEvent.setup();
+    const { requestPermission } = mockNotification('default');
+
+    const uploaded: Array<{ filename: string; title: string | null }> = [];
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/recordings') && init?.body instanceof FormData) {
+        const audio = init.body.get('audio') as File | null;
+        const title = init.body.get('title');
+        uploaded.push({
+          filename: audio?.name ?? 'unknown',
+          title: typeof title === 'string' ? title : null,
+        });
+      }
+      return originalFetch(input, init);
+    });
+    let listCalls = 0;
+
+    server.use(
+      http.get('/api/v1/jobs', ({ request }) => {
+        const url = new URL(request.url);
+        expect(url.searchParams.get('kind')).toBe('recording');
+        listCalls += 1;
+        const jobs: Schemas['JobOut'][] =
+          listCalls === 1
+            ? [makeJob({ job_id: 'old-1', title: '既有會議', audio_duration_sec: 3661 })]
+            : [
+                makeJob({
+                  job_id: 'job-new-1',
+                  title: '12 月資安週會',
+                  job_status: 'queued',
+                  queue_position: 0,
+                }),
+                makeJob({
+                  job_id: 'job-new-2',
+                  title: 'arch_sync',
+                  job_status: 'queued',
+                  queue_position: 1,
+                }),
+              ];
+        return HttpResponse.json(makeJobListResponse(jobs));
+      }),
+      http.post('/api/v1/recordings', () => {
+        const resp: Schemas['CreateJobAcceptedResponse'] = {
+          job_id: `job-new-${uploaded.length}`,
+          job_status: 'queued',
+        };
+        return HttpResponse.json(resp, { status: 202 });
+      }),
+    );
+
+    renderAppAt(['/']);
+
+    expect(await screen.findByText('既有會議')).toBeInTheDocument();
+    expect(screen.getByText('01:01:01')).toBeInTheDocument();
+
+    const file1 = new File(['audio-1'], 'weekly_sec.m4a', { type: 'audio/mp4' });
+    const file2 = new File(['audio-2'], 'remove_me.mp3', { type: 'audio/mpeg' });
+    const file3 = new File(['audio-3'], 'arch_sync.wav', { type: 'audio/wav' });
+
+    const fileInput = screen.getByLabelText('選擇錄音檔案');
+    await user.upload(fileInput, [file1, file2]);
+
+    // 透過拖放加入第三個檔案
+    const dropTarget = screen.getByTestId('recording-dropzone');
+    fireEvent.drop(dropTarget, {
+      dataTransfer: {
+        files: [file3],
+        types: ['Files'],
+      },
+    });
+
+    // 預設會議名稱去掉副檔名
+    const nameInputs = screen.getAllByLabelText('會議名稱') as HTMLInputElement[];
+    expect(nameInputs.map((i) => i.value)).toEqual(['weekly_sec', 'remove_me', 'arch_sync']);
+
+    // 修改第一筆名稱、移除第二筆
+    await user.clear(nameInputs[0]);
+    await user.type(nameInputs[0], '12 月資安週會');
+    await user.click(screen.getByRole('button', { name: '移除 remove_me.mp3' }));
+
+    expect(screen.queryByText('remove_me.mp3')).not.toBeInTheDocument();
+
+    const submitBtn = screen.getByRole('button', { name: '開始處理' });
+    // 連續雙擊測試防連點
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(uploaded).toHaveLength(2);
+    });
+    expect(uploaded).toEqual([
+      { filename: 'weekly_sec.m4a', title: '12 月資安週會' },
+      { filename: 'arch_sync.wav', title: 'arch_sync' },
+    ]);
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('12 月資安週會')).toBeInTheDocument();
+  });
+
+  it('單檔上傳導向 /m/:id，且已拒絕通知權限時不再詢問，507 顯示後端 detail', async () => {
+    const user = userEvent.setup();
+    const { requestPermission } = mockNotification('denied');
+
+    let failOnce = true;
+    server.use(
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () => {
+        if (failOnce) {
+          failOnce = false;
+          return HttpResponse.json({ detail: '磁碟空間不足，至少需要 5 GB' }, { status: 507 });
+        }
+        const resp: Schemas['CreateJobAcceptedResponse'] = {
+          job_id: 'job-single-1',
+          job_status: 'queued',
+        };
+        return HttpResponse.json(resp, { status: 202 });
+      }),
+      http.get('/api/v1/jobs/job-single-1', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-single-1',
+            title: '單檔會議',
+            job_status: 'queued',
+            queue_position: 0,
+          }),
+        ),
+      ),
+    );
+
+    renderAppAt(['/']);
+    await screen.findByText('可以開始');
+
+    const fileInput = screen.getByLabelText('選擇錄音檔案');
+    await user.upload(fileInput, new File(['a'], 'single.mp4', { type: 'video/mp4' }));
+
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    expect(await screen.findByText('磁碟空間不足，至少需要 5 GB')).toBeInTheDocument();
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    // 再次送出成功並跳轉 /m/job-single-1
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    expect(await screen.findByText('排隊中，前面還有 0 個（即將開始）')).toBeInTheDocument();
+  });
+
+  it('處理中頁輪詢排隊與階段進度、llm_loading、分頁標題、完成後通知且停止輪詢', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { calls: notifications } = mockNotification('granted');
+
+    let pollStep = 0;
+    let jobGetCount = 0;
+
+    server.use(
+      http.get('/api/v1/jobs/job-poll-1', () => {
+        jobGetCount += 1;
+        if (pollStep === 0) {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-poll-1',
+              title: '週會',
+              job_status: 'queued',
+              queue_position: 2,
+              stage: null,
+              stage_progress: null,
+              started_at: null,
+              finished_at: null,
+              available_files: [],
+            }),
+          );
+        }
+        if (pollStep === 1) {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-poll-1',
+              title: '週會',
+              job_status: 'running',
+              queue_position: null,
+              stage: 'correcting',
+              stage_progress: { done: 12, total: 40 },
+              llm_loading: true,
+              started_at: new Date(Date.now() - 65_000).toISOString(),
+              stage_started_at: new Date(Date.now() - 20_000).toISOString(),
+              finished_at: null,
+              available_files: [],
+            }),
+          );
+        }
+        return HttpResponse.json(
+          makeJob({
+            job_id: 'job-poll-1',
+            title: '週會',
+            job_status: 'llm_done',
+            queue_position: null,
+            stage: 'exporting',
+            stage_progress: { done: 1, total: 1 },
+            llm_loading: false,
+            available_files: ['summary', 'transcript', 'srt'],
+          }),
+        );
+      }),
+      http.get('/api/v1/jobs/job-poll-1/files/summary', () =>
+        HttpResponse.text('## 會議摘要\n完成零信任架構討論。'),
+      ),
+      http.get('/api/v1/jobs/job-poll-1/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:08,000] [SPEAKER_00]**\n各位早安。'),
+      ),
+      http.get('/api/v1/jobs/job-poll-1/segments', () =>
+        HttpResponse.json(makeSegmentsResponse('job-poll-1', [{ speaker: 'SPEAKER_00' }])),
+      ),
+    );
+
+    const { unmount } = renderAppAt(['/m/job-poll-1']);
+
+    // 排隊中
+    expect(await screen.findByText('排隊中，前面還有 2 個')).toBeInTheDocument();
+
+    // 切換為 running + correcting 12/40 + llm_loading
+    pollStep = 1;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+
+    expect(await screen.findByText(/校正 12\/40 批/)).toBeInTheDocument();
+    expect(screen.getByText('載入語言模型中（首次約 2–3 分鐘）')).toBeInTheDocument();
+    expect(screen.getByText('轉錄')).toBeInTheDocument();
+    expect(screen.getByText('說話者辨識')).toBeInTheDocument();
+    expect(screen.getByText('融合校正')).toBeInTheDocument();
+    expect(screen.getByText('會議總結')).toBeInTheDocument();
+    expect(screen.getByText('匯出')).toBeInTheDocument();
+    expect(document.title).toMatch(/^⏳ \d+% 週會$/);
+
+    // 切換為 llm_done
+    pollStep = 2;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+
+    expect(await screen.findByText('完成零信任架構討論。')).toBeInTheDocument();
+    expect(document.title).toBe('✅ 週會');
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0].title).toContain('週會');
+
+    // 終止狀態後停止輪詢，也不會重複通知
+    const countAfterDone = jobGetCount;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(jobGetCount).toBe(countAfterDone);
+    expect(notifications).toHaveLength(1);
+
+    // 卸載時恢復預設標題
+    unmount();
+    expect(document.title).toBe(originalTitle);
+  });
+
+  it('failed 時顯示原因與重試按鈕，點擊重試導向新 /m/:id，標題顯示 ❌', async () => {
+    const user = userEvent.setup();
+    mockNotification('granted');
+
+    server.use(
+      http.get('/api/v1/jobs/job-fail-1', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-fail-1',
+            title: '失敗週會',
+            job_status: 'failed',
+            stage: 'summarizing',
+            error_message: 'llama-server 回應逾時',
+            available_files: [],
+          }),
+        ),
+      ),
+      http.post('/api/v1/jobs/job-fail-1/rerun', () => {
+        const resp: Schemas['CreateJobAcceptedResponse'] = {
+          job_id: 'job-retry-2',
+          job_status: 'queued',
+        };
+        return HttpResponse.json(resp, { status: 202 });
+      }),
+      http.get('/api/v1/jobs/job-retry-2', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-retry-2',
+            title: '失敗週會',
+            job_status: 'queued',
+            queue_position: 1,
+            available_files: [],
+          }),
+        ),
+      ),
+    );
+
+    renderAppAt(['/m/job-fail-1']);
+
+    expect(await screen.findByText('llama-server 回應逾時')).toBeInTheDocument();
+    expect(document.title).toBe('❌ 失敗週會');
+
+    await user.click(screen.getByRole('button', { name: '重試' }));
+    expect(await screen.findByText('排隊中，前面還有 1 個')).toBeInTheDocument();
+  });
+
+  it('結果頁安全渲染 Markdown（不執行 script）、支援下載與說話者改名重載及 400 錯誤呈現', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(API_KEY_STORAGE_KEY, 'test-bearer-key');
+
+    const createObjectUrlSpy = vi.fn(() => 'blob:mock-download-url');
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectUrlSpy });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectUrlSpy });
+
+    let renamed = false;
+    let downloadAuthHeader: string | null = null;
+
+    server.use(
+      http.get('/api/v1/jobs/job-res-1', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-res-1',
+            title: '資安評審會',
+            job_status: 'llm_done',
+            available_files: ['summary', 'transcript', 'srt', 'transcript_docx'],
+            request_params: renamed
+              ? { speakers: 'SPEAKER_00=王經理,SPEAKER_01=林工程師' }
+              : {},
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-res-1/files/summary', () =>
+        HttpResponse.text(
+          '### 決議事項\n\n- 啟用 **MFA**\n\n<script>window.__xssExecuted = true;</script>\n\n[惡意連結](javascript:alert(1))',
+        ),
+      ),
+      http.get('/api/v1/jobs/job-res-1/files/transcript', () =>
+        HttpResponse.text(
+          renamed
+            ? '**[00:00:01,000 - 00:00:10,000] [王經理]**\n請說明進度。\n\n**[00:00:11,000 - 00:00:20,000] [林工程師]**\n已完成部署。'
+            : '**[00:00:01,000 - 00:00:10,000] [SPEAKER_00]**\n請說明進度。\n\n**[00:00:11,000 - 00:00:20,000] [SPEAKER_01]**\n已完成部署。',
+        ),
+      ),
+      http.get('/api/v1/jobs/job-res-1/files/srt', () =>
+        HttpResponse.text(
+          renamed
+            ? '1\n00:00:01,000 --> 00:00:10,000\n[王經理] 請說明進度。'
+            : '1\n00:00:01,000 --> 00:00:10,000\n[SPEAKER_00] 請說明進度。',
+        ),
+      ),
+      http.get('/api/v1/jobs/job-res-1/files/transcript_docx', ({ request }) => {
+        downloadAuthHeader = request.headers.get('authorization');
+        return new HttpResponse(new Uint8Array([80, 75, 3, 4]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          },
+        });
+      }),
+      http.get('/api/v1/jobs/job-res-1/segments', () =>
+        HttpResponse.json(
+          makeSegmentsResponse('job-res-1', [
+            { speaker: 'SPEAKER_00', display_name: renamed ? '王經理' : null },
+            { speaker: 'SPEAKER_01', display_name: renamed ? '林工程師' : null },
+          ]),
+        ),
+      ),
+      http.put('/api/v1/jobs/job-res-1/speakers', async ({ request }) => {
+        const body = (await request.json()) as Record<string, string>;
+        if (body.SPEAKER_00 === body.SPEAKER_01 && body.SPEAKER_00) {
+          return HttpResponse.json(
+            { detail: '說話者名稱不合法：名稱重複，之後將無法分辨' },
+            { status: 400 },
+          );
+        }
+        renamed = true;
+        const resp: Schemas['PutSpeakersResponse'] = {
+          job_id: 'job-res-1',
+          speakers: body,
+          re_exported_kinds: ['transcript', 'srt', 'transcript_docx'],
+        };
+        return HttpResponse.json(resp);
+      }),
+    );
+
+    renderAppAt(['/m/job-res-1']);
+
+    // 安全渲染 Markdown：決議事項與 MFA 出現，但 <script> 不成為 DOM script 元素
+    expect(await screen.findByText('決議事項')).toBeInTheDocument();
+    expect(screen.getByText('MFA')).toBeInTheDocument();
+    expect(document.querySelector('script')).toBeNull();
+    expect((window as unknown as { __xssExecuted?: boolean }).__xssExecuted).toBeUndefined();
+
+    // 確認逐字稿與工作台連結
+    expect(await screen.findByText('請說明進度。')).toBeInTheDocument();
+    const studioLink = screen.getByRole('link', { name: /需要校對用詞？在工作台逐段審閱/ });
+    expect(studioLink).toHaveAttribute('href', '/studio/jobs/job-res-1/review');
+    expect(screen.getByText('總結內容不會隨改名更新')).toBeInTheDocument();
+
+    // 測試帶授權標頭下載 docx
+    await user.click(screen.getByRole('button', { name: /Word \(\.docx\)/ }));
+    await waitFor(() => {
+      expect(downloadAuthHeader).toBe('Bearer test-bearer-key');
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // 測試說話者命名 400 錯誤在欄位區顯示，不觸發全域 error toast
+    const speakerSection = screen.getByRole('region', { name: '說話者命名' });
+    const spk0Input = within(speakerSection).getByLabelText('SPEAKER_00');
+    const spk1Input = within(speakerSection).getByLabelText('SPEAKER_01');
+
+    await user.clear(spk0Input);
+    await user.type(spk0Input, '重複姓名');
+    await user.clear(spk1Input);
+    await user.type(spk1Input, '重複姓名');
+    await user.click(within(speakerSection).getByRole('button', { name: '套用' }));
+
+    expect(
+      await within(speakerSection).findByText('說話者名稱不合法：名稱重複，之後將無法分辨'),
+    ).toBeInTheDocument();
+
+    // 改為合法名稱並套用
+    await user.clear(spk0Input);
+    await user.type(spk0Input, '王經理');
+    await user.clear(spk1Input);
+    await user.type(spk1Input, '林工程師');
+    await user.click(within(speakerSection).getByRole('button', { name: '套用' }));
+
+    // 逐字稿重新載入顯示新名稱
+    const transcriptPanel = screen.getByRole('region', { name: '逐字稿與字幕' });
+    expect(await within(transcriptPanel).findByText('王經理')).toBeInTheDocument();
+    expect(within(transcriptPanel).getByText('林工程師')).toBeInTheDocument();
+
+    // 切換到字幕分頁，確認字幕也重新載入新名稱
+    await user.click(within(transcriptPanel).getByRole('tab', { name: '字幕' }));
+    expect(await within(transcriptPanel).findByText(/\[王經理\] 請說明進度。/)).toBeInTheDocument();
+  });
+
+  it('首頁最近的會議有進行中任務時自動輪詢並可點擊進入 /m/:id', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    let pollCount = 0;
+    server.use(
+      http.get('/api/v1/jobs', () => {
+        pollCount += 1;
+        return HttpResponse.json(
+          makeJobListResponse([
+            makeJob({
+              job_id: 'job-recent-1',
+              title: '週會錄音',
+              job_status: pollCount === 1 ? 'running' : 'llm_done',
+              stage: 'correcting',
+              stage_progress: { done: 5, total: 10 },
+              audio_duration_sec: 300,
+            }),
+          ]),
+        );
+      }),
+      http.get('/api/v1/jobs/job-recent-1', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-recent-1',
+            title: '週會錄音',
+            job_status: 'human_reviewed',
+            available_files: ['transcript'],
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-recent-1/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n審閱定稿內容。'),
+      ),
+      http.get('/api/v1/jobs/job-recent-1/segments', () =>
+        HttpResponse.json({ detail: '無 segments' }, { status: 404 }),
+      ),
+    );
+
+    renderAppAt(['/']);
+
+    expect(await screen.findByText('週會錄音')).toBeInTheDocument();
+    expect(screen.getByText('處理中 · 融合校正 5/10')).toBeInTheDocument();
+
+    // 2 秒輪詢更新為已完成
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(await screen.findByText('已完成')).toBeInTheDocument();
+    expect(pollCount).toBeGreaterThanOrEqual(2);
+
+    // 點擊會議進入 /m/:id，無 segments 時仍從逐字稿擷取 SPEAKER_00
+    await user.click(screen.getByRole('link', { name: '週會錄音' }));
+    expect(await screen.findByText('審閱定稿內容。')).toBeInTheDocument();
+    const speakerSection = screen.getByRole('region', { name: '說話者命名' });
+    expect(await within(speakerSection).findByLabelText('SPEAKER_00')).toBeInTheDocument();
+  });
+});

@@ -1,0 +1,289 @@
+import { AlertCircle, ArrowLeft, Bell, Check, Hourglass, RotateCcw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Button } from '../ui/Button';
+import { StatusBadge } from '../ui/StatusBadge';
+import {
+  computeJobProgressPercent,
+  formatDuration,
+  formatElapsed,
+  formatStageProgressText,
+  getJobDisplayName,
+  isJobInProgress,
+  parseStageProgress,
+  STAGE_LABELS,
+  STAGE_SEQUENCE,
+  type JobOut,
+} from './formatters';
+
+interface ProcessingViewProps {
+  job: JobOut;
+  onRetry: () => void;
+  retrying: boolean;
+}
+
+function computeElapsedSeconds(job: JobOut, nowMs: number): number | null {
+  const startIso = job.started_at ?? job.stage_started_at;
+  if (!startIso) return null;
+  const startMs = Date.parse(startIso);
+  if (Number.isNaN(startMs)) return null;
+  if (job.job_status === 'failed' && job.finished_at) {
+    const endMs = Date.parse(job.finished_at);
+    if (!Number.isNaN(endMs)) {
+      return Math.max(0, Math.floor((endMs - startMs) / 1000));
+    }
+  }
+  return Math.max(0, Math.floor((nowMs - startMs) / 1000));
+}
+
+export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) {
+  const inProgress = isJobInProgress(job.job_status);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (!inProgress) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [inProgress, job.started_at, job.stage_started_at]);
+
+  const titleName = getJobDisplayName(job);
+  const elapsedSec = computeElapsedSeconds(job, nowMs);
+  const progressPct = computeJobProgressPercent(job);
+  const stageProgress = parseStageProgress(job.stage_progress);
+  const stageProgressText = formatStageProgressText(job.stage, stageProgress);
+  const activeStageIndex = job.stage ? STAGE_SEQUENCE.findIndex((s) => s.key === job.stage) : -1;
+  const isFailed = job.job_status === 'failed';
+  const isQueued = job.job_status === 'queued' || job.job_status === 'pending';
+
+  return (
+    <div className="px-8 py-10">
+      <div className="w-full max-w-[840px] mx-auto flex flex-col gap-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-col gap-1.5 min-w-0">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1 text-ui-sm text-text-muted hover:text-text-main w-fit"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>會議記錄</span>
+            </Link>
+            <div className="flex items-center gap-3 flex-wrap">
+              <h1 className="font-headline text-page-title text-text-main truncate">{titleName}</h1>
+              <StatusBadge status={job.job_status} />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-5 text-ui-sm text-text-muted tabular-nums">
+            <span>
+              錄音長度 <strong className="font-mono text-text-main">{formatDuration(job.audio_duration_sec)}</strong>
+            </span>
+            <span>
+              已經過時間{' '}
+              <strong className="font-mono text-primary-accent">{formatElapsed(elapsedSec)}</strong>
+            </span>
+          </div>
+        </div>
+
+        <section
+          className="rounded-lg bg-surface border border-border p-6 flex flex-col gap-6"
+          aria-label="處理步驟"
+        >
+          {/* 五階段步驟條 */}
+          <ol className="grid grid-cols-5 gap-3">
+            {STAGE_SEQUENCE.map((step, idx) => {
+              let stepState: 'done' | 'active' | 'failed' | 'pending' = 'pending';
+              if (isFailed) {
+                if (activeStageIndex >= 0) {
+                  if (idx < activeStageIndex) stepState = 'done';
+                  else if (idx === activeStageIndex) stepState = 'failed';
+                }
+              } else if (!isQueued && activeStageIndex >= 0) {
+                if (idx < activeStageIndex) stepState = 'done';
+                else if (idx === activeStageIndex) stepState = 'active';
+              }
+
+              const connectorCls =
+                stepState === 'done'
+                  ? 'bg-success'
+                  : stepState === 'active'
+                    ? 'bg-primary-accent'
+                    : stepState === 'failed'
+                      ? 'bg-danger'
+                      : 'bg-border';
+
+              return (
+                <li key={step.key} className="flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    {stepState === 'done' ? (
+                      <span
+                        aria-label={`${step.label}：已完成`}
+                        className="w-6 h-6 rounded-full bg-success-soft text-success border border-success/40 flex items-center justify-center text-ui-xs font-semibold shrink-0"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      </span>
+                    ) : stepState === 'active' ? (
+                      <span
+                        aria-label={`${step.label}：進行中`}
+                        className="w-6 h-6 rounded-full bg-primary-soft text-primary-accent border border-primary-accent flex items-center justify-center shrink-0"
+                      >
+                        <span className="w-2 h-2 rounded-full bg-primary-accent animate-pulse" />
+                      </span>
+                    ) : stepState === 'failed' ? (
+                      <span
+                        aria-label={`${step.label}：失敗`}
+                        className="w-6 h-6 rounded-full bg-danger-soft text-danger border border-danger/50 flex items-center justify-center text-ui-xs font-semibold shrink-0"
+                      >
+                        !
+                      </span>
+                    ) : (
+                      <span
+                        aria-label={`${step.label}：等待中`}
+                        className="w-6 h-6 rounded-full bg-canvas text-text-muted border border-border flex items-center justify-center text-ui-xs font-mono shrink-0"
+                      >
+                        {idx + 1}
+                      </span>
+                    )}
+                    {idx < STAGE_SEQUENCE.length - 1 ? (
+                      <div className={`flex-1 h-0.5 ${connectorCls}`} aria-hidden="true" />
+                    ) : null}
+                  </div>
+
+                  <span
+                    className={`text-ui-sm ${
+                      stepState === 'active'
+                        ? 'font-semibold text-primary-accent'
+                        : stepState === 'done'
+                          ? 'font-medium text-text-main'
+                          : stepState === 'failed'
+                            ? 'font-semibold text-danger'
+                            : 'text-text-muted'
+                    }`}
+                  >
+                    {step.label}
+                  </span>
+
+                  <span
+                    className={`text-ui-xs tabular-nums ${
+                      stepState === 'done'
+                        ? 'text-success'
+                        : stepState === 'active'
+                          ? 'text-primary-accent'
+                          : stepState === 'failed'
+                            ? 'text-danger'
+                            : 'text-text-muted'
+                    }`}
+                  >
+                    {stepState === 'done'
+                      ? '已完成'
+                      : stepState === 'active'
+                        ? stageProgress
+                          ? `進行中 · ${stageProgress.done}/${stageProgress.total} 批`
+                          : '進行中'
+                        : stepState === 'failed'
+                          ? '失敗'
+                          : '等待中'}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+
+          {/* 排隊位置提示 */}
+          {isQueued ? (
+            <div
+              role="status"
+              className="rounded-md bg-canvas border border-border px-4 py-3 flex items-center gap-2.5 text-ui-sm text-text-main tabular-nums"
+            >
+              <Hourglass className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+              <span>
+                {typeof job.queue_position === 'number'
+                  ? job.queue_position === 0
+                    ? '排隊中，前面還有 0 個（即將開始）'
+                    : `排隊中，前面還有 ${job.queue_position} 個`
+                  : '排隊中，等待開始處理'}
+              </span>
+            </div>
+          ) : null}
+
+          {/* 進度條與階段摘要 */}
+          {!isFailed ? (
+            <div className="flex flex-col gap-2 pt-2 border-t border-border">
+              <div className="flex items-center justify-between text-ui-sm tabular-nums gap-4">
+                <span className="text-text-main font-medium">
+                  {isQueued
+                    ? '任務已排入佇列'
+                    : stageProgressText
+                      ? `${STAGE_LABELS[job.stage ?? ''] ?? job.stage}（${stageProgressText}）`
+                      : job.stage
+                        ? `正在執行：${STAGE_LABELS[job.stage] ?? job.stage}`
+                        : '準備開始處理…'}
+                </span>
+                <span className="font-mono text-primary-accent font-semibold">{progressPct}%</span>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="w-full h-2.5 bg-canvas rounded-full overflow-hidden border border-border"
+              >
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {/* 模型冷啟動提示 */}
+          {job.llm_loading && inProgress ? (
+            <div
+              role="status"
+              className="rounded-md bg-amber-bg/40 border border-amber-line/40 px-3.5 py-2.5 flex items-center gap-2.5 text-ui-xs text-amber-text"
+            >
+              <Hourglass className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>載入語言模型中（首次約 2–3 分鐘）</span>
+            </div>
+          ) : null}
+
+          {/* 失敗原因與重試 */}
+          {isFailed ? (
+            <div
+              role="alert"
+              className="rounded-md bg-danger-soft border border-danger/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="w-5 h-5 text-danger shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-ui-sm font-semibold text-danger">處理失敗</p>
+                  <p className="text-ui-sm text-text-main mt-0.5 break-words">
+                    {job.error_message || '發生未知錯誤，請重試'}
+                  </p>
+                </div>
+              </div>
+              <Button
+                variant="primary"
+                onClick={onRetry}
+                disabled={retrying}
+                className="shrink-0"
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                <span>{retrying ? '重新送出中…' : '重試'}</span>
+              </Button>
+            </div>
+          ) : null}
+        </section>
+
+        {inProgress ? (
+          <div className="flex items-center justify-center gap-2 text-ui-sm text-text-muted">
+            <Bell className="w-4 h-4" aria-hidden="true" />
+            <span>可以關閉此分頁，完成時會通知你</span>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
