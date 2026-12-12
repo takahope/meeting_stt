@@ -4,7 +4,9 @@ import {
   downloadJobFile,
   formatDuration,
   formatFileSize,
+  parseSrtBlocks,
   parseStageProgress,
+  type SrtBlock,
   type StageProgressInfo,
 } from '../../lib/jobUtils';
 
@@ -13,7 +15,9 @@ export {
   downloadJobFile,
   formatDuration,
   formatFileSize,
+  parseSrtBlocks,
   parseStageProgress,
+  type SrtBlock,
   type StageProgressInfo,
 };
 

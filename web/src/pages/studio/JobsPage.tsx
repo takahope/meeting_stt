@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Plus, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
 import { ArtifactIcons } from '../../components/jobs/ArtifactIcons';
@@ -10,13 +10,14 @@ import {
   getJobKindLabel,
   isJobActive,
 } from '../../components/jobs/jobFormatters';
-import { StageSummary } from '../../components/jobs/StageSummary';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
+
+type JobOut = Schemas['JobOut'];
 
 const PAGE_LIMIT = 20;
 
@@ -29,14 +30,58 @@ const STATUS_OPTIONS = [
   { value: 'failed', label: '失敗 (failed)' },
 ];
 
+interface JobAction {
+  label: string;
+  to: string;
+  className: string;
+}
+
+function getJobActions(job: JobOut): JobAction[] {
+  const detailTo = `/studio/jobs/${job.job_id}`;
+  switch (job.job_status) {
+    case 'running':
+      return [{ label: '檢視進度', to: detailTo, className: 'text-primary-accent hover:underline' }];
+    case 'llm_done':
+      return [
+        {
+          label: '開始審閱',
+          to: `/studio/jobs/${job.job_id}/review`,
+          className: 'text-primary-accent hover:underline font-medium',
+        },
+        { label: '詳情', to: detailTo, className: 'text-text-muted hover:text-text-main' },
+      ];
+    case 'queued':
+      return [{ label: '詳情', to: detailTo, className: 'text-text-muted hover:text-text-main' }];
+    case 'human_reviewed':
+      return [
+        { label: '檢視產物', to: detailTo, className: 'text-text-muted hover:text-text-main' },
+      ];
+    case 'failed':
+      return [{ label: '查看錯誤', to: detailTo, className: 'text-danger hover:underline' }];
+    default:
+      return [{ label: '詳情', to: detailTo, className: 'text-text-muted hover:text-text-main' }];
+  }
+}
+
 export function JobsPage() {
   const navigate = useNavigate();
   const [statusFilter, setStatusFilter] = useState('');
   const [domainFilter, setDomainFilter] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [offset, setOffset] = useState(0);
   const [hasActiveJobs, setHasActiveJobs] = useState(false);
 
   const refetchInterval = useSmartPollInterval(hasActiveJobs);
+
+  // 搜尋輸入防抖 300ms
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(searchInput);
+      setOffset(0);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   const statsQuery = useQuery({
     queryKey: ['glossary', 'stats'],
@@ -44,12 +89,13 @@ export function JobsPage() {
   });
 
   const jobsQuery = useQuery({
-    queryKey: ['jobs', { status: statusFilter, domain: domainFilter, limit: PAGE_LIMIT, offset }],
+    queryKey: ['jobs', { status: statusFilter, domain: domainFilter, q: searchQuery, limit: PAGE_LIMIT, offset }],
     queryFn: async () => {
       const data = await apiRequest<Schemas['JobListResponse']>('/api/v1/jobs', {
         query: {
           status: statusFilter || undefined,
           domain: domainFilter || undefined,
+          q: searchQuery || undefined,
           limit: PAGE_LIMIT,
           offset,
         },
@@ -77,6 +123,24 @@ export function JobsPage() {
   const startRow = total === 0 ? 0 : offset + 1;
   const endRow = Math.min(total, offset + jobs.length);
 
+  const hasFilters = !!(statusFilter || domainFilter || searchQuery);
+
+  // 分頁按鈕數（最多顯示 7 個頁碼）
+  const pageButtons = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages: number[] = [];
+    const start = Math.max(1, currentPage - 2);
+    const end = Math.min(totalPages, currentPage + 2);
+    if (start > 1) pages.push(1);
+    if (start > 2) pages.push(-1); // ellipsis
+    for (let p = start; p <= end; p++) pages.push(p);
+    if (end < totalPages - 1) pages.push(-2); // ellipsis
+    if (end < totalPages) pages.push(totalPages);
+    return pages;
+  }, [totalPages, currentPage]);
+
   return (
     <div className="flex flex-col min-h-full">
       <header className="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
@@ -99,6 +163,22 @@ export function JobsPage() {
         {/* 篩選列 */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5 flex-wrap">
+            {/* 搜尋輸入 */}
+            <div className="relative w-64">
+              <Search
+                className="w-4 h-4 text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                aria-label="搜尋音訊名稱"
+                placeholder="搜尋音訊名稱…"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                className="w-full h-8 pl-8 pr-3 rounded-md bg-canvas border border-border text-ui-sm text-text-main placeholder:text-text-muted"
+              />
+            </div>
+
             <select
               aria-label="篩選狀態"
               value={statusFilter}
@@ -132,13 +212,15 @@ export function JobsPage() {
               ))}
             </select>
 
-            {statusFilter || domainFilter ? (
+            {hasFilters ? (
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setStatusFilter('');
                   setDomainFilter('');
+                  setSearchInput('');
+                  setSearchQuery('');
                   setOffset(0);
                 }}
               >
@@ -147,8 +229,20 @@ export function JobsPage() {
             ) : null}
           </div>
 
-          <div className="text-ui-xs text-text-muted flex items-center gap-3">
-            <span>產物：字幕 · 逐字稿 · 會議總結 · 引擎比對</span>
+          {/* 產物圖示說明 */}
+          <div className="flex items-center gap-3 text-ui-xs text-text-muted">
+            <span className="inline-flex items-center gap-1">
+              <span aria-hidden="true">⊡</span>字幕
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span aria-hidden="true">⊡</span>逐字稿
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span aria-hidden="true">⊡</span>總結
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span aria-hidden="true">⊡</span>引擎比對
+            </span>
           </div>
         </div>
 
@@ -163,18 +257,20 @@ export function JobsPage() {
               <EmptyState
                 title="沒有符合條件的任務"
                 description={
-                  statusFilter || domainFilter
-                    ? '請嘗試放寬狀態或領域篩選條件'
+                  hasFilters
+                    ? '請嘗試放寬搜尋或篩選條件'
                     : '點擊右上角「新建任務」上傳 raw_asr.json 開始處理'
                 }
                 action={
-                  statusFilter || domainFilter ? (
+                  hasFilters ? (
                     <Button
                       variant="secondary"
                       size="sm"
                       onClick={() => {
                         setStatusFilter('');
                         setDomainFilter('');
+                        setSearchInput('');
+                        setSearchQuery('');
                         setOffset(0);
                       }}
                     >
@@ -195,50 +291,54 @@ export function JobsPage() {
                   <thead>
                     <tr className="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
                       <th className="py-2.5 px-4 font-medium">建立時間</th>
-                      <th className="py-2.5 px-4 font-medium">任務名稱</th>
-                      <th className="py-2.5 px-4 font-medium">來源類型</th>
+                      <th className="py-2.5 px-4 font-medium">音訊名稱</th>
                       <th className="py-2.5 px-4 font-medium">領域</th>
                       <th className="py-2.5 px-4 font-medium">狀態</th>
-                      <th className="py-2.5 px-4 font-medium">階段摘要</th>
                       <th className="py-2.5 px-4 font-medium">可用產物</th>
                       <th className="py-2.5 px-4 font-medium text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border text-ui-base">
                     {jobs.map((job) => {
-                      const canReview =
-                        job.job_status === 'llm_done' || job.job_status === 'human_reviewed';
+                      const isLlmDone = job.job_status === 'llm_done';
+                      const actions = getJobActions(job);
                       return (
                         <tr
                           key={job.job_id}
                           onClick={() => navigate(`/studio/jobs/${job.job_id}`)}
-                          className="hover:bg-surface-hover transition-colors cursor-pointer"
+                          className={`hover:bg-surface-hover transition-colors cursor-pointer ${
+                            isLlmDone ? 'bg-primary-soft/20 border-l-2 border-l-primary-accent' : ''
+                          }`}
                         >
                           <td className="py-2.5 px-4 font-mono text-ui-xs text-text-muted tabular-nums whitespace-nowrap">
                             {formatDateTime(job.created_at)}
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-ui-sm text-text-main">
-                            <Link
-                              to={`/studio/jobs/${job.job_id}`}
-                              onClick={(e) => e.stopPropagation()}
-                              className="hover:text-primary-accent hover:underline font-medium"
-                            >
-                              {getJobDisplayTitle(job)}
-                            </Link>
-                          </td>
-                          <td className="py-2.5 px-4 whitespace-nowrap">
-                            <Badge tone={job.kind === 'recording' ? 'primary' : 'neutral'}>
-                              {getJobKindLabel(job.kind)}
-                            </Badge>
+                          <td className="py-2.5 px-4 text-ui-sm text-text-main">
+                            <div className="flex flex-col min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Link
+                                  to={`/studio/jobs/${job.job_id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="font-mono hover:text-primary-accent hover:underline font-medium truncate"
+                                >
+                                  {getJobDisplayTitle(job)}
+                                </Link>
+                                <Badge tone={job.kind === 'recording' ? 'primary' : 'neutral'} className="shrink-0">
+                                  {getJobKindLabel(job.kind)}
+                                </Badge>
+                              </div>
+                              {job.job_status === 'failed' && job.error_message ? (
+                                <span className="text-ui-xs text-danger truncate mt-0.5">
+                                  {job.error_message}
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                           <td className="py-2.5 px-4 text-ui-sm text-text-muted whitespace-nowrap">
                             {job.domain_tag}
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
                             <StatusBadge status={job.job_status} />
-                          </td>
-                          <td className="py-2.5 px-4 max-w-[260px]">
-                            <StageSummary job={job} />
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
                             <ArtifactIcons
@@ -251,20 +351,15 @@ export function JobsPage() {
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="inline-flex items-center gap-3">
-                              {canReview ? (
+                              {actions.map((action) => (
                                 <Link
-                                  to={`/studio/jobs/${job.job_id}/review`}
-                                  className="text-ui-xs text-primary-accent hover:underline font-medium"
+                                  key={action.label}
+                                  to={action.to}
+                                  className={`text-ui-xs ${action.className}`}
                                 >
-                                  開始審閱
+                                  {action.label}
                                 </Link>
-                              ) : null}
-                              <Link
-                                to={`/studio/jobs/${job.job_id}`}
-                                className="text-ui-xs text-text-muted hover:text-text-main"
-                              >
-                                詳情
-                              </Link>
+                              ))}
                             </div>
                           </td>
                         </tr>
@@ -280,25 +375,42 @@ export function JobsPage() {
                   顯示第 {startRow}–{endRow} 筆，共 {total} 筆
                 </span>
                 <div className="flex items-center gap-1">
-                  <Button
-                    variant="secondary"
-                    size="sm"
+                  <button
+                    type="button"
                     disabled={offset === 0}
                     onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
+                    className="h-7 px-2 rounded border border-border bg-canvas hover:bg-surface-hover text-text-main disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     上一頁
-                  </Button>
-                  <span className="px-2.5 text-text-main">
-                    第 {currentPage} / {totalPages} 頁
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
+                  </button>
+                  {pageButtons.map((p, i) =>
+                    p < 0 ? (
+                      <span key={`ellipsis-${i}`} className="px-1 text-text-muted">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setOffset((p - 1) * PAGE_LIMIT)}
+                        className={`h-7 px-2.5 rounded border text-ui-xs ${
+                          p === currentPage
+                            ? 'border-primary/40 bg-primary-soft text-primary-accent font-medium'
+                            : 'border-border bg-canvas hover:bg-surface-hover text-text-main'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ),
+                  )}
+                  <button
+                    type="button"
                     disabled={offset + PAGE_LIMIT >= total}
                     onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
+                    className="h-7 px-2 rounded border border-border bg-canvas hover:bg-surface-hover text-text-main disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     下一頁
-                  </Button>
+                  </button>
                 </div>
               </div>
             </>

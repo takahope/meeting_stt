@@ -156,12 +156,12 @@ test.describe('Playwright E2E 冒煙測試（打真實 meeting serve）', () => 
     await page.getByLabel('選擇 raw_asr.json 檔案').setInputFiles(FIXTURE_PATH);
     await expect(page.getByText('sample_asr_fixture.json')).toBeVisible();
 
-    await page.getByRole('button', { name: '建立任務' }).click();
+    await page.getByRole('button', { name: '建立並開始處理' }).click();
 
     await expect(page).toHaveURL(/\/studio\/jobs\/[0-9a-f-]+$/);
     await expect(page.getByText('已完成')).toBeVisible({ timeout: 20_000 });
 
-    await page.getByRole('button', { name: '逐段審閱' }).click();
+    await page.getByRole('button', { name: '開始審閱' }).click();
     await expect(page).toHaveURL(/\/studio\/jobs\/[0-9a-f-]+\/review$/);
 
     const editor = page.getByLabel('定稿編輯內容');

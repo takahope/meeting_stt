@@ -3,9 +3,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  Captions,
+  ClipboardCopy,
   Download,
   FileCheck2,
+  FileText,
+  GitCompareArrows,
   RefreshCw,
+  ScrollText,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -23,6 +28,7 @@ import {
   getJobKindLabel,
   getStageLabel,
   isJobActive,
+  parseSrtBlocks,
   parseStageProgress,
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
@@ -35,6 +41,37 @@ import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
+
+const TAB_ICONS: Record<string, React.ReactNode> = {
+  srt: <Captions className="w-4 h-4" aria-hidden="true" />,
+  transcript: <FileText className="w-4 h-4" aria-hidden="true" />,
+  summary: <ScrollText className="w-4 h-4" aria-hidden="true" />,
+  ensemble_report: <GitCompareArrows className="w-4 h-4" aria-hidden="true" />,
+};
+
+function highlightCorrectedSpans(
+  text: string,
+  correctedSpans: Set<string>,
+): React.ReactNode {
+  if (!correctedSpans.size) return text;
+  const escaped = Array.from(correctedSpans).map((s) =>
+    s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+  );
+  const regex = new RegExp(`(${escaped.join('|')})`, 'g');
+  const parts = text.split(regex);
+  return parts.map((part, i) =>
+    correctedSpans.has(part) ? (
+      <mark
+        key={i}
+        className="bg-amber-bg border-b border-amber-line text-amber-text px-0.5 rounded-sm"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
 
 export function JobDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -94,6 +131,31 @@ export function JobDetailPage() {
       ),
   });
 
+  const segmentsQuery = useQuery({
+    queryKey: ['job-segments', id],
+    enabled: Boolean(id && job),
+    queryFn: () =>
+      apiRequest<Schemas['JobSegmentsResponse']>(
+        `/api/v1/jobs/${encodeURIComponent(id!)}/segments`,
+      ),
+  });
+
+  const correctedSpans = useMemo((): Set<string> => {
+    if (!segmentsQuery.data) return new Set();
+    const spans = new Set<string>();
+    for (const seg of segmentsQuery.data.segments) {
+      for (const c of seg.applied_corrections) {
+        if (c.corrected_span) spans.add(c.corrected_span);
+      }
+    }
+    return spans;
+  }, [segmentsQuery.data]);
+
+  const llmSettingsQuery = useQuery({
+    queryKey: ['settings', 'llm'],
+    queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
+  });
+
   const rerunMutation = useMutation({
     mutationFn: () =>
       apiRequest<Schemas['CreateJobAcceptedResponse']>(
@@ -133,6 +195,16 @@ export function JobDetailPage() {
     }
   };
 
+  const handleCopy = async () => {
+    if (!fileQuery.data) return;
+    try {
+      await navigator.clipboard.writeText(fileQuery.data);
+      pushToast({ variant: 'success', title: '已複製到剪貼板' });
+    } catch {
+      pushToast({ variant: 'error', title: '複製失敗' });
+    }
+  };
+
   if (jobQuery.isLoading) {
     return (
       <div className="p-8 flex justify-center">
@@ -164,6 +236,26 @@ export function JobDetailPage() {
   const speakersText = typeof reqParams.speakers === 'string' && reqParams.speakers ? reqParams.speakers : null;
   const timingEngine = typeof reqParams.timing_engine === 'string' ? reqParams.timing_engine : null;
   const language = typeof reqParams.language === 'string' ? reqParams.language : null;
+  const correctionLlmSpec = typeof reqParams.correction_llm === 'string' ? reqParams.correction_llm : null;
+  const summaryLlmSpec = typeof reqParams.summary_llm === 'string' ? reqParams.summary_llm : null;
+
+  // 解析 LLM 顯示名稱與本機/雲端徽章
+  const providers = llmSettingsQuery.data?.providers ?? [];
+  function getLlmInfo(spec: string | null): { label: string; isLocal: boolean } | null {
+    if (!spec) return null;
+    if (spec.startsWith('profile:')) {
+      const name = spec.slice(8);
+      const p = providers.find((pr) => pr.name === name);
+      if (p) return { label: `${p.name} (${p.model})`, isLocal: p.effective_locality === 'local' };
+      return { label: name, isLocal: false };
+    }
+    return { label: spec, isLocal: false };
+  }
+  const corrLlmInfo = getLlmInfo(correctionLlmSpec);
+  const sumLlmInfo = getLlmInfo(summaryLlmSpec);
+  const displayLlmInfo = corrLlmInfo || sumLlmInfo;
+
+  const hasWarnings = job.warnings && job.warnings.length > 0;
 
   return (
     <div className="flex flex-col min-h-full">
@@ -207,7 +299,7 @@ export function JobDetailPage() {
               onClick={() => rerunMutation.mutate()}
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
-              <span>{rerunMutation.isPending ? '建立中…' : '重跑任務'}</span>
+              <span>{rerunMutation.isPending ? '建立中…' : '以相同參數重跑'}</span>
             </Button>
           ) : null}
 
@@ -228,7 +320,7 @@ export function JobDetailPage() {
             onClick={() => navigate(`/studio/jobs/${job.job_id}/review`)}
           >
             <FileCheck2 className="w-4 h-4" aria-hidden="true" />
-            <span>逐段審閱</span>
+            <span>開始審閱</span>
           </Button>
         </div>
       </header>
@@ -319,7 +411,7 @@ export function JobDetailPage() {
         ) : null}
 
         {/* 任務 Metadata 與警告 */}
-        <div className="grid grid-cols-1 xl:grid-cols-[1fr_380px] gap-4">
+        <div className={hasWarnings ? 'grid grid-cols-1 xl:grid-cols-[1fr_420px] gap-4' : ''}>
           <section
             className="rounded-md bg-surface border border-border p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-ui-sm"
             aria-label="任務資訊"
@@ -329,16 +421,16 @@ export function JobDetailPage() {
               <span className="font-mono text-text-main tabular-nums">
                 {formatDateTime(job.created_at)}
               </span>
-              <span className="text-ui-xs text-text-muted tabular-nums">
-                {elapsed ? `耗時 ${elapsed}` : job.started_at ? '已開始處理' : '尚未開始'}
+              <span className={`text-ui-xs tabular-nums ${elapsed ? 'text-success' : 'text-text-muted'}`}>
+                {elapsed ? `已於 ${elapsed} 完成處理` : job.started_at ? '已開始處理' : '尚未開始'}
               </span>
             </div>
 
             <div className="flex flex-col gap-1">
-              <span className="text-ui-xs text-text-muted">規格與領域</span>
+              <span className="text-ui-xs text-text-muted">音訊規格與領域</span>
               <span className="text-text-main tabular-nums">
-                領域：{job.domain_tag}
-                {job.audio_duration_sec ? ` · 長度 ${formatDuration(job.audio_duration_sec)}` : ''}
+                {job.audio_duration_sec ? `長度 ${formatDuration(job.audio_duration_sec)} · ` : ''}
+                {job.domain_tag || '—'}
               </span>
               <span className="text-ui-xs text-text-muted">
                 {[
@@ -351,17 +443,32 @@ export function JobDetailPage() {
             </div>
 
             <div className="flex flex-col gap-1">
-              <span className="text-ui-xs text-text-muted">說話者設定</span>
-              <span className="text-text-main truncate" title={speakersText ?? undefined}>
-                {speakersText || '預設標籤'}
-              </span>
-              <span className="text-ui-xs text-text-muted font-mono truncate">
-                {job.job_id}
+              <span className="text-ui-xs text-text-muted">模型設定</span>
+              {displayLlmInfo ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-ui-xs text-text-main truncate">
+                    {displayLlmInfo.label}
+                  </span>
+                  <span
+                    className={`px-1 py-0.5 rounded text-[10px] font-mono shrink-0 ${
+                      displayLlmInfo.isLocal
+                        ? 'bg-success-soft text-success'
+                        : 'bg-cloud-soft text-cloud'
+                    }`}
+                  >
+                    {displayLlmInfo.isLocal ? '本機' : '雲端'}
+                  </span>
+                </div>
+              ) : (
+                <span className="text-text-main">跟隨系統預設</span>
+              )}
+              <span className="text-ui-xs text-text-muted truncate">
+                說話者：{speakersText || '預設標籤'}
               </span>
             </div>
           </section>
 
-          {job.warnings && job.warnings.length > 0 ? (
+          {hasWarnings ? (
             <section
               className="rounded-md bg-amber-bg/60 border border-amber-line/50 p-4 flex items-start gap-2.5"
               aria-label="處理警告"
@@ -369,10 +476,10 @@ export function JobDetailPage() {
               <AlertTriangle className="w-4 h-4 text-amber-text shrink-0 mt-0.5" aria-hidden="true" />
               <div className="flex flex-col gap-1 text-ui-xs min-w-0">
                 <span className="font-semibold text-amber-text">
-                  {job.warnings.length} 則處理警告
+                  {job.warnings!.length} 則處理警告
                 </span>
                 <ul className="list-disc pl-4 text-text-main space-y-0.5">
-                  {job.warnings.map((w, idx) => (
+                  {job.warnings!.map((w, idx) => (
                     <li key={idx} className="break-words">
                       {w}
                     </li>
@@ -411,6 +518,7 @@ export function JobDetailPage() {
                           : 'text-text-muted/50 border-transparent'
                     }`}
                   >
+                    {TAB_ICONS[tab.kind]}
                     <span>{tab.label}</span>
                   </button>
                 );
@@ -418,6 +526,17 @@ export function JobDetailPage() {
             </div>
 
             <div className="flex items-center gap-2 py-1.5 flex-wrap">
+              {canPreviewCurrentTab && fileQuery.data ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleCopy}
+                >
+                  <ClipboardCopy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>複製內容</span>
+                </Button>
+              ) : null}
+
               {canPreviewCurrentTab ? (
                 <Button
                   variant="secondary"
@@ -466,12 +585,25 @@ export function JobDetailPage() {
             ) : fileQuery.isError ? (
               <EmptyState title="產物讀取失敗" description="請稍後再試或檢查檔案是否存在" />
             ) : activeTab === 'srt' ? (
-              <pre
+              <div
                 data-testid="artifact-preview-content"
-                className="font-mono text-mono-sm text-text-main whitespace-pre-wrap break-words leading-relaxed"
+                className="flex flex-col gap-4"
               >
-                {fileQuery.data ?? ''}
-              </pre>
+                {parseSrtBlocks(fileQuery.data ?? '').map((block, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col gap-0.5 border-l-2 border-border pl-3"
+                  >
+                    <span className="text-ui-xs text-text-muted tabular-nums">{block.index}</span>
+                    <span className="text-ui-xs text-primary-accent tabular-nums font-mono">
+                      {block.timeRange}
+                    </span>
+                    <span className="font-mono text-mono-sm text-text-main">
+                      {highlightCorrectedSpans(block.text, correctedSpans)}
+                    </span>
+                  </div>
+                ))}
+              </div>
             ) : (
               <div
                 data-testid="artifact-preview-content"

@@ -215,7 +215,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
   });
 
   describe('2. 任務列表 (/studio/jobs)', () => {
-    it('支援狀態與領域篩選、分頁、顯示來源與可用產物圖示與階段摘要', async () => {
+    it('支援狀態與領域篩選、分頁、顯示來源與可用產物圖示', async () => {
       const user = userEvent.setup();
       const recordedQueries: Array<{
         status: string | null;
@@ -284,7 +284,6 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByText('任務項目 1')).toBeInTheDocument();
       expect(screen.getByText('顯示第 1–20 筆，共 21 筆')).toBeInTheDocument();
       expect(screen.getByText('raw_asr')).toBeInTheDocument();
-      expect(screen.getAllByText('12 段 · 融合校正 · 總結已完成').length).toBeGreaterThan(0);
 
       const firstRow = screen.getByText('任務項目 1').closest('tr');
       expect(firstRow).not.toBeNull();
@@ -353,7 +352,6 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
       });
-      expect(screen.getByText('LLM 融合校正 (3/10)')).toBeInTheDocument();
       expect(fetchCount).toBe(1);
 
       // 推進 2 秒觸發輪詢，轉為終止狀態 llm_done
@@ -492,16 +490,17 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       expect(await screen.findByText('meeting_raw_asr.json')).toBeInTheDocument();
 
-      // 填寫建單欄位
-      await user.type(screen.getByRole('textbox', { name: /說話者對應/ }), 'SPEAKER_00=王經理');
+      // 填寫建單欄位：等待 per-row 說話者輸入框出現後填入
+      const speaker00Input = await screen.findByLabelText('SPEAKER_00 顯示名稱');
+      await user.type(speaker00Input, '王經理');
       await user.selectOptions(screen.getByLabelText('計時引擎'), 'qwen3');
       await user.selectOptions(screen.getByLabelText('語言'), 'zh');
-      await user.type(screen.getByLabelText('詞庫領域'), '資安');
+      await user.selectOptions(screen.getByLabelText('詞庫領域'), '資安');
       await user.selectOptions(corrSelect, 'profile:lmstudio');
       await user.click(screen.getByLabelText(/輸出 Word 文件/));
 
       // 連點送出
-      const submitBtn = screen.getByRole('button', { name: '建立任務' });
+      const submitBtn = screen.getByRole('button', { name: '建立並開始處理' });
       await user.dblClick(submitBtn);
       await waitFor(() => expect(postCount).toBe(1));
       releasePost();
@@ -603,7 +602,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(screen.getByLabelText('融合校正 LLM')).toBeDisabled();
       expect(screen.getByLabelText('會議總結 LLM')).toBeDisabled();
 
-      await user.click(screen.getByRole('button', { name: '建立任務' }));
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
       expect(await screen.findByRole('heading', { name: '無校正無總結' })).toBeInTheDocument();
       fetchSpy.mockRestore();
       expect(capturedFields.no_correction).toBe('true');
@@ -668,7 +667,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         expect((screen.getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('breeze');
       });
       expect((screen.getByLabelText('語言') as HTMLSelectElement).value).toBe('en');
-      expect((screen.getByLabelText('詞庫領域') as HTMLInputElement).value).toBe('醫療');
+      expect((screen.getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('醫療');
       expect(screen.getByLabelText(/輸出 Word 文件/)).toBeChecked();
       expect(screen.getByLabelText(/略過 LLM 校正/)).toBeChecked();
       expect(screen.getByLabelText(/不產出會議總結/)).toBeChecked();
@@ -680,7 +679,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.upload(fileInput, file);
 
       // 未改動任何欄位直接送出：FormData 不應強行覆寫 no_summary/no_correction/docx 等設定
-      await user.click(screen.getByRole('button', { name: '建立任務' }));
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
       expect(await screen.findByRole('heading', { name: '沿用管線預設' })).toBeInTheDocument();
       fetchSpy.mockRestore();
 
@@ -694,6 +693,13 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
   });
 
   describe('4. 任務詳情 (/studio/jobs/:id)', () => {
+    beforeEach(() => {
+      // 任務詳情頁現在也查詢 LLM 設定（用於顯示模型設定欄）
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+      );
+    });
+
     it('進行中時每 2 秒（隱藏 10 秒）輪詢直到終止狀態並顯示進度與警告', async () => {
       vi.useFakeTimers();
       let hiddenFlag = false;
@@ -704,6 +710,9 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       let pollCount = 0;
       server.use(
+        http.get('/api/v1/jobs/job-live/segments', () =>
+          HttpResponse.json({ job_id: 'job-live', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
         http.get('/api/v1/jobs/job-live', () => {
           pollCount += 1;
           if (pollCount === 1) {
@@ -790,6 +799,12 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
     it('失敗時顯示 error_message 與重跑按鈕，點擊後建立新任務並導向新詳情頁', async () => {
       const user = userEvent.setup();
       server.use(
+        http.get('/api/v1/jobs/job-fail/segments', () =>
+          HttpResponse.json({ job_id: 'job-fail', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-rerun-002/segments', () =>
+          HttpResponse.json({ job_id: 'job-rerun-002', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
         http.get('/api/v1/jobs/job-fail', () =>
           HttpResponse.json(
             makeJob({
@@ -907,16 +922,19 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       });
 
       // 確認有審閱與量測按鈕可點擊導向
-      expect(screen.getByRole('button', { name: '逐段審閱' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '開始審閱' })).toBeEnabled();
       const evalBtn = screen.getByRole('button', { name: '正確稿量測' });
       expect(evalBtn).toBeEnabled();
-      await user.click(screen.getByRole('button', { name: '逐段審閱' }));
+      await user.click(screen.getByRole('button', { name: '開始審閱' }));
       expect(await screen.findByRole('button', { name: /送出定稿/ })).toBeInTheDocument();
     });
 
     it('點擊「正確稿量測」可前往 /studio/jobs/:id/eval', async () => {
       const user = userEvent.setup();
       server.use(
+        http.get('/api/v1/jobs/job-eval-nav/segments', () =>
+          HttpResponse.json({ job_id: 'job-eval-nav', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
         http.get('/api/v1/jobs/job-eval-nav', () =>
           HttpResponse.json(
             makeJob({
@@ -933,7 +951,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const evalBtn = await screen.findByRole('button', { name: '正確稿量測' });
       await user.click(evalBtn);
 
-      expect(await screen.findByText('job-eval-nav')).toBeInTheDocument();
+      expect(await screen.findByText('量測導向任務')).toBeInTheDocument();
     });
 
     it('has_audio 為 true 時顯示清除錄音按鈕，經 ConfirmDialog 確認後呼叫 DELETE /audio 並刷新', async () => {
@@ -941,6 +959,9 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       let audioDeleted = false;
 
       server.use(
+        http.get('/api/v1/jobs/job-audio/segments', () =>
+          HttpResponse.json({ job_id: 'job-audio', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
         http.get('/api/v1/jobs/job-audio', () =>
           HttpResponse.json(
             makeJob({

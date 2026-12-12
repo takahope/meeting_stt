@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, FileJson, Play, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileJson, Play, Upload, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
@@ -52,7 +52,11 @@ export function NewJobPage() {
   const [dragActive, setDragActive] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
-  const [speakers, setSpeakers] = useState('');
+  // 說話者對應：per-row 狀態（key = 說話者標籤，value = 顯示名稱）
+  const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({});
+  // 備用自由文字輸入（無偵測到說話者時使用）
+  const [speakersFallback, setSpeakersFallback] = useState('');
+
   const [timingEngine, setTimingEngine] = useState('cohere');
   const [language, setLanguage] = useState('zh');
   const [domain, setDomain] = useState('');
@@ -74,6 +78,11 @@ export function NewJobPage() {
   const llmSettingsQuery = useQuery({
     queryKey: ['settings', 'llm'],
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
+  });
+
+  const statsQuery = useQuery({
+    queryKey: ['glossary', 'stats'],
+    queryFn: () => apiRequest<Schemas['GlossaryStatsResponse']>('/api/v1/glossary/stats'),
   });
 
   useEffect(() => {
@@ -126,6 +135,23 @@ export function NewJobPage() {
     }
   }, [effectiveLocalOnly, cloudProfileSet, correctionLlm, summaryLlm]);
 
+  // 領域下拉選項（來自詞庫統計 + 當前值）
+  const domainOptions = useMemo(() => {
+    const opts = new Set<string>(statsQuery.data?.domains ?? []);
+    if (domain) opts.add(domain);
+    return Array.from(opts).sort();
+  }, [statsQuery.data?.domains, domain]);
+
+  // 目前選取的 correction_llm provider
+  const selectedCorrProvider = useMemo(
+    () => providers.find((p) => `profile:${p.name}` === correctionLlm),
+    [providers, correctionLlm],
+  );
+  const selectedSumProvider = useMemo(
+    () => providers.find((p) => `profile:${p.name}` === summaryLlm),
+    [providers, summaryLlm],
+  );
+
   const createJobMutation = useMutation({
     mutationFn: (formData: FormData) =>
       apiRequest<Schemas['CreateJobAcceptedResponse']>('/api/v1/jobs', {
@@ -144,12 +170,20 @@ export function NewJobPage() {
     setFileError(null);
     setSelectedFile(file);
     setPreview(null);
+    setSpeakerNames({});
     if (!file) return;
-    if (typeof file.text === 'function') {
-      void file.text().then((txt) => {
-        setPreview(tryInspectRawAsr(txt));
-      });
-    }
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const txt = evt.target?.result as string;
+      if (typeof txt !== 'string') return;
+      const p = tryInspectRawAsr(txt);
+      setPreview(p);
+      if (p) {
+        // 初始化 per-row 說話者對應
+        setSpeakerNames(Object.fromEntries(p.speakers.map((s) => [s, ''])));
+      }
+    };
+    reader.readAsText(file);
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -184,7 +218,19 @@ export function NewJobPage() {
     const touched = touchedRef.current;
     const fd = new FormData();
     fd.append('raw_asr', selectedFile);
-    if (speakers.trim()) fd.append('speakers', speakers.trim());
+
+    // 說話者對應：per-row 或 fallback 文字
+    let speakersStr = '';
+    if (preview && preview.speakers.length > 0) {
+      speakersStr = Object.entries(speakerNames)
+        .filter(([, v]) => v.trim())
+        .map(([k, v]) => `${k}=${v.trim()}`)
+        .join(',');
+    } else if (speakersFallback.trim()) {
+      speakersStr = speakersFallback.trim();
+    }
+    if (speakersStr) fd.append('speakers', speakersStr);
+
     if (touched.has('timingEngine') && timingEngine) fd.append('timing_engine', timingEngine);
     if (touched.has('language') && language) fd.append('language', language);
     if (touched.has('domain') && domain.trim()) fd.append('domain', domain.trim());
@@ -201,6 +247,9 @@ export function NewJobPage() {
 
     createJobMutation.mutate(fd);
   };
+
+  const detectedSpeakers = preview?.speakers ?? [];
+  const hasDetectedSpeakers = detectedSpeakers.length > 0;
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col min-h-full">
@@ -227,13 +276,13 @@ export function NewJobPage() {
             disabled={createJobMutation.isPending}
           >
             <Play className="w-4 h-4" aria-hidden="true" />
-            <span>{createJobMutation.isPending ? '建立中…' : '建立任務'}</span>
+            <span>{createJobMutation.isPending ? '建立中…' : '建立並開始處理'}</span>
           </Button>
         </div>
       </header>
 
       <div className="flex-1 p-5">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_420px] gap-5 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_440px] gap-5 items-start">
           {/* 左欄：檔案上傳與說話者對應 */}
           <div className="flex flex-col gap-5">
             <section
@@ -344,37 +393,48 @@ export function NewJobPage() {
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-ui-md font-semibold text-text-main">2. 說話者對應（Display Name）</h2>
-                {preview && preview.speakers.length > 0 ? (
+                {hasDetectedSpeakers ? (
                   <span className="text-ui-xs text-text-muted tabular-nums">
-                    偵測到 {preview.speakers.length} 位說話者
+                    偵測到 {detectedSpeakers.length} 位說話者
                   </span>
                 ) : null}
               </div>
 
-              <label className="flex flex-col gap-1.5">
-                <span className="text-ui-xs font-medium text-text-muted">說話者對應（speakers）</span>
-                <input
-                  type="text"
-                  value={speakers}
-                  onChange={(e) => setSpeakers(e.target.value)}
-                  placeholder="SPEAKER_00=王經理,SPEAKER_01=林工程師"
-                  className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main font-mono"
-                />
-                <span className="text-ui-xs text-text-muted">
-                  以逗號分隔 <code className="font-mono">說話者標籤=顯示名稱</code>（選填，僅套用於匯出產物）
-                </span>
-              </label>
-
-              {preview && preview.speakers.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-ui-xs text-text-muted">偵測標籤：</span>
-                  {preview.speakers.map((spk) => (
-                    <Badge key={spk} tone="neutral">
-                      <span className="font-mono">{spk}</span>
-                    </Badge>
+              {hasDetectedSpeakers ? (
+                <div className="divide-y divide-border rounded-md border border-border bg-canvas overflow-hidden">
+                  {detectedSpeakers.map((spk) => (
+                    <div key={spk} className="px-3.5 py-2.5 flex items-center gap-4">
+                      <span className="font-mono text-ui-sm text-text-muted w-32 shrink-0">{spk}</span>
+                      <ArrowRight className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+                      <input
+                        type="text"
+                        aria-label={`${spk} 顯示名稱`}
+                        value={speakerNames[spk] ?? ''}
+                        onChange={(e) =>
+                          setSpeakerNames((prev) => ({ ...prev, [spk]: e.target.value }))
+                        }
+                        placeholder={spk}
+                        className="flex-1 h-8 px-2.5 rounded-md bg-surface border border-border text-ui-sm text-text-main font-mono"
+                      />
+                    </div>
                   ))}
                 </div>
-              ) : null}
+              ) : (
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-ui-xs font-medium text-text-muted">說話者對應（speakers）</span>
+                  <input
+                    type="text"
+                    aria-label="說話者對應"
+                    value={speakersFallback}
+                    onChange={(e) => setSpeakersFallback(e.target.value)}
+                    placeholder="SPEAKER_00=王經理,SPEAKER_01=林工程師"
+                    className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main font-mono"
+                  />
+                  <span className="text-ui-xs text-text-muted">
+                    以逗號分隔 <code className="font-mono">說話者標籤=顯示名稱</code>（選填，僅套用於匯出產物）
+                  </span>
+                </label>
+              )}
             </section>
           </div>
 
@@ -424,17 +484,22 @@ export function NewJobPage() {
 
                 <label className="flex flex-col gap-1">
                   <span className="text-ui-xs font-medium text-text-muted">詞庫領域（domain）</span>
-                  <input
-                    type="text"
+                  <select
                     aria-label="詞庫領域"
                     value={domain}
                     onChange={(e) => {
                       touchedRef.current.add('domain');
                       setDomain(e.target.value);
                     }}
-                    placeholder="例如：資安"
                     className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
-                  />
+                  >
+                    <option value="">（不指定）</option>
+                    {domainOptions.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
                 </label>
               </div>
             </section>
@@ -450,8 +515,21 @@ export function NewJobPage() {
                 </Badge>
               </div>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-ui-xs font-medium text-text-muted">融合校正 LLM（correction_llm）</span>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-ui-xs font-medium text-text-muted">融合校正 LLM（correction_llm）</span>
+                  {selectedCorrProvider ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-ui-xs font-mono ${
+                        selectedCorrProvider.effective_locality === 'local'
+                          ? 'bg-success-soft text-success'
+                          : 'bg-cloud-soft text-cloud'
+                      }`}
+                    >
+                      {selectedCorrProvider.effective_locality === 'local' ? '本機' : '雲端'}
+                    </span>
+                  ) : null}
+                </div>
                 <select
                   aria-label="融合校正 LLM"
                   value={correctionLlm}
@@ -475,10 +553,23 @@ export function NewJobPage() {
                     );
                   })}
                 </select>
-              </label>
+              </div>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-ui-xs font-medium text-text-muted">會議總結 LLM（summary_llm）</span>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-ui-xs font-medium text-text-muted">會議總結 LLM（summary_llm）</span>
+                  {selectedSumProvider ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-ui-xs font-mono ${
+                        selectedSumProvider.effective_locality === 'local'
+                          ? 'bg-success-soft text-success'
+                          : 'bg-cloud-soft text-cloud'
+                      }`}
+                    >
+                      {selectedSumProvider.effective_locality === 'local' ? '本機' : '雲端'}
+                    </span>
+                  ) : null}
+                </div>
                 <select
                   aria-label="會議總結 LLM"
                   value={summaryLlm}
@@ -502,13 +593,14 @@ export function NewJobPage() {
                     );
                   })}
                 </select>
-              </label>
-
-              {serviceLocalOnly ? (
-                <p className="text-ui-xs text-text-muted">
-                  服務目前為全域僅限本機模式（local-only），雲端設定檔已鎖定不可選。
-                </p>
-              ) : null}
+                {!effectiveLocalOnly && (providers.some((p) => p.effective_locality !== 'local')) ? null : (
+                  serviceLocalOnly ? (
+                    <p className="text-ui-xs text-text-muted">
+                      服務目前為全域僅限本機模式（local-only），雲端設定檔已鎖定不可選。
+                    </p>
+                  ) : null
+                )}
+              </div>
             </section>
 
             <section
@@ -521,6 +613,7 @@ export function NewJobPage() {
                 <span className="text-ui-sm text-text-main">僅限本機（local_only）</span>
                 <input
                   type="checkbox"
+                  aria-label="僅限本機"
                   checked={localOnly}
                   onChange={(e) => setLocalOnly(e.target.checked)}
                   className="w-4 h-4 rounded border-border bg-canvas text-primary"
@@ -531,6 +624,7 @@ export function NewJobPage() {
                 <span className="text-ui-sm text-text-main">輸出 Word 文件（docx）</span>
                 <input
                   type="checkbox"
+                  aria-label="輸出 Word 文件"
                   checked={docx}
                   onChange={(e) => {
                     touchedRef.current.add('docx');
@@ -544,6 +638,7 @@ export function NewJobPage() {
                 <span className="text-ui-sm text-text-main">略過 LLM 校正（no_correction）</span>
                 <input
                   type="checkbox"
+                  aria-label="略過 LLM 校正"
                   checked={noCorrection}
                   onChange={(e) => {
                     touchedRef.current.add('noCorrection');
@@ -557,6 +652,7 @@ export function NewJobPage() {
                 <span className="text-ui-sm text-text-main">不產出會議總結（no_summary）</span>
                 <input
                   type="checkbox"
+                  aria-label="不產出會議總結"
                   checked={noSummary}
                   onChange={(e) => {
                     touchedRef.current.add('noSummary');

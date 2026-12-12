@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, BookOpen, Plus, ShieldCheck } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
+import { useVerifyAliasMutation } from '../../components/glossary/api';
 import {
   formatDateTime,
   getJobDisplayTitle,
@@ -12,17 +13,38 @@ import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
+import { useToast } from '../../context/ToastContext';
 
 interface PendingAliasItem {
   id: number;
+  termId: number;
   aliasText: string;
   canonicalTerm: string;
   source: string;
   confidence: number;
 }
 
+function getDashboardJobAction(status: string): { label: string; className: string } {
+  switch (status) {
+    case 'running':
+      return { label: '檢視進度', className: 'text-primary-accent hover:underline' };
+    case 'llm_done':
+      return { label: '開始審閱', className: 'text-primary-accent hover:underline font-medium' };
+    case 'queued':
+      return { label: '詳情', className: 'text-text-muted hover:text-text-main' };
+    case 'human_reviewed':
+      return { label: '檢視產物', className: 'text-text-muted hover:text-text-main' };
+    case 'failed':
+      return { label: '查看錯誤', className: 'text-danger hover:underline' };
+    default:
+      return { label: '詳情', className: 'text-text-muted hover:text-text-main' };
+  }
+}
+
 export function DashboardPage() {
   const navigate = useNavigate();
+  const { pushToast } = useToast();
+  const verifyMutation = useVerifyAliasMutation();
 
   const statsQuery = useQuery({
     queryKey: ['glossary', 'stats'],
@@ -63,6 +85,7 @@ export function DashboardPage() {
       .filter((alias) => !alias.is_verified)
       .map((alias) => ({
         id: alias.id,
+        termId: term.id,
         aliasText: alias.alias_text,
         canonicalTerm: term.canonical_term,
         source: alias.source,
@@ -277,12 +300,17 @@ export function DashboardPage() {
                           className="py-2.5 px-4 text-right whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <Link
-                            to={`/studio/jobs/${job.job_id}`}
-                            className="text-ui-xs text-primary-accent hover:underline"
-                          >
-                            詳情
-                          </Link>
+                          {(() => {
+                            const action = getDashboardJobAction(job.job_status);
+                            return (
+                              <Link
+                                to={`/studio/jobs/${job.job_id}`}
+                                className={`text-ui-xs ${action.className}`}
+                              >
+                                {action.label}
+                              </Link>
+                            );
+                          })()}
                         </td>
                       </tr>
                     ))}
@@ -349,6 +377,29 @@ export function DashboardPage() {
                         <span className="text-ui-xs text-text-muted tabular-nums">
                           來源：{item.source} · 信心 {item.confidence.toFixed(2)}
                         </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={verifyMutation.isPending}
+                          onClick={() =>
+                            verifyMutation.mutate(
+                              { termId: item.termId, aliasText: item.aliasText },
+                              {
+                                onSuccess: () =>
+                                  pushToast({
+                                    variant: 'success',
+                                    title: `已核准別名「${item.aliasText}」`,
+                                  }),
+                                onError: () =>
+                                  pushToast({ variant: 'error', title: '核准失敗，請稍後再試' }),
+                              },
+                            )
+                          }
+                          className="px-2 py-1 rounded border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs transition-colors disabled:opacity-50"
+                        >
+                          核准
+                        </button>
                       </div>
                     </div>
                   ))}

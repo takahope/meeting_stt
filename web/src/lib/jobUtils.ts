@@ -1,5 +1,24 @@
 import { ApiError, buildAuthHeaders } from '../api/client';
 
+export interface SrtBlock {
+  index: string;
+  timeRange: string;
+  text: string;
+}
+
+export function parseSrtBlocks(srt: string): SrtBlock[] {
+  const blocks = srt.trim().split(/\n\n+/);
+  return blocks.flatMap((block) => {
+    const lines = block.split('\n');
+    if (lines.length < 2) return [];
+    const index = lines[0].trim();
+    const timeRange = lines[1].trim();
+    if (!timeRange.includes('-->')) return [];
+    const text = lines.slice(2).join('\n').trim();
+    return [{ index, timeRange, text }];
+  });
+}
+
 export const STAGE_LABELS: Record<string, string> = {
   diarizing: '說話者辨識',
   transcribing: '多引擎轉錄',
