@@ -1,3 +1,4 @@
+import forms from '@tailwindcss/forms';
 import type { Config } from 'tailwindcss';
 
 const config: Config = {
@@ -73,7 +74,8 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  // 與設計稿一致：表單元件（select、checkbox、input）採 @tailwindcss/forms 基礎樣式
+  plugins: [forms],
 };
 
 export default config;

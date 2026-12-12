@@ -637,6 +637,8 @@ describe('Ticket 36 詞庫與維護', () => {
                 source: body.source,
                 created_by: body.created_by,
                 last_seen_at: '2026-12-10T18:12:00Z',
+                canonical_term: '身分驗證',
+                is_verified: false,
               },
               {
                 id: 302,
@@ -645,6 +647,8 @@ describe('Ticket 36 詞庫與維護', () => {
                 source: body.source,
                 created_by: body.created_by,
                 last_seen_at: '2026-12-08T11:05:00Z',
+                canonical_term: 'SOC 告警分流',
+                is_verified: true,
               },
             ],
           };

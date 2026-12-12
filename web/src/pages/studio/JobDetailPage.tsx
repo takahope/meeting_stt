@@ -9,7 +9,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
 import {
@@ -28,6 +27,7 @@ import {
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
 import { Badge } from '../../components/ui/Badge';
+import { MarkdownContent } from '../../components/ui/MarkdownContent';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -477,7 +477,7 @@ export function JobDetailPage() {
                 data-testid="artifact-preview-content"
                 className="text-ui-base text-text-main leading-relaxed space-y-3 [&_h1]:text-page-title [&_h1]:font-semibold [&_h2]:text-ui-title [&_h2]:font-semibold [&_h3]:text-ui-md [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_code]:font-mono [&_code]:text-mono-sm [&_pre]:bg-surface [&_pre]:p-3 [&_pre]:rounded-md [&_pre]:overflow-x-auto"
               >
-                <ReactMarkdown>{fileQuery.data ?? ''}</ReactMarkdown>
+                <MarkdownContent>{fileQuery.data ?? ''}</MarkdownContent>
               </div>
             )}
           </div>

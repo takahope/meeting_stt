@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Markdown, { type Components } from 'react-markdown';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import { Button } from '../ui/Button';
+import { MarkdownContent } from '../ui/MarkdownContent';
 import { Spinner } from '../ui/Spinner';
 import { StatusBadge } from '../ui/StatusBadge';
 import {
@@ -31,43 +31,6 @@ const DOWNLOAD_ITEMS: Array<{ kind: DownloadKind; label: string; suffix: string 
   { kind: 'srt', label: 'SRT', suffix: '.srt' },
 ];
 
-const MARKDOWN_COMPONENTS: Components = {
-  h1: ({ children }) => <h3 className="text-ui-title text-text-main mt-3 mb-1.5">{children}</h3>,
-  h2: ({ children }) => (
-    <h3 className="text-ui-md font-semibold text-primary-accent mt-3 mb-1.5">{children}</h3>
-  ),
-  h3: ({ children }) => (
-    <h4 className="text-ui-sm font-semibold text-primary-accent mt-2.5 mb-1">{children}</h4>
-  ),
-  p: ({ children }) => <p className="text-ui-base text-text-main leading-relaxed mb-2">{children}</p>,
-  ul: ({ children }) => (
-    <ul className="list-disc list-inside text-ui-base text-text-main space-y-1 mb-2">{children}</ul>
-  ),
-  ol: ({ children }) => (
-    <ol className="list-decimal list-inside text-ui-base text-text-main space-y-1 mb-2">{children}</ol>
-  ),
-  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-  strong: ({ children }) => <strong className="font-semibold text-text-main">{children}</strong>,
-  blockquote: ({ children }) => (
-    <blockquote className="border-l-2 border-primary-accent pl-3 text-text-muted italic my-2">
-      {children}
-    </blockquote>
-  ),
-  code: ({ children }) => (
-    <code className="font-mono text-mono-sm px-1 py-0.5 rounded bg-canvas border border-border">
-      {children}
-    </code>
-  ),
-  a: ({ href, children }) => (
-    <a
-      href={href}
-      rel="noopener noreferrer"
-      className="text-primary-accent underline hover:opacity-80"
-    >
-      {children}
-    </a>
-  ),
-};
 
 export function ResultView({ job }: ResultViewProps) {
   const queryClient = useQueryClient();
@@ -325,7 +288,7 @@ export function ResultView({ job }: ResultViewProps) {
             <p className="text-ui-sm text-danger">無法載入會議總結。</p>
           ) : (
             <div className="text-ui-base text-text-main">
-              <Markdown components={MARKDOWN_COMPONENTS}>{summaryQuery.data ?? ''}</Markdown>
+              <MarkdownContent>{summaryQuery.data ?? ''}</MarkdownContent>
             </div>
           )}
         </section>
