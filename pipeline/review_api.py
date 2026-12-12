@@ -46,7 +46,7 @@ import tempfile
 import threading
 import unicodedata
 import uuid as _uuid_module
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import quote
@@ -709,7 +709,7 @@ def create_app(
             confidence_score=a.confidence_score,
             is_verified=bool(a.is_verified),
             created_by=a.created_by,
-            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+            last_seen_at="" if a.last_seen_at is None else str(_utc_iso(a.last_seen_at)),
         )
 
     def _term_to_out(term: Any, aliases: list[Any]) -> GlossaryTermOut:
@@ -2437,7 +2437,7 @@ def create_app(
                             alias_text=a.alias_text,
                             source=a.source,
                             created_by=a.created_by,
-                            last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+                            last_seen_at="" if a.last_seen_at is None else str(_utc_iso(a.last_seen_at)),
                             canonical_term=_canonical_by_term.get(a.term_id),
                             is_verified=bool(a.is_verified),
                         )
@@ -4301,6 +4301,29 @@ def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
     return resolved
 
 
+_JOB_TIMESTAMP_FIELDS = ("created_at", "started_at", "finished_at", "reviewed_at", "stage_started_at")
+
+
+def _utc_iso(value: Any) -> Any:
+    """將資料庫時間轉成帶時區的 ISO 8601。
+
+    SQLite ``CURRENT_TIMESTAMP`` 存的是不帶時區的 UTC 字串（``YYYY-MM-DD HH:MM:SS``）；
+    原樣回傳時瀏覽器會當成本地時間解析（台灣差 8 小時）。無時區者一律視為 UTC。
+    """
+    if value is None or value == "":
+        return value
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except ValueError:
+            return value
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
     """移除含會議內容的欄位並附加目前存在的可存取產物清單。
 
@@ -4315,6 +4338,9 @@ def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
         "audio_path",   # 不暴露本機絕對路徑
     }
     sanitized = {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+    for ts_field in _JOB_TIMESTAMP_FIELDS:
+        if ts_field in sanitized:
+            sanitized[ts_field] = _utc_iso(sanitized[ts_field])
     sanitized["available_files"] = sorted(_resolve_job_files(record).keys())
 
     # has_audio：依 audio_path 是否指向存在的檔案

@@ -123,3 +123,21 @@ def test_revoke_preview_includes_canonical_term_and_verified_flag(tmp_path: Path
     assert [i["alias_text"] for i in items] == ["零信認"]
     assert items[0]["canonical_term"] == "零信任"
     assert items[0]["is_verified"] is False
+
+
+def test_job_timestamps_are_utc_iso_with_timezone(tmp_path: Path) -> None:
+    """SQLite CURRENT_TIMESTAMP 為不帶時區的 UTC 字串；API 必須補上時區，否則瀏覽器會當成本地時間（台灣差 8 小時）。"""
+    from datetime import datetime, timedelta, timezone
+
+    client = _make_app(tmp_path)
+    jid = _post_job(client, "時區測試.json")
+    job = client.get(f"/api/v1/jobs/{jid}").json()
+    for field in ("created_at", "started_at", "finished_at"):
+        value = job[field]
+        assert value is not None, field
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        assert parsed.tzinfo is not None, f"{field}={value!r} 缺少時區"
+        assert abs(datetime.now(timezone.utc) - parsed) < timedelta(minutes=5), (field, value)
+
+    listed = client.get("/api/v1/jobs").json()["jobs"][0]
+    assert listed["created_at"] == job["created_at"]
