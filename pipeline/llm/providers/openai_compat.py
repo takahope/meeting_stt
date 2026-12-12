@@ -34,10 +34,14 @@ class OpenAICompatProvider:
         model: str = "default",
         locality_override: Literal["local", "cloud"] | None = None,
         extra_body: dict | None = None,
+        api_key: str | None = None,
+        api_key_env: str | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._extra_body: dict = dict(extra_body or {})
         self._model = model
+        self._api_key = api_key
+        self._api_key_env = api_key_env
         self.name: str = f"openai-compat:{base_url}"
         self.locality: Literal["local", "cloud"] = (
             locality_override
@@ -67,7 +71,14 @@ class OpenAICompatProvider:
         body = json.dumps(payload).encode("utf-8")
         headers: dict[str, str] = {"Content-Type": "application/json"}
 
-        api_key = os.environ.get("MEETING_LLM_API_KEY")
+        # 金鑰優先序：api_key_env 指定的環境變數 → api_key 參數（secrets 檔） → MEETING_LLM_API_KEY
+        api_key: str | None = None
+        if self._api_key_env:
+            api_key = os.environ.get(self._api_key_env) or None
+        if not api_key and self._api_key:
+            api_key = self._api_key
+        if not api_key:
+            api_key = os.environ.get("MEETING_LLM_API_KEY") or None
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 

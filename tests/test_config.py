@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.config import Config, load_config
+from pipeline.config import Config, ProviderProfile, load_config
 
 
 class TestLoadConfig:
@@ -66,3 +66,110 @@ class TestLoadConfig:
         )
         config = load_config()
         assert config == Config()
+
+
+class TestLoadConfigProviders:
+    def test_no_providers_gives_empty_dict(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text('user = "u"\n', encoding="utf-8")
+        config = load_config(cfg_file)
+        assert config.providers == {}
+
+    def test_providers_parsed(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.lmstudio]\n'
+            'kind = "openai-compat"\n'
+            'base_url = "http://localhost:1234/v1"\n'
+            'model = "qwen3-14b"\n'
+            'api_key_env = "LMSTUDIO_KEY"\n'
+            'locality = "local"\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        assert "lmstudio" in config.providers
+        p = config.providers["lmstudio"]
+        assert isinstance(p, ProviderProfile)
+        assert p.kind == "openai-compat"
+        assert p.base_url == "http://localhost:1234/v1"
+        assert p.model == "qwen3-14b"
+        assert p.api_key_env == "LMSTUDIO_KEY"
+        assert p.locality == "local"
+
+    def test_provider_model_defaults_to_default(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.myp]\nkind = "openai-compat"\nbase_url = "http://localhost:8080/v1"\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        assert config.providers["myp"].model == "default"
+
+    def test_provider_optional_fields_default_to_none(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.myp]\nkind = "openai-compat"\nbase_url = "http://localhost:8080/v1"\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        p = config.providers["myp"]
+        assert p.api_key_env is None
+        assert p.locality is None
+
+    def test_multiple_providers(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.a]\nkind = "openai-compat"\nbase_url = "http://localhost:1/v1"\n'
+            '[providers.b]\nkind = "openai-compat"\nbase_url = "http://localhost:2/v1"\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        assert set(config.providers.keys()) == {"a", "b"}
+
+    def test_invalid_provider_name_raises(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers."My Provider!"]\n'
+            'kind = "openai-compat"\nbase_url = "http://localhost/v1"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="providers"):
+            load_config(cfg_file)
+
+    def test_unsupported_kind_raises(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.myp]\nkind = "anthropic"\nbase_url = "http://localhost/v1"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="kind"):
+            load_config(cfg_file)
+
+    def test_missing_base_url_raises(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.myp]\nkind = "openai-compat"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="base_url"):
+            load_config(cfg_file)
+
+    def test_invalid_locality_raises(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.myp]\nkind = "openai-compat"\nbase_url = "http://localhost/v1"\n'
+            'locality = "unknown"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="locality"):
+            load_config(cfg_file)
+
+    def test_provider_name_with_hyphens_and_numbers(self, tmp_path: Path):
+        """名稱允許 a-z、0-9、- 與 _。"""
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.my-provider-01]\nkind = "openai-compat"\nbase_url = "http://localhost/v1"\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        assert "my-provider-01" in config.providers

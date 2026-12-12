@@ -236,3 +236,63 @@ class TestOpenAICompatProvider:
             mock_open.side_effect = urllib.error.URLError("Connection refused")
             with pytest.raises(ProviderError, match="連線失敗"):
                 OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(system="", user="x")
+
+    def test_api_key_param_used_when_no_env(self, monkeypatch):
+        """api_key= 建構子參數在環境變數未設時使用。"""
+        monkeypatch.delenv("MEETING_LLM_API_KEY", raising=False)
+        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
+            mock_open.return_value = self._make_response("ok")
+            OpenAICompatProvider("http://127.0.0.1:8080/v1", api_key="sk-direct").complete(system="", user="x")
+        req = mock_open.call_args.args[0]
+        assert req.get_header("Authorization") == "Bearer sk-direct"
+
+    def test_api_key_env_param_takes_precedence_over_api_key(self, monkeypatch):
+        """api_key_env 指定的環境變數優先於 api_key= 參數（secrets）。"""
+        monkeypatch.setenv("MY_CUSTOM_KEY", "sk-from-custom-env")
+        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
+            mock_open.return_value = self._make_response("ok")
+            OpenAICompatProvider(
+                "http://127.0.0.1:8080/v1",
+                api_key="sk-from-secrets",
+                api_key_env="MY_CUSTOM_KEY",
+            ).complete(system="", user="x")
+        req = mock_open.call_args.args[0]
+        assert req.get_header("Authorization") == "Bearer sk-from-custom-env"
+
+    def test_api_key_param_used_when_api_key_env_not_set(self, monkeypatch):
+        """api_key_env 環境變數未設時降級使用 api_key= 參數（secrets）。"""
+        monkeypatch.delenv("MISSING_ENV_KEY", raising=False)
+        monkeypatch.delenv("MEETING_LLM_API_KEY", raising=False)
+        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
+            mock_open.return_value = self._make_response("ok")
+            OpenAICompatProvider(
+                "http://127.0.0.1:8080/v1",
+                api_key="sk-from-secrets",
+                api_key_env="MISSING_ENV_KEY",
+            ).complete(system="", user="x")
+        req = mock_open.call_args.args[0]
+        assert req.get_header("Authorization") == "Bearer sk-from-secrets"
+
+    def test_meeting_llm_api_key_still_works_as_fallback(self, monkeypatch):
+        """MEETING_LLM_API_KEY 在沒有 api_key= 也沒有 api_key_env 時仍有效（向後相容）。"""
+        monkeypatch.setenv("MEETING_LLM_API_KEY", "sk-fallback")
+        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
+            mock_open.return_value = self._make_response("ok")
+            OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(system="", user="x")
+        req = mock_open.call_args.args[0]
+        assert req.get_header("Authorization") == "Bearer sk-fallback"
+
+    def test_api_key_precedence_full_chain(self, monkeypatch):
+        """完整優先序：api_key_env > api_key（secrets） > MEETING_LLM_API_KEY。"""
+        monkeypatch.setenv("MEETING_LLM_API_KEY", "sk-lowest")
+        monkeypatch.delenv("MY_KEY", raising=False)
+        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
+            mock_open.return_value = self._make_response("ok")
+            # api_key_env 未設時，secrets 優先於 MEETING_LLM_API_KEY
+            OpenAICompatProvider(
+                "http://127.0.0.1:8080/v1",
+                api_key="sk-secrets",
+                api_key_env="MY_KEY",
+            ).complete(system="", user="x")
+        req = mock_open.call_args.args[0]
+        assert req.get_header("Authorization") == "Bearer sk-secrets"

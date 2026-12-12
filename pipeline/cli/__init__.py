@@ -108,7 +108,7 @@ def resolve_llm_args(
 
     for flag_name, spec in to_check:
         try:
-            p = parse_provider(spec)
+            p = parse_provider(spec, profiles=config.providers)
         except ValueError as exc:
             parser.error(str(exc))
         if args.privacy == "local-only" and p.locality == "cloud":
@@ -148,7 +148,7 @@ def resolve_correction_llm_args(
         return None
 
     try:
-        p = parse_provider(spec)
+        p = parse_provider(spec, profiles=getattr(config, "providers", {}))
     except ValueError as exc:
         parser.error(str(exc))
 
