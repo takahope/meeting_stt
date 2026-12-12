@@ -81,11 +81,16 @@ def resolve_llm_args(
     summary_llm_explicit = False
     effective_summary_llm: str | None = None
 
+    _pipeline_cfg = getattr(config, "pipeline", None)
+
     if args.summary_llm is not None:
         effective_summary_llm = args.summary_llm
         summary_llm_explicit = True
     elif args.llm is not None:
         effective_summary_llm = args.llm
+        summary_llm_explicit = True
+    elif _pipeline_cfg is not None and _pipeline_cfg.summary_llm is not None:
+        effective_summary_llm = _pipeline_cfg.summary_llm
         summary_llm_explicit = True
     elif config.summary_llm is not None:
         effective_summary_llm = config.summary_llm
@@ -133,16 +138,21 @@ def resolve_correction_llm_args(
     """
     from pipeline.llm.registry import parse_provider
 
-    # 優先序：--correction-llm > --llm > config.correction_llm > config.llm > None
+    # 優先序：--correction-llm > --llm > [pipeline].correction_llm > 頂層 correction_llm > 頂層 llm > None
     spec: str | None = None
     if getattr(args, "correction_llm", None) is not None:
         spec = args.correction_llm
     elif getattr(args, "llm", None) is not None:
         spec = args.llm
-    elif config.correction_llm is not None:
-        spec = config.correction_llm
-    elif config.llm is not None:
-        spec = config.llm
+    else:
+        _pipeline_cfg = getattr(config, "pipeline", None)
+        pipeline_clm = getattr(_pipeline_cfg, "correction_llm", None) if _pipeline_cfg else None
+        if pipeline_clm is not None:
+            spec = pipeline_clm
+        elif config.correction_llm is not None:
+            spec = config.correction_llm
+        elif config.llm is not None:
+            spec = config.llm
 
     if spec is None:
         return None
@@ -185,7 +195,7 @@ def _build_import_raw_parser(sub: argparse._SubParsersAction) -> argparse.Argume
     )
     p.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
     p.add_argument("-l", "--language", help="語言覆寫（預設：raw_asr.json 中的語言）")
-    p.add_argument("--no-summary", action="store_true", help="不產生 _summary.md")
+    p.add_argument("--no-summary", action="store_const", const=True, default=None, help="不產生 _summary.md")
     p.add_argument("--json", action="store_true", dest="json_output", help="stdout 只輸出一個 JSON 物件；進度訊息至 stderr")
     # 票號 13：LLM 融合相關旗標
     p.add_argument(
@@ -210,12 +220,16 @@ def _build_import_raw_parser(sub: argparse._SubParsersAction) -> argparse.Argume
     )
     p.add_argument(
         "--no-correction",
-        action="store_true",
+        action="store_const",
+        const=True,
+        default=None,
         help="跳過 LLM 融合校正（僅做規則式別名替換）",
     )
     p.add_argument(
         "--docx",
-        action="store_true",
+        action="store_const",
+        const=True,
+        default=None,
         help="將各 Markdown 輸出（逐字稿、總結、引擎比對報告）各轉換一份 .docx",
     )
     add_llm_args(p)
@@ -301,11 +315,31 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
     # ── 解析校正 LLM 旗標（exit 2 在輸出目錄建立前）─────────────────────────
     effective_correction_llm = resolve_correction_llm_args(args, parser, config)
-    no_correction: bool = getattr(args, "no_correction", False)
 
+    # 解析 no_correction（CLI → [pipeline] → 內建預設 False）
+    _pipeline = config.pipeline
+    no_correction_raw = getattr(args, "no_correction", None)
+    if no_correction_raw is None:
+        no_correction_raw = _pipeline.no_correction
+    no_correction: bool = bool(no_correction_raw) if no_correction_raw is not None else False
+
+    # 解析 no_summary（CLI → [pipeline] → 內建預設 False）
+    no_summary_raw = getattr(args, "no_summary", None)
+    if no_summary_raw is None:
+        no_summary_raw = _pipeline.no_summary
+    args.no_summary = bool(no_summary_raw) if no_summary_raw is not None else False
+
+    # 解析 docx（CLI → [pipeline] → 內建預設 False）
+    docx_raw = getattr(args, "docx", None)
+    if docx_raw is None:
+        docx_raw = _pipeline.docx
+    args.docx = bool(docx_raw) if docx_raw is not None else False
+
+    # 決定 domain：CLI → [pipeline] → 頂層 config.domain → 內建預設
     # ── 決定 domain、glossary_url、jobs_db、created_by ──────────────────────
     domain: str = (
         getattr(args, "domain", None)
+        or _pipeline.domain
         or config.domain
         or "資安"
     )
@@ -337,9 +371,12 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     except Exception as exc:
         parser.error(f"raw_asr.json 讀取失敗：{exc}")
 
-    # ── 決定 timing_engine ───────────────────────────────────────────────────
+    # ── 決定 timing_engine（CLI → [pipeline] → 頂層 TOML → 內建預設）────────
     timing_engine = getattr(args, "timing_engine", None)
     if not timing_engine:
+        timing_engine = _pipeline.timing_engine
+    if not timing_engine:
+        # 向後相容：讀取頂層 timing_engine（非 [pipeline] 區段）
         try:
             import tomllib  # noqa: PLC0415
 
@@ -1097,30 +1134,30 @@ def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.Argume
     p.add_argument("--speakers", help='顯示名稱，例如 "SPEAKER_00=王經理,SPEAKER_01=李工程師"')
     p.add_argument("--output-dir", type=Path)
     p.add_argument("--hf-token")
-    p.add_argument("-l", "--language", default="zh")
-    p.add_argument("--no-summary", action="store_true")
+    p.add_argument("-l", "--language", default=None)
+    p.add_argument("--no-summary", action="store_const", const=True, default=None)
     p.add_argument(
         "--engines",
-        default="cohere,breeze,qwen3",
+        default=None,
         metavar="ENGINE,...",
         help="使用的 ASR 引擎（逗號分隔，預設：cohere,breeze,qwen3）",
     )
     p.add_argument(
         "--timing-engine",
-        default="cohere",
+        default=None,
         metavar="ENGINE",
         help="Timing Engine 名稱（預設：cohere）",
     )
     p.add_argument(
         "--diarization",
-        default="nemotron3",
+        default=None,
         metavar="BACKEND",
         help="說話者辨識後端（預設：nemotron3）",
     )
     p.add_argument(
         "--engine-concurrency",
         type=int,
-        default=3,
+        default=None,
         metavar="N",
         help="並行引擎數（預設：3，=1 為依序執行）",
     )
@@ -1154,12 +1191,16 @@ def _build_transcribe_parser(sub: argparse._SubParsersAction) -> argparse.Argume
     )
     p.add_argument(
         "--no-correction",
-        action="store_true",
+        action="store_const",
+        const=True,
+        default=None,
         help="跳過 LLM 融合校正（僅做規則式別名替換）",
     )
     p.add_argument(
         "--docx",
-        action="store_true",
+        action="store_const",
+        const=True,
+        default=None,
         help="將各 Markdown 輸出各轉換一份 .docx",
     )
     add_llm_args(p)
@@ -1198,6 +1239,53 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     effective_summary_llm, summary_llm_explicit = resolve_llm_args(args, parser)
     resolve_correction_llm_args(args, parser, config)
 
+    # 套用 [pipeline] 預設值（CLI 旗標 → [pipeline] → 內建預設）
+    _pipeline = config.pipeline
+
+    # engines
+    if args.engines is None:
+        args.engines = (
+            ",".join(_pipeline.engines) if _pipeline.engines else "cohere,breeze,qwen3"
+        )
+
+    # timing_engine
+    if args.timing_engine is None:
+        args.timing_engine = _pipeline.timing_engine or "cohere"
+
+    # diarization
+    if args.diarization is None:
+        args.diarization = _pipeline.diarization or "nemotron3"
+
+    # engine_concurrency
+    if args.engine_concurrency is None:
+        args.engine_concurrency = _pipeline.engine_concurrency or 3
+
+    # language（transcribe 預設 zh；[pipeline] 可覆寫）
+    if args.language is None:
+        args.language = _pipeline.language or "zh"
+
+    # no_summary（CLI → [pipeline] → False）
+    no_summary_raw = args.no_summary  # None or True
+    if no_summary_raw is None:
+        no_summary_raw = _pipeline.no_summary
+    args.no_summary = bool(no_summary_raw) if no_summary_raw is not None else False
+
+    # no_correction（CLI → [pipeline] → False）
+    no_correction_raw = args.no_correction
+    if no_correction_raw is None:
+        no_correction_raw = _pipeline.no_correction
+    args.no_correction = bool(no_correction_raw) if no_correction_raw is not None else False
+
+    # docx（CLI → [pipeline] → False）
+    docx_raw = args.docx
+    if docx_raw is None:
+        docx_raw = _pipeline.docx
+    args.docx = bool(docx_raw) if docx_raw is not None else False
+
+    # domain（CLI → [pipeline] → 頂層 config.domain → 資安）
+    if args.domain is None:
+        args.domain = _pipeline.domain or config.domain or "資安"
+
     # 解析引擎清單
     engine_names = [e.strip() for e in args.engines.split(",") if e.strip()]
     if not engine_names:
@@ -1213,7 +1301,7 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     except KeyError as exc:
         parser.error(str(exc))
 
-    language = args.language or "zh"
+    language = args.language  # already resolved above
     output_dir = args.output_dir or audio_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1234,7 +1322,7 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             from pipeline.glossary.prompts import build_pre_asr_prompts  # noqa: PLC0415
             from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
 
-            domain = getattr(args, "domain", None) or config.domain or "資安"
+            domain = args.domain  # already resolved above
             g_repo = open_glossary_repo(glossary_url)
             try:
                 prompts = build_pre_asr_prompts(g_repo, domain_tag=domain, language=language)

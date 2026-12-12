@@ -62,6 +62,7 @@ def create_app(
     static_dir: Path | None = None,
     job_executor: Callable[[Callable[[], None]], None] | None = None,
     secrets_path: Path | None = None,
+    llama_manager: Any | None = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -78,6 +79,8 @@ def create_app(
         job_executor:  選填任務執行器，主要供測試注入同步執行；``None`` 時使用背景 worker 執行緒。
                        介面：``executor(task: Callable[[], None]) -> None``。
         secrets_path:  選填 secrets 檔路徑（TOML），供測試注入，不碰使用者家目錄。
+        llama_manager: 選填 LlamaServerManager 實例（``meeting serve`` 模式時傳入）；
+                       ``None`` 時 llama-server 設定檔的測試連線將回傳錯誤。
 
     Returns:
         FastAPI 應用實例。
@@ -631,11 +634,11 @@ def create_app(
     def create_job(
         raw_asr: UploadFile = File(..., description="raw_asr.json 檔案"),
         speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
-        timing_engine: str = Form("cohere"),
+        timing_engine: str | None = Form(None),
         language: str | None = Form(None),
-        no_summary: bool = Form(True),
-        no_correction: bool = Form(False),
-        docx: bool = Form(False),
+        no_summary: bool | None = Form(None),
+        no_correction: bool | None = Form(None),
+        docx: bool | None = Form(None),
         correction_llm: str | None = Form(None),
         summary_llm: str | None = Form(None),
         local_only: bool = Form(False),
@@ -657,30 +660,55 @@ def create_app(
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
         cfg = _resolve_config()
-        dom = domain_override or _effective_domain(cfg)
+        _pl = getattr(cfg, "pipeline", None)
+
+        # 解析 no_summary / no_correction / docx（表單 → [pipeline] → 內建預設）
+        # API 內建預設為「不產總結」：未明確設定時絕不默默退回雲端 agy（與 ticket 15 起的行為一致）
+        effective_no_summary: bool = no_summary if no_summary is not None else (
+            (_pl.no_summary if _pl and _pl.no_summary is not None else True)
+        )
+        effective_no_correction: bool = no_correction if no_correction is not None else (
+            (_pl.no_correction if _pl and _pl.no_correction is not None else False)
+        )
+        effective_docx: bool = docx if docx is not None else (
+            (_pl.docx if _pl and _pl.docx is not None else False)
+        )
+
+        # 解析 timing_engine（表單 → [pipeline] → 內建預設）
+        effective_timing_engine: str = timing_engine or (
+            (_pl.timing_engine if _pl and _pl.timing_engine else "cohere")
+        )
+
+        # 解析 domain（表單 → [pipeline] → 頂層 config → 內建預設）
+        pipeline_domain = _pl.domain if _pl else None
+        dom = domain_override or pipeline_domain or _effective_domain(cfg)
         created_by: str = _resolve_actor(x_meeting_user, cfg)
 
-        # 繼承設定檔預設 Provider（顯式關閉時不繼承）
+        # 繼承設定檔預設 Provider（顯式關閉時不繼承；優先序：表單 → [pipeline] → 頂層 config）
         correction_input = (
             (correction_llm.strip() or None) if correction_llm is not None else None
         )
         summary_input = (
             (summary_llm.strip() or None) if summary_llm is not None else None
         )
+        pipeline_correction_llm = _pl.correction_llm if _pl else None
+        pipeline_summary_llm = _pl.summary_llm if _pl else None
         effective_correction_llm: str | None = (
             None
-            if no_correction
+            if effective_no_correction
             else (
                 correction_input
+                or pipeline_correction_llm
                 or getattr(cfg, "correction_llm", None)
                 or getattr(cfg, "llm", None)
             )
         )
         effective_summary_llm: str | None = (
             None
-            if no_summary
+            if effective_no_summary
             else (
                 summary_input
+                or pipeline_summary_llm
                 or getattr(cfg, "summary_llm", None)
                 or getattr(cfg, "llm", None)
             )
@@ -721,14 +749,14 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"檔案儲存失敗：{exc}") from exc
 
-        # 建立 request_params（不含金鑰）
+        # 建立 request_params（不含金鑰；儲存展開後的有效值）
         req_params_dict = {
-            "timing_engine": timing_engine,
+            "timing_engine": effective_timing_engine,
             "speakers": speakers,
             "language": language,
-            "no_summary": no_summary,
-            "no_correction": no_correction,
-            "docx": docx,
+            "no_summary": effective_no_summary,
+            "no_correction": effective_no_correction,
+            "docx": effective_docx,
             "correction_llm": correction_llm,
             "summary_llm": summary_llm,
             "local_only": local_only,
@@ -757,20 +785,20 @@ def create_app(
         import_request = ImportRawRequest(
             raw_asr_path=raw_asr_save_path,
             output_dir=base_dir,
-            timing_engine=timing_engine,
+            timing_engine=effective_timing_engine,
             speakers=speakers,
             language=language,
-            no_summary=no_summary,
+            no_summary=effective_no_summary,
             effective_summary_llm=effective_summary_llm,
             effective_correction_llm=effective_correction_llm,
-            no_correction=no_correction or (effective_correction_llm is None),
+            no_correction=effective_no_correction or (effective_correction_llm is None),
             domain=dom,
             glossary_url=_effective_glossary_url(cfg),
             jobs_db_url=j_url,
             created_by=created_by,
             privacy=privacy,
             agy_model=getattr(cfg, "agy_model", None) if not effective_summary_llm else None,
-            docx=docx,
+            docx=effective_docx,
             json_output=True,
             job_id=job_id,
             skip_job_creation=True,
@@ -1792,7 +1820,7 @@ def create_app(
 
         name: str
         kind: str
-        base_url: str
+        base_url: str | None = None
         model: str = "default"
         api_key_env: str | None = None
         locality: str | None = Field(
@@ -1801,6 +1829,12 @@ def create_app(
         effective_locality: str = Field(..., description="實際生效的 locality：'local' | 'cloud'")
         api_key_set: bool
         api_key_masked: str | None = None
+        # llama-server 專用欄位（ticket 40）
+        model_path: str | None = None
+        correction_thinking: bool | None = None
+        summary_thinking: bool | None = None
+        idle_timeout_min: int | None = None
+        extra_args: list[str] | None = None
 
     class SettingsPresetOut(BaseModel):
         """本機 LLM server 範本。"""
@@ -1825,11 +1859,17 @@ def create_app(
 
         name: str
         kind: str = "openai-compat"
-        base_url: str
+        base_url: str | None = None
         model: str = "default"
         api_key_env: str | None = None
         locality: str | None = None
         api_key: str | None = Field(None, description="省略=不變、空字串=刪除、值=更新")
+        # llama-server 專用欄位（ticket 40）
+        model_path: str | None = None
+        correction_thinking: bool | None = None
+        summary_thinking: bool | None = None
+        idle_timeout_min: int | None = None
+        extra_args: list[str] | None = None
 
     class PutSettingsLlmRequest(BaseModel):
         """PUT /api/v1/settings/llm 請求模型。"""
@@ -1896,6 +1936,25 @@ def create_app(
         if prof is None:
             raise KeyError(name)
 
+        if prof.kind == "llama-server":
+            # llama-server：locality 固定 local，無 API 金鑰
+            return ProviderOut(
+                name=name,
+                kind=prof.kind,
+                base_url=None,
+                model=prof.model,
+                locality=None,  # 不回傳覆寫值（固定 local）
+                effective_locality="local",
+                api_key_set=False,
+                api_key_masked=None,
+                model_path=prof.model_path,
+                correction_thinking=prof.correction_thinking,
+                summary_thinking=prof.summary_thinking,
+                idle_timeout_min=prof.idle_timeout_min,
+                extra_args=list(prof.extra_args),
+            )
+
+        # openai-compat
         # 有效 locality（覆寫值與推算值分開回傳，避免前端原樣回寫時把推算值固化為覆寫）
         if prof.locality is not None:
             effective_locality = prof.locality
@@ -1915,7 +1974,7 @@ def create_app(
         return ProviderOut(
             name=name,
             kind=prof.kind,
-            base_url=prof.base_url,
+            base_url=prof.base_url or None,
             model=prof.model,
             api_key_env=prof.api_key_env,
             locality=prof.locality,
@@ -1941,6 +2000,204 @@ def create_app(
             presets=[SettingsPresetOut(**p) for p in _SETTINGS_PRESETS],
         )
 
+    # ── 設定檔原子寫入共用 helper ─────────────────────────────────────────────────
+
+    def _atomic_config_write(
+        update_fn: "Callable[[dict[str, Any]], dict[str, Any]]",
+    ) -> None:
+        """原子讀合並寫設定檔；現有設定無法解析時拋出 HTTPException 409。
+
+        :param update_fn: 接受現有資料 dict，回傳合並後的新 dict。
+        """
+        import tomllib as _tomllib  # noqa: PLC0415
+
+        from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
+
+        write_path = _effective_config_write_path()
+        existing_data: dict[str, Any] = {}
+        if write_path.is_file():
+            try:
+                with open(write_path, "rb") as f:
+                    existing_data = _tomllib.load(f)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
+                ) from exc
+
+        new_data = update_fn(existing_data)
+
+        write_path.parent.mkdir(parents=True, exist_ok=True)
+        toml_str = serialize_toml(new_data)
+        tmp_p = write_path.with_suffix(".toml.tmp")
+        try:
+            tmp_p.write_text(toml_str, encoding="utf-8")
+            os.replace(str(tmp_p), str(write_path))
+        except Exception as exc:
+            tmp_p.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"設定檔寫入失敗：{exc}") from exc
+
+    # ── Pipeline 設定 Pydantic 模型 ───────────────────────────────────────────
+
+    class PipelineSettingsOut(BaseModel):
+        """GET/PUT /api/v1/settings/pipeline 回應模型。"""
+
+        engines: list[str] | None = None
+        timing_engine: str | None = None
+        diarization: str | None = None
+        engine_concurrency: int | None = None
+        language: str | None = None
+        domain: str | None = None
+        correction_llm: str | None = None
+        summary_llm: str | None = None
+        no_summary: bool | None = None
+        no_correction: bool | None = None
+        docx: bool | None = None
+        # 有效值（套用 [pipeline] 後的展開值，供前端顯示）
+        effective_engines: list[str] = Field(default_factory=lambda: ["cohere", "breeze", "qwen3"])
+        effective_timing_engine: str = "cohere"
+        effective_diarization: str = "nemotron3"
+        effective_engine_concurrency: int = 3
+        effective_language: str = "zh"
+        effective_no_summary: bool = True  # API 內建預設：不產總結
+        effective_no_correction: bool = False
+        effective_docx: bool = False
+
+    class PutPipelineSettingsRequest(BaseModel):
+        """PUT /api/v1/settings/pipeline 請求模型。"""
+
+        engines: list[str] | None = None
+        timing_engine: str | None = None
+        diarization: str | None = None
+        engine_concurrency: int | None = None
+        language: str | None = None
+        domain: str | None = None
+        correction_llm: str | None = None
+        summary_llm: str | None = None
+        no_summary: bool | None = None
+        no_correction: bool | None = None
+        docx: bool | None = None
+
+    def _build_pipeline_settings_response() -> PipelineSettingsOut:
+        """以當前設定檔建立 PipelineSettingsOut。"""
+        cfg = _resolve_config()
+        pl = getattr(cfg, "pipeline", None)
+        from pipeline.config import PipelineSettings as _PS  # noqa: PLC0415
+        if pl is None:
+            pl = _PS()
+
+        return PipelineSettingsOut(
+            engines=pl.engines,
+            timing_engine=pl.timing_engine,
+            diarization=pl.diarization,
+            engine_concurrency=pl.engine_concurrency,
+            language=pl.language,
+            domain=pl.domain,
+            correction_llm=pl.correction_llm,
+            summary_llm=pl.summary_llm,
+            no_summary=pl.no_summary,
+            no_correction=pl.no_correction,
+            docx=pl.docx,
+            # effective（套用 [pipeline] 後的展開值）
+            effective_engines=pl.engines or ["cohere", "breeze", "qwen3"],
+            effective_timing_engine=pl.timing_engine or "cohere",
+            effective_diarization=pl.diarization or "nemotron3",
+            effective_engine_concurrency=pl.engine_concurrency or 3,
+            effective_language=pl.language or "zh",
+            effective_no_summary=bool(pl.no_summary) if pl.no_summary is not None else True,
+            effective_no_correction=bool(pl.no_correction) if pl.no_correction is not None else False,
+            effective_docx=bool(pl.docx) if pl.docx is not None else False,
+        )
+
+    # ── GET /api/v1/settings/pipeline ────────────────────────────────────────────
+
+    @app.get(
+        "/api/v1/settings/pipeline",
+        response_model=PipelineSettingsOut,
+    )
+    def get_settings_pipeline(
+        _auth: None = Depends(_check_auth),
+    ) -> PipelineSettingsOut:
+        """回傳目前的流程設定（``[pipeline]`` 區段）。"""
+        return _build_pipeline_settings_response()
+
+    # ── PUT /api/v1/settings/pipeline ────────────────────────────────────────────
+
+    @app.put(
+        "/api/v1/settings/pipeline",
+        response_model=PipelineSettingsOut,
+    )
+    def put_settings_pipeline(
+        body: PutPipelineSettingsRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> PipelineSettingsOut:
+        """原子寫入流程設定（保留未知鍵；local-only 下拒絕雲端 LLM）。"""
+        from pipeline.config import _PROVIDER_NAME_RE  # noqa: PLC0415
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+
+        # 1. 驗證 LLM 規格（correction_llm / summary_llm）
+        cfg = _resolve_config()
+        new_profiles = getattr(cfg, "providers", {})
+        effective_privacy = getattr(cfg, "privacy", None) or "allow-cloud"
+
+        for field_label, spec in [
+            ("pipeline.correction_llm", body.correction_llm),
+            ("pipeline.summary_llm", body.summary_llm),
+        ]:
+            if not spec:
+                continue
+            try:
+                p = parse_provider(spec, profiles=new_profiles)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{field_label} 規格不合法：{exc}",
+                ) from exc
+            if effective_privacy == "local-only" and getattr(p, "locality", None) == "cloud":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"local-only 模式下不能使用雲端 Provider（{field_label}={spec}）",
+                )
+
+        # 2. 驗證 engine_concurrency
+        if body.engine_concurrency is not None and body.engine_concurrency <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="pipeline.engine_concurrency 須為正整數",
+            )
+
+        # 3. 原子寫入
+        def _update(existing: dict[str, Any]) -> dict[str, Any]:
+            pipeline_data: dict[str, Any] = dict(existing.get("pipeline") or {})
+            # 以 body 中明確設定的欄位覆寫
+            fields_map = {
+                "engines": body.engines,
+                "timing_engine": body.timing_engine,
+                "diarization": body.diarization,
+                "engine_concurrency": body.engine_concurrency,
+                "language": body.language,
+                "domain": body.domain,
+                "correction_llm": body.correction_llm,
+                "summary_llm": body.summary_llm,
+                "no_summary": body.no_summary,
+                "no_correction": body.no_correction,
+                "docx": body.docx,
+            }
+            for key, value in fields_map.items():
+                if value is not None:
+                    pipeline_data[key] = value
+                elif key in pipeline_data and body.model_fields_set and key in body.model_fields_set:
+                    pipeline_data.pop(key, None)
+
+            if pipeline_data:
+                existing["pipeline"] = pipeline_data
+            elif "pipeline" in existing:
+                del existing["pipeline"]
+            return existing
+
+        _atomic_config_write(_update)
+        return _build_pipeline_settings_response()
+
     # ── GET /api/v1/settings/llm ──────────────────────────────────────────────
 
     @app.get(
@@ -1964,44 +2221,60 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> SettingsLlmResponse:
         """原子寫入 LLM 設定（保留未知鍵；providers 移除的一併刪除其 secret）。"""
-        import re as _re  # noqa: PLC0415
-
-        from pipeline.config import _PROVIDER_NAME_RE  # noqa: PLC0415
-        from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
+        from pipeline.config import ProviderProfile, _PROVIDER_NAME_RE  # noqa: PLC0415
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
         from pipeline.llm.secrets import delete_api_key, write_api_key  # noqa: PLC0415
-        from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
 
-        # 1. 驗證 provider 名稱
+        # 1. 驗證 provider 名稱與 kind
         for prov in body.providers:
             if not _PROVIDER_NAME_RE.match(prov.name):
                 raise HTTPException(
                     status_code=400,
                     detail=f"Provider 名稱不合法：{prov.name!r}；僅允許 [a-z0-9_-]，長度 1–32",
                 )
-            if prov.kind != "openai-compat":
+            if prov.kind not in ("openai-compat", "llama-server"):
                 raise HTTPException(
                     status_code=400,
-                    detail=f"providers.{prov.name}.kind 不支援：{prov.kind!r}；目前只支援 'openai-compat'",
+                    detail=f"providers.{prov.name}.kind 不支援：{prov.kind!r}；支援 'openai-compat' 與 'llama-server'",
+                )
+            if prov.kind == "openai-compat" and not prov.base_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"providers.{prov.name}.base_url 為必填（kind=openai-compat）",
+                )
+            if prov.kind == "llama-server" and not prov.model_path:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"providers.{prov.name}.model_path 為必填（kind=llama-server）",
                 )
 
         # 2. 建立新的 providers 映射（供 parse_provider 驗證使用）
-        from pipeline.config import ProviderProfile  # noqa: PLC0415
         new_profiles: dict[str, Any] = {}
         for prov in body.providers:
-            locality_val = prov.locality  # type: ignore[assignment]
-            if locality_val not in (None, "local", "cloud"):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"providers.{prov.name}.locality 無效：{locality_val!r}；應為 'local' 或 'cloud'",
+            if prov.kind == "llama-server":
+                new_profiles[prov.name] = ProviderProfile(
+                    kind=prov.kind,
+                    locality="local",
+                    model_path=prov.model_path,
+                    correction_thinking=prov.correction_thinking if prov.correction_thinking is not None else False,
+                    summary_thinking=prov.summary_thinking if prov.summary_thinking is not None else True,
+                    idle_timeout_min=prov.idle_timeout_min if prov.idle_timeout_min is not None else 10,
+                    extra_args=prov.extra_args or [],
                 )
-            new_profiles[prov.name] = ProviderProfile(
-                kind=prov.kind,
-                base_url=prov.base_url,
-                model=prov.model,
-                api_key_env=prov.api_key_env,
-                locality=locality_val,
-            )
+            else:
+                locality_val = prov.locality  # type: ignore[assignment]
+                if locality_val not in (None, "local", "cloud"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"providers.{prov.name}.locality 無效：{locality_val!r}；應為 'local' 或 'cloud'",
+                    )
+                new_profiles[prov.name] = ProviderProfile(
+                    kind=prov.kind,
+                    base_url=prov.base_url or "",
+                    model=prov.model,
+                    api_key_env=prov.api_key_env,
+                    locality=locality_val,
+                )
 
         # 3. 驗證 llm/correction_llm/summary_llm 規格
         for field_label, spec in [
@@ -2026,75 +2299,68 @@ def create_app(
                     detail=f"local-only 模式下不能使用雲端 Provider（{field_label}={spec}）",
                 )
 
-        # 5. 讀取現有設定檔，合併
-        write_path = _effective_config_write_path()
-        existing_data: dict[str, Any] = {}
-        if write_path.is_file():
-            try:
-                import tomllib as _tomllib  # noqa: PLC0415
-                with open(write_path, "rb") as f:
-                    existing_data = _tomllib.load(f)
-            except (OSError, ValueError) as exc:
-                # 解析失敗時絕不覆寫，避免整份設定檔被清空
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
-                ) from exc
+        # 5. 原子寫入（使用共用 helper）
+        def _update_llm(existing_data: dict[str, Any]) -> dict[str, Any]:
+            # 覆寫可編輯欄位（None 表示清除）
+            for fld, value in [
+                ("privacy", body.privacy),
+                ("llm", body.llm),
+                ("correction_llm", body.correction_llm),
+                ("summary_llm", body.summary_llm),
+            ]:
+                if value is not None:
+                    existing_data[fld] = value
+                elif fld in existing_data and value is None and body.model_fields_set and fld in body.model_fields_set:
+                    existing_data.pop(fld, None)
 
-        # 覆寫可編輯欄位（None 表示清除）
-        for field, value in [
-            ("privacy", body.privacy),
-            ("llm", body.llm),
-            ("correction_llm", body.correction_llm),
-            ("summary_llm", body.summary_llm),
-        ]:
-            if value is not None:
-                existing_data[field] = value
-            elif field in existing_data and value is None and body.model_fields_set and field in body.model_fields_set:
-                # 明確設為 null → 清除
-                existing_data.pop(field, None)
+            # 更新 providers 區段
+            new_providers_dict: dict[str, Any] = {}
+            for prov in body.providers:
+                if prov.kind == "llama-server":
+                    prov_data: dict[str, Any] = {
+                        "kind": prov.kind,
+                        "model_path": prov.model_path,
+                    }
+                    if prov.correction_thinking is not None:
+                        prov_data["correction_thinking"] = prov.correction_thinking
+                    if prov.summary_thinking is not None:
+                        prov_data["summary_thinking"] = prov.summary_thinking
+                    if prov.idle_timeout_min is not None:
+                        prov_data["idle_timeout_min"] = prov.idle_timeout_min
+                    if prov.extra_args:
+                        prov_data["extra_args"] = prov.extra_args
+                else:
+                    prov_data = {
+                        "kind": prov.kind,
+                        "base_url": prov.base_url,
+                    }
+                    if prov.model and prov.model != "default":
+                        prov_data["model"] = prov.model
+                    if prov.api_key_env:
+                        prov_data["api_key_env"] = prov.api_key_env
+                    if prov.locality:
+                        prov_data["locality"] = prov.locality
+                new_providers_dict[prov.name] = prov_data
 
-        # 更新 providers 區段
-        new_providers_dict: dict[str, Any] = {}
-        for prov in body.providers:
-            prov_data: dict[str, Any] = {
-                "kind": prov.kind,
-                "base_url": prov.base_url,
-            }
-            if prov.model and prov.model != "default":
-                prov_data["model"] = prov.model
-            if prov.api_key_env:
-                prov_data["api_key_env"] = prov.api_key_env
-            if prov.locality:
-                prov_data["locality"] = prov.locality
-            new_providers_dict[prov.name] = prov_data
+            # 刪除從列表移除的 provider 的 secrets
+            old_providers = existing_data.get("providers", {})
+            for removed_name in list(old_providers.keys()):
+                if removed_name not in new_providers_dict:
+                    try:
+                        delete_api_key(removed_name, secrets_path=secrets_path)
+                    except Exception:
+                        pass
 
-        # 刪除從列表移除的 provider 的 secrets
-        old_providers = existing_data.get("providers", {})
-        for removed_name in list(old_providers.keys()):
-            if removed_name not in new_providers_dict:
-                try:
-                    delete_api_key(removed_name, secrets_path=secrets_path)
-                except Exception:
-                    pass
+            if new_providers_dict:
+                existing_data["providers"] = new_providers_dict
+            elif "providers" in existing_data:
+                del existing_data["providers"]
 
-        if new_providers_dict:
-            existing_data["providers"] = new_providers_dict
-        elif "providers" in existing_data:
-            del existing_data["providers"]
+            return existing_data
 
-        # 6. 原子寫入
-        write_path.parent.mkdir(parents=True, exist_ok=True)
-        toml_str = serialize_toml(existing_data)
-        tmp_p = write_path.with_suffix(".toml.tmp")
-        try:
-            tmp_p.write_text(toml_str, encoding="utf-8")
-            os.replace(str(tmp_p), str(write_path))
-        except Exception as exc:
-            tmp_p.unlink(missing_ok=True)
-            raise HTTPException(status_code=500, detail=f"設定檔寫入失敗：{exc}") from exc
+        _atomic_config_write(_update_llm)
 
-        # 7. 處理 api_key 欄位
+        # 6. 處理 api_key 欄位
         for prov in body.providers:
             if prov.api_key is None:
                 continue  # 省略 → 不變
@@ -2136,7 +2402,42 @@ def create_app(
                     ok=False,
                     error=f"找不到 LLM 設定檔：{body.name!r}",
                 )
-            test_base_url = prof.base_url
+            # llama-server 設定檔：需要常駐管理員
+            if getattr(prof, "kind", "openai-compat") == "llama-server":
+                if llama_manager is None:
+                    return TestConnectionResponse(
+                        ok=False,
+                        error="llama-server 設定檔測試連線僅在 meeting serve 模式下支援",
+                    )
+                # 啟動或重用常駐伺服器
+                from pipeline.llm.base import ProviderError as _ProviderError  # noqa: PLC0415
+                t0 = time.monotonic()
+                try:
+                    inst = llama_manager._get_or_create_instance(
+                        prof.model_path,
+                        idle_timeout_min=prof.idle_timeout_min,
+                        extra_args=list(prof.extra_args),
+                    )
+                    inst.ensure_ready()
+                    with inst._lock:
+                        srv_port = inst._port
+                except _ProviderError as exc:
+                    latency_ms = (time.monotonic() - t0) * 1000
+                    return TestConnectionResponse(
+                        ok=False,
+                        latency_ms=latency_ms,
+                        locality="local",
+                        error=str(exc),
+                    )
+                latency_ms = (time.monotonic() - t0) * 1000
+                return TestConnectionResponse(
+                    ok=True,
+                    models=[],
+                    latency_ms=latency_ms,
+                    locality="local",
+                    error=None,
+                )
+            test_base_url = prof.base_url or ""
             test_model = prof.model if prof.model != "default" else None
             test_api_key: str | None = None
             if prof.api_key_env:
@@ -2531,6 +2832,10 @@ def run_server(
         )
         raise SystemExit(2) from exc
 
+    # ── 建立常駐 llama-server 管理員（meeting serve 模式）──────────────────────
+    from pipeline.llm.llama_server_manager import LlamaServerManager  # noqa: PLC0415
+    _llama_manager = LlamaServerManager()
+
     app = create_app(
         glossary_url=glossary_url,
         jobs_db_url=jobs_db_url,
@@ -2539,5 +2844,7 @@ def run_server(
         jobs_base_dir=jobs_base_dir,
         cors_origins=cors_origins,
         static_dir=static_dir,
+        llama_manager=_llama_manager,
     )
     uvicorn.run(app, host=host, port=port)
+    _llama_manager.shutdown_all()

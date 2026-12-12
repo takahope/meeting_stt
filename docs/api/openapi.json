@@ -44,9 +44,15 @@
             "title": "Correction Llm"
           },
           "docx": {
-            "default": false,
-            "title": "Docx",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docx"
           },
           "domain": {
             "anyOf": [
@@ -76,14 +82,26 @@
             "type": "boolean"
           },
           "no_correction": {
-            "default": false,
-            "title": "No Correction",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Correction"
           },
           "no_summary": {
-            "default": true,
-            "title": "No Summary",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Summary"
           },
           "raw_asr": {
             "contentMediaType": "application/octet-stream",
@@ -116,9 +134,15 @@
             "title": "Summary Llm"
           },
           "timing_engine": {
-            "default": "cohere",
-            "title": "Timing Engine",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Engine"
           }
         },
         "required": [
@@ -1166,6 +1190,179 @@
         "title": "MissedTermOut",
         "type": "object"
       },
+      "PipelineSettingsOut": {
+        "description": "GET/PUT /api/v1/settings/pipeline 回應模型。",
+        "properties": {
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "diarization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diarization"
+          },
+          "docx": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docx"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "effective_diarization": {
+            "default": "nemotron3",
+            "title": "Effective Diarization",
+            "type": "string"
+          },
+          "effective_docx": {
+            "default": false,
+            "title": "Effective Docx",
+            "type": "boolean"
+          },
+          "effective_engine_concurrency": {
+            "default": 3,
+            "title": "Effective Engine Concurrency",
+            "type": "integer"
+          },
+          "effective_engines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Effective Engines",
+            "type": "array"
+          },
+          "effective_language": {
+            "default": "zh",
+            "title": "Effective Language",
+            "type": "string"
+          },
+          "effective_no_correction": {
+            "default": false,
+            "title": "Effective No Correction",
+            "type": "boolean"
+          },
+          "effective_no_summary": {
+            "default": true,
+            "title": "Effective No Summary",
+            "type": "boolean"
+          },
+          "effective_timing_engine": {
+            "default": "cohere",
+            "title": "Effective Timing Engine",
+            "type": "string"
+          },
+          "engine_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Concurrency"
+          },
+          "engines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engines"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "no_correction": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Correction"
+          },
+          "no_summary": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Summary"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          },
+          "timing_engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Engine"
+          }
+        },
+        "title": "PipelineSettingsOut",
+        "type": "object"
+      },
       "ProviderOut": {
         "description": "已存的 LLM Provider 設定檔摘要（不含明文金鑰）。",
         "properties": {
@@ -1196,13 +1393,56 @@
             "type": "boolean"
           },
           "base_url": {
-            "title": "Base Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "correction_thinking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Thinking"
           },
           "effective_locality": {
             "description": "實際生效的 locality：'local' | 'cloud'",
             "title": "Effective Locality",
             "type": "string"
+          },
+          "extra_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Args"
+          },
+          "idle_timeout_min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idle Timeout Min"
           },
           "kind": {
             "title": "Kind",
@@ -1225,15 +1465,36 @@
             "title": "Model",
             "type": "string"
           },
+          "model_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Path"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "summary_thinking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Thinking"
           }
         },
         "required": [
           "name",
           "kind",
-          "base_url",
           "effective_locality",
           "api_key_set"
         ],
@@ -1322,6 +1583,137 @@
         "title": "PutJobFinalResponse",
         "type": "object"
       },
+      "PutPipelineSettingsRequest": {
+        "description": "PUT /api/v1/settings/pipeline 請求模型。",
+        "properties": {
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "diarization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diarization"
+          },
+          "docx": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docx"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "engine_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Concurrency"
+          },
+          "engines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engines"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "no_correction": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Correction"
+          },
+          "no_summary": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Summary"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          },
+          "timing_engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Engine"
+          }
+        },
+        "title": "PutPipelineSettingsRequest",
+        "type": "object"
+      },
       "PutProviderIn": {
         "description": "PUT 請求中單一 Provider 的可編輯欄位。",
         "properties": {
@@ -1349,8 +1741,51 @@
             "title": "Api Key Env"
           },
           "base_url": {
-            "title": "Base Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "correction_thinking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Thinking"
+          },
+          "extra_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Args"
+          },
+          "idle_timeout_min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idle Timeout Min"
           },
           "kind": {
             "default": "openai-compat",
@@ -1373,14 +1808,35 @@
             "title": "Model",
             "type": "string"
           },
+          "model_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Path"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "summary_thinking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Thinking"
           }
         },
         "required": [
-          "name",
-          "base_url"
+          "name"
         ],
         "title": "PutProviderIn",
         "type": "object"
@@ -3203,6 +3659,72 @@
           }
         ],
         "summary": "Test Llm Connection"
+      }
+    },
+    "/api/v1/settings/pipeline": {
+      "get": {
+        "description": "回傳目前的流程設定（``[pipeline]`` 區段）。",
+        "operationId": "get_settings_pipeline_api_v1_settings_pipeline_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Settings Pipeline"
+      },
+      "put": {
+        "description": "原子寫入流程設定（保留未知鍵；local-only 下拒絕雲端 LLM）。",
+        "operationId": "put_settings_pipeline_api_v1_settings_pipeline_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPipelineSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Settings Pipeline"
       }
     },
     "/health": {

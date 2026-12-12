@@ -36,6 +36,9 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("GET", "/api/v1/settings/llm"),
     ("PUT", "/api/v1/settings/llm"),
     ("POST", "/api/v1/settings/llm/test"),
+    # Ticket 39：pipeline 設定 API
+    ("GET", "/api/v1/settings/pipeline"),
+    ("PUT", "/api/v1/settings/pipeline"),
 }
 
 
@@ -101,7 +104,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 21 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 23 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -146,11 +149,14 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("GET", "/api/v1/settings/llm", "/api/v1/settings/llm", {}),
     ("PUT", "/api/v1/settings/llm", "/api/v1/settings/llm", {"json": {"providers": []}}),
     ("POST", "/api/v1/settings/llm/test", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1"}}),
+    # Ticket 39：pipeline 設定 API
+    ("GET", "/api/v1/settings/pipeline", "/api/v1/settings/pipeline", {}),
+    ("PUT", "/api/v1/settings/pipeline", "/api/v1/settings/pipeline", {"json": {}}),
 ]
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 21 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 23 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -160,7 +166,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 21
+    assert len(tested_v1) == 23
 
 
 @pytest.mark.parametrize(

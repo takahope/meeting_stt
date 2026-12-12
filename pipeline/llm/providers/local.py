@@ -40,6 +40,7 @@ class LocalProvider:
         model: str = "default",
         thinking: bool | None = None,
         purpose: str | None = None,
+        extra_args: list[str] | None = None,
     ) -> None:
         """``thinking`` 為 None 時依 ``purpose`` 讀環境變數決定（ticket 26）：
 
@@ -59,6 +60,7 @@ class LocalProvider:
         self._thinking = thinking
         self._model_path = model_path
         self._model = model
+        self._extra_args: list[str] = extra_args or []
         self.name: str = f"local:{model_path}"
         self._proc: subprocess.Popen | None = None
         self._delegate: OpenAICompatProvider | None = None
@@ -75,8 +77,10 @@ class LocalProvider:
     def _start(self) -> None:
         """啟動 llama-server 並等待 /health。"""
         port = _find_free_port()
+        cmd = ["llama-server", "-m", self._model_path, "--port", str(port), "--jinja"]
+        cmd.extend(self._extra_args)
         self._proc = subprocess.Popen(
-            ["llama-server", "-m", self._model_path, "--port", str(port), "--jinja"],
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

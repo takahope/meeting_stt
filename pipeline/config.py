@@ -27,10 +27,11 @@ class ProviderProfile:
     """具名 LLM Provider 設定檔（`[providers.<name>]` 區段）。"""
 
     kind: str
-    """Provider 類型；目前只支援 ``"openai-compat"``。"""
+    """Provider 類型；支援 ``"openai-compat"`` 與 ``"llama-server"``。"""
 
-    base_url: str
-    """OpenAI 相容端點的 base URL（例如 ``http://localhost:1234/v1``）。"""
+    # openai-compat 欄位
+    base_url: str = ""
+    """OpenAI 相容端點的 base URL（``openai-compat`` 必填）。"""
 
     model: str = "default"
     """模型名稱（預設 ``"default"``，伺服器自行決定）。"""
@@ -39,7 +40,61 @@ class ProviderProfile:
     """存放 API 金鑰的環境變數名稱（選填；優先於 secrets 檔）。"""
 
     locality: Literal["local", "cloud"] | None = None
-    """位置覆寫（``None`` 表示依 base_url 主機自動判定）。"""
+    """位置覆寫（``None`` 表示依 base_url 主機自動判定；``llama-server`` 固定為 ``"local"``）。"""
+
+    # llama-server 欄位（ticket 40）
+    model_path: str | None = None
+    """GGUF 模型路徑（``llama-server`` 必填）。"""
+
+    correction_thinking: bool = False
+    """融合校正是否啟用思考模式（``llama-server`` 預設 off，與 ticket 26 一致）。"""
+
+    summary_thinking: bool = True
+    """會議總結是否啟用思考模式（``llama-server`` 預設 on，與 ticket 26 一致）。"""
+
+    idle_timeout_min: int = 10
+    """閒置逾時分鐘數，逾時後自動關閉 llama-server（預設 10 分鐘，必須 > 0）。"""
+
+    extra_args: list[str] = field(default_factory=list)
+    """傳給 llama-server 的額外命令列參數。"""
+
+
+@dataclass
+class PipelineSettings:
+    """``[pipeline]`` 段落流程設定（ticket 39）。每個欄位均選填，``None`` 表示未設定。"""
+
+    engines: list[str] | None = None
+    """ASR 引擎清單（例如 ``["cohere", "breeze", "qwen3"]``）。"""
+
+    timing_engine: str | None = None
+    """Timing Engine 名稱（例如 ``"cohere"``）。"""
+
+    diarization: str | None = None
+    """說話者辨識後端（例如 ``"nemotron3"``）。"""
+
+    engine_concurrency: int | None = None
+    """並行引擎數（預設 3）。"""
+
+    language: str | None = None
+    """語言代碼（例如 ``"zh"``）。"""
+
+    domain: str | None = None
+    """詞庫領域標籤（例如 ``"資安"``）。"""
+
+    correction_llm: str | None = None
+    """融合校正 LLM Provider 規格字串。"""
+
+    summary_llm: str | None = None
+    """會議總結 LLM Provider 規格字串。"""
+
+    no_summary: bool | None = None
+    """``true`` 表示不產生會議總結。"""
+
+    no_correction: bool | None = None
+    """``true`` 表示跳過 LLM 融合校正。"""
+
+    docx: bool | None = None
+    """``true`` 表示同時輸出 .docx 格式。"""
 
 
 @dataclass
@@ -56,6 +111,7 @@ class Config:
     jobs_db: str | None = None
     domain: str | None = None
     providers: dict[str, ProviderProfile] = field(default_factory=dict)
+    pipeline: PipelineSettings = field(default_factory=PipelineSettings)
 
 
 def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
@@ -79,34 +135,150 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
             )
 
         kind = prof_data.get("kind")
-        if kind != "openai-compat":
+        if kind not in ("openai-compat", "llama-server"):
             raise ValueError(
                 f"設定檔 providers.{name}.kind 不支援：{kind!r}（{path}）；"
-                f"目前只支援 'openai-compat'"
+                f"目前支援 'openai-compat' 與 'llama-server'"
             )
 
-        base_url = prof_data.get("base_url")
-        if not base_url:
-            raise ValueError(
-                f"設定檔 providers.{name}.base_url 為必填（{path}）"
+        if kind == "openai-compat":
+            base_url = prof_data.get("base_url")
+            if not base_url:
+                raise ValueError(
+                    f"設定檔 providers.{name}.base_url 為必填（{path}）"
+                )
+
+            locality_raw = prof_data.get("locality")
+            if locality_raw not in (None, "local", "cloud"):
+                raise ValueError(
+                    f"設定檔 providers.{name}.locality 無效：{locality_raw!r}（{path}）；"
+                    f"應為 'local' 或 'cloud'"
+                )
+
+            result[name] = ProviderProfile(
+                kind=kind,
+                base_url=base_url,
+                model=prof_data.get("model", "default"),
+                api_key_env=prof_data.get("api_key_env"),
+                locality=locality_raw,
             )
 
-        locality_raw = prof_data.get("locality")
-        if locality_raw not in (None, "local", "cloud"):
-            raise ValueError(
-                f"設定檔 providers.{name}.locality 無效：{locality_raw!r}（{path}）；"
-                f"應為 'local' 或 'cloud'"
-            )
+        else:  # llama-server
+            model_path = prof_data.get("model_path")
+            if not model_path:
+                raise ValueError(
+                    f"設定檔 providers.{name}.model_path 為必填（kind=llama-server）（{path}）"
+                )
 
-        result[name] = ProviderProfile(
-            kind=kind,
-            base_url=base_url,
-            model=prof_data.get("model", "default"),
-            api_key_env=prof_data.get("api_key_env"),
-            locality=locality_raw,
-        )
+            idle_timeout = prof_data.get("idle_timeout_min", 10)
+            if not isinstance(idle_timeout, int) or idle_timeout <= 0:
+                raise ValueError(
+                    f"設定檔 providers.{name}.idle_timeout_min 須為正整數（{path}）"
+                )
+
+            extra_args = prof_data.get("extra_args", [])
+            if not isinstance(extra_args, list) or not all(isinstance(a, str) for a in extra_args):
+                raise ValueError(
+                    f"設定檔 providers.{name}.extra_args 須為字串陣列（{path}）"
+                )
+
+            result[name] = ProviderProfile(
+                kind=kind,
+                base_url="",
+                model=prof_data.get("model", "default"),
+                locality="local",  # llama-server 固定為本機
+                model_path=model_path,
+                correction_thinking=bool(prof_data.get("correction_thinking", False)),
+                summary_thinking=bool(prof_data.get("summary_thinking", True)),
+                idle_timeout_min=idle_timeout,
+                extra_args=list(extra_args),
+            )
 
     return result
+
+
+def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
+    """把 TOML data 中的 ``[pipeline]`` 區段解析為 ``PipelineSettings``。
+
+    Raises
+    ------
+    ValueError
+        欄位值型別不合法。
+    """
+    pipeline_raw = data.get("pipeline")
+    if not pipeline_raw:
+        return PipelineSettings()
+
+    if not isinstance(pipeline_raw, dict):
+        raise ValueError(f"設定檔 [pipeline] 段落格式不合法（{path}）")
+
+    # engines
+    engines = pipeline_raw.get("engines")
+    if engines is not None:
+        if not isinstance(engines, list) or not all(isinstance(e, str) for e in engines):
+            raise ValueError(f"設定檔 pipeline.engines 須為字串陣列（{path}）")
+
+    # timing_engine
+    timing_engine = pipeline_raw.get("timing_engine")
+    if timing_engine is not None and not isinstance(timing_engine, str):
+        raise ValueError(f"設定檔 pipeline.timing_engine 須為字串（{path}）")
+
+    # diarization
+    diarization = pipeline_raw.get("diarization")
+    if diarization is not None and not isinstance(diarization, str):
+        raise ValueError(f"設定檔 pipeline.diarization 須為字串（{path}）")
+
+    # engine_concurrency
+    engine_concurrency = pipeline_raw.get("engine_concurrency")
+    if engine_concurrency is not None:
+        if not isinstance(engine_concurrency, int) or engine_concurrency <= 0:
+            raise ValueError(f"設定檔 pipeline.engine_concurrency 須為正整數（{path}）")
+
+    # language
+    language = pipeline_raw.get("language")
+    if language is not None and not isinstance(language, str):
+        raise ValueError(f"設定檔 pipeline.language 須為字串（{path}）")
+
+    # domain
+    domain = pipeline_raw.get("domain")
+    if domain is not None and not isinstance(domain, str):
+        raise ValueError(f"設定檔 pipeline.domain 須為字串（{path}）")
+
+    # correction_llm / summary_llm
+    correction_llm = pipeline_raw.get("correction_llm")
+    if correction_llm is not None and not isinstance(correction_llm, str):
+        raise ValueError(f"設定檔 pipeline.correction_llm 須為字串（{path}）")
+
+    summary_llm = pipeline_raw.get("summary_llm")
+    if summary_llm is not None and not isinstance(summary_llm, str):
+        raise ValueError(f"設定檔 pipeline.summary_llm 須為字串（{path}）")
+
+    # boolean flags
+    no_summary = pipeline_raw.get("no_summary")
+    if no_summary is not None and not isinstance(no_summary, bool):
+        raise ValueError(f"設定檔 pipeline.no_summary 須為布林值（{path}）")
+
+    no_correction = pipeline_raw.get("no_correction")
+    if no_correction is not None and not isinstance(no_correction, bool):
+        raise ValueError(f"設定檔 pipeline.no_correction 須為布林值（{path}）")
+
+    docx = pipeline_raw.get("docx")
+    if docx is not None and not isinstance(docx, bool):
+        raise ValueError(f"設定檔 pipeline.docx 須為布林值（{path}）")
+
+    return PipelineSettings(
+        engines=list(engines) if engines is not None else None,
+        timing_engine=timing_engine,
+        diarization=diarization,
+        engine_concurrency=engine_concurrency,
+        language=language,
+        domain=domain,
+        correction_llm=correction_llm,
+        summary_llm=summary_llm,
+        no_summary=no_summary,
+        no_correction=no_correction,
+        docx=docx,
+    )
 
 
 def load_config(config_path: Path | None = None) -> Config:
@@ -145,6 +317,7 @@ def load_config(config_path: Path | None = None) -> Config:
             )
 
         providers = _parse_providers(data, path)
+        pipeline = _parse_pipeline(data, path)
 
         return Config(
             user=data.get("user"),
@@ -157,6 +330,7 @@ def load_config(config_path: Path | None = None) -> Config:
             jobs_db=data.get("jobs_db"),
             domain=data.get("domain"),
             providers=providers,
+            pipeline=pipeline,
         )
 
     return Config()

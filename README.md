@@ -201,6 +201,22 @@ locality = "local"             # 選填：覆寫位置判定（local 或 cloud�
 
 CLI 與 HTTP API 均可使用 `profile:lmstudio` 規格字串。名稱限 `[a-z0-9_-]{1,32}`；引用不存在的設定檔時 CLI 以結束碼 2 回報、HTTP 回 400。
 
+**llama-server 常駐 Provider（`kind = "llama-server"`）**
+
+`meeting serve` 模式下，同一個 `model_path` 共用一個 llama-server 程序；最後一次呼叫後倒數 `idle_timeout_min` 分鐘，期間有新呼叫會重設倒數，逾時才關閉。CLI 模式（`meeting transcribe` / `import-raw`）仍為單次執行用完即關：
+
+```toml
+[providers.local_llm]
+kind = "llama-server"
+model_path = "/path/to/model.gguf"
+correction_thinking = false   # 校正任務思考鏈開關
+summary_thinking = true       # 總結任務思考鏈開關
+idle_timeout_min = 10         # 大於 0 的整數，預設 10
+extra_args = ["--ctx-size", "32768"]   # 傳給 llama-server 的額外參數
+```
+
+locality 固定為 `local`（不受 `--local-only` 拒絕）。`PUT /api/v1/settings/llm` 與 `POST /api/v1/settings/llm/test` 均支援此 kind。
+
 **API 金鑰管理（`~/.config/meeting-stt/secrets.toml`）**
 
 API 金鑰建議存在獨立的 secrets 檔（0600 權限），格式如下：
@@ -453,6 +469,30 @@ glossary_url = "sqlite:////Users/kih/.local/share/meeting-stt/glossary.db"
 jobs_db = "sqlite:////Users/kih/.local/share/meeting-stt/jobs.db"
 correction_llm = "local:/Users/kih/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 summary_llm = "agy"                   # local-only 時須改為本機 Provider
+
+# [pipeline] 區段：為 meeting transcribe / import-raw / HTTP API 設定預設流程參數
+# CLI 旗標 → [pipeline] → 頂層欄位 → 內建預設值
+[pipeline]
+engines = ["cohere", "breeze"]        # 多引擎清單（transcribe 用）
+timing_engine = "cohere"              # 負責詞時間戳的引擎
+diarization = "nemotron3"             # 說話者分離模型
+engine_concurrency = 2                # 並行引擎數
+language = "zh"
+domain = "資安"
+correction_llm = "profile:local_llm"  # 覆寫頂層 correction_llm
+summary_llm = "profile:local_llm"
+no_summary = false                    # 未設定時：CLI 預設產總結；HTTP API 預設不產（避免默默退回雲端 agy）
+no_correction = false
+docx = true
+
+# 具名 llama-server Provider（kind=llama-server；僅 meeting serve 模式下常駐）
+[providers.local_llm]
+kind = "llama-server"
+model_path = "/Users/kih/models/qwen3-8b.gguf"
+correction_thinking = false           # 校正任務不用思考鏈
+summary_thinking = true               # 總結任務啟用思考鏈
+idle_timeout_min = 10                 # 閒置 10 分鐘後關閉程序
+extra_args = ["--ctx-size", "32768"]
 ```
 
 詞庫連線也可用環境變數 `MEETING_GLOSSARY_URL` 指定（適合放 PostgreSQL 密碼）。
@@ -505,8 +545,10 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `PATCH` | `/api/v1/glossary/terms/{term_id}/status` | 變更標準詞狀態（`active` / `candidate` / `deprecated`，已廢棄不可復原） |
 | `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽） |
 | `GET` | `/api/v1/settings/llm` | 讀取隱私模式、預設 LLM、具名連線設定檔（`locality` 為覆寫值，`effective_locality` 為實際生效值；金鑰只回遮罩）與範本 |
-| `PUT` | `/api/v1/settings/llm` | 原子寫入 LLM 設定（保留其他設定；`api_key` 省略＝不變、`""`＝刪除；設定檔無法解析時回 409 不覆寫） |
-| `POST` | `/api/v1/settings/llm/test` | 測試連線（已存設定檔 `{name}` 或草稿 `{base_url, model?, api_key?}`），回傳可用模型與延遲 |
+| `PUT` | `/api/v1/settings/llm` | 原子寫入 LLM 設定（保留其他設定；`api_key` 省略＝不變、`""`＝刪除；設定檔無法解析時回 409 不覆寫）；支援 `kind=llama-server`（需 `model_path`） |
+| `POST` | `/api/v1/settings/llm/test` | 測試連線（已存設定檔 `{name}` 或草稿 `{base_url, model?, api_key?}`），回傳可用模型與延遲；llama-server 設定檔會啟動或沿用常駐程序 |
+| `GET` | `/api/v1/settings/pipeline` | 讀取 `[pipeline]` 區段的流程設定（engines、timing_engine、diarization、engine_concurrency、language、domain、correction_llm、summary_llm、no_summary、no_correction、docx） |
+| `PUT` | `/api/v1/settings/pipeline` | 原子寫入流程設定（保留其他設定；local-only 下拒絕雲端 LLM；engine_concurrency ≥ 1） |
 
 ---
 

@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from pipeline.llm.base import Provider
 from pipeline.llm.providers.agy import AgyProvider
@@ -22,6 +22,7 @@ from pipeline.llm.providers.openai_compat import OpenAICompatProvider
 
 if TYPE_CHECKING:
     from pipeline.config import ProviderProfile
+    from pipeline.llm.llama_server_manager import LlamaServerManager
 
 
 def parse_provider(
@@ -29,6 +30,7 @@ def parse_provider(
     *,
     purpose: str | None = None,
     profiles: Mapping[str, "ProviderProfile"] | None = None,
+    llama_manager: "LlamaServerManager | None" = None,
 ) -> Provider:
     """將規格字串解析為 Provider 實例。
 
@@ -37,10 +39,13 @@ def parse_provider(
     spec:
         Provider 規格字串（見模組說明）。
     purpose:
-        ``"correction"`` 或 ``"summary"``；目前只影響 ``local:`` 的思考模式預設值。
+        ``"correction"`` 或 ``"summary"``；影響 ``local:`` 與 ``profile:`` llama-server 的思考模式。
     profiles:
         具名 Provider 設定檔映射（``{name: ProviderProfile}``）。
         ``None`` 時，若遇到 ``profile:<name>`` 格式會自動呼叫 ``load_config()`` 載入。
+    llama_manager:
+        選填 LlamaServerManager 實例；提供時 ``profile:`` llama-server 使用常駐模式，
+        否則使用 LocalProvider 一次性模式。
 
     Raises
     ------
@@ -90,16 +95,50 @@ def parse_provider(
                 f"請在 meeting_stt.toml 的 [providers.{name}] 新增設定"
             )
         profile = profiles[name]
-        # 從 secrets 檔讀取金鑰（profile.api_key_env 則由 Provider 在 complete 時查找）
-        from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
-        secrets_key = read_api_key(name)
-        return OpenAICompatProvider(
-            base_url=profile.base_url,
-            model=profile.model,
-            locality_override=profile.locality,
-            api_key=secrets_key,
-            api_key_env=profile.api_key_env,
-        )
+
+        if profile.kind == "llama-server":
+            # llama-server 設定檔
+            model_path = profile.model_path
+            if not model_path:
+                raise ValueError(
+                    f"設定檔 {name!r} 的 model_path 為空，無法建立 llama-server Provider"
+                )
+            # 決定思考模式
+            if purpose == "correction":
+                thinking = profile.correction_thinking
+            else:  # summary 或 None
+                thinking = profile.summary_thinking
+
+            if llama_manager is not None:
+                # 常駐模式（meeting serve）
+                from pipeline.llm.llama_server_manager import ResidentLlamaProvider  # noqa: PLC0415
+                return ResidentLlamaProvider(
+                    model_path=model_path,
+                    thinking=thinking,
+                    manager=llama_manager,
+                    idle_timeout_min=profile.idle_timeout_min,
+                    extra_args=list(profile.extra_args),
+                )
+            else:
+                # 一次性模式（CLI）：沿用 LocalProvider 行為
+                return LocalProvider(
+                    model_path,
+                    purpose=purpose,
+                    thinking=thinking,
+                    extra_args=list(profile.extra_args),
+                )
+
+        else:  # openai-compat
+            # 從 secrets 檔讀取金鑰（profile.api_key_env 則由 Provider 在 complete 時查找）
+            from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
+            secrets_key = read_api_key(name)
+            return OpenAICompatProvider(
+                base_url=profile.base_url,
+                model=profile.model,
+                locality_override=profile.locality,
+                api_key=secrets_key,
+                api_key_env=profile.api_key_env,
+            )
     raise ValueError(
         f"無法辨識的 LLM Provider 規格：{spec!r}；"
         f"支援格式：agy、agy:<model>、claude、codex、"
