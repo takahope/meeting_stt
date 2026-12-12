@@ -4313,6 +4313,11 @@ def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
 # ── serve CLI 入口（供 pipeline.cli 呼叫）────────────────────────────────
 
 
+def _default_web_dist_dir() -> Path:
+    """回傳套件旁的前端編譯產物目錄（``<repo>/web/dist``）。"""
+    return Path(__file__).resolve().parent.parent / "web" / "dist"
+
+
 def run_server(
     host: str = "127.0.0.1",
     port: int = 8765,
@@ -4343,14 +4348,24 @@ def run_server(
     """
     import ipaddress  # noqa: PLC0415
 
-    if static_dir is not None:
-        static_path = Path(static_dir)
+    effective_static_dir: Path | None = static_dir
+    if effective_static_dir is not None:
+        static_path = Path(effective_static_dir)
         if not static_path.is_dir():
             print(
                 f"錯誤：找不到靜態前端目錄：{static_path}",
                 file=sys.stderr,
             )
             sys.exit(2)
+    else:
+        default_dist = _default_web_dist_dir()
+        if (default_dist / "index.html").is_file():
+            effective_static_dir = default_dist
+        else:
+            print(
+                "提示：找不到 web/dist/index.html，僅啟動 API 服務；如需網頁介面，請先執行 cd web && npm run build",
+                file=sys.stderr,
+            )
 
     # ── 安全性：非 loopback 必須設定 SERVICE_API_KEY ─────────────────────
     _LOOPBACK_NETWORKS = (
@@ -4396,7 +4411,7 @@ def run_server(
         domain=domain,
         jobs_base_dir=jobs_base_dir,
         cors_origins=cors_origins,
-        static_dir=static_dir,
+        static_dir=effective_static_dir,
         llama_manager=_llama_manager,
     )
     uvicorn.run(app, host=host, port=port)

@@ -37,3 +37,9 @@ meeting_pipeline.egg-info/
 .claude/worktrees/
 build/
 dist/
+
+# Frontend
+web/dist/
+web/node_modules/
+
+.agents/

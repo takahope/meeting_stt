@@ -1,0 +1,78 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --color-canvas: 255 255 255;
+  --color-surface: 246 248 250;
+  --color-surface-elevated: 255 255 255;
+  --color-surface-hover: 234 238 242;
+  --color-border: 208 215 222;
+  --color-primary-soft: 221 244 255;
+  --color-primary-accent: 9 105 218;
+  --color-text-main: 31 35 40;
+  --color-text-muted: 101 109 118;
+  --color-amber-bg: 255 248 197;
+  --color-amber-text: 125 78 0;
+  --color-success: 26 127 55;
+  --color-success-soft: 218 251 225;
+  --color-danger: 207 34 46;
+  --color-danger-soft: 255 235 233;
+  --color-cloud: 188 76 0;
+  --color-cloud-soft: 255 241 229;
+  --color-purple: 130 80 223;
+  --color-purple-soft: 251 239 255;
+  --color-diff-add-bg: 218 251 225;
+  --color-diff-add-text: 17 99 41;
+  --color-diff-del-bg: 255 235 233;
+  --color-diff-del-text: 130 7 30;
+}
+
+.dark {
+  color-scheme: dark;
+  --color-canvas: 13 17 23;
+  --color-surface: 22 27 34;
+  --color-surface-elevated: 33 38 45;
+  --color-surface-hover: 31 36 44;
+  --color-border: 48 54 61;
+  --color-primary-soft: 18 38 63;
+  --color-primary-accent: 88 166 255;
+  --color-text-main: 230 237 243;
+  --color-text-muted: 141 150 160;
+  --color-amber-bg: 59 46 0;
+  --color-amber-text: 242 204 96;
+  --color-success: 63 185 80;
+  --color-success-soft: 18 38 30;
+  --color-danger: 248 81 73;
+  --color-danger-soft: 51 23 24;
+  --color-cloud: 219 109 40;
+  --color-cloud-soft: 52 26 11;
+  --color-purple: 163 113 247;
+  --color-purple-soft: 39 29 61;
+  --color-diff-add-bg: 18 38 30;
+  --color-diff-add-text: 126 231 135;
+  --color-diff-del-bg: 51 23 24;
+  --color-diff-del-text: 255 161 152;
+}
+
+@layer base {
+  *:focus-visible {
+    outline: 2px solid #0969da;
+    outline-offset: 2px;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    background-color: rgb(1 4 9 / 0.65);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

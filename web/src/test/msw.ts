@@ -1,0 +1,19 @@
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { makeGlossaryStats, makeJob, makeSystemStatus } from './factories';
+
+export const defaultHandlers = [
+  http.get('/health', () => HttpResponse.json({ status: 'ok' })),
+  http.get('/api/v1/system/status', () => HttpResponse.json(makeSystemStatus())),
+  http.get('/api/v1/jobs', () =>
+    HttpResponse.json({
+      jobs: [makeJob()],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    }),
+  ),
+  http.get('/api/v1/glossary/stats', () => HttpResponse.json(makeGlossaryStats())),
+];
+
+export const server = setupServer(...defaultHandlers);

@@ -1,0 +1,168 @@
+import type { Schemas } from '../api/client';
+
+export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['JobOut'] {
+  return {
+    job_id: 'job-demo-001',
+    audio_uri: 'sec_weekly.m4a',
+    domain_tag: '資安',
+    raw_asr_path: null,
+    output_stem: 'sec_weekly',
+    transcript_path: null,
+    job_status: 'llm_done',
+    created_at: '2026-12-12T10:00:00+08:00',
+    reviewed_at: null,
+    available_files: ['transcript', 'srt', 'summary'],
+    error_message: null,
+    started_at: '2026-12-12T10:00:02+08:00',
+    finished_at: '2026-12-12T10:05:10+08:00',
+    warnings: [],
+    result_summary: null,
+    request_params: {
+      timing_engine: 'cohere',
+      language: 'zh',
+      domain: '資安',
+    },
+    title: '資安週會',
+    kind: 'recording',
+    audio_duration_sec: 1200,
+    has_audio: true,
+    stage: null,
+    stage_progress: null,
+    stage_started_at: null,
+    llm_loading: false,
+    queue_position: null,
+    ...overrides,
+  };
+}
+
+export function makeSystemStatus(
+  overrides: Partial<Schemas['SystemStatusResponse']> = {},
+): Schemas['SystemStatusResponse'] {
+  return {
+    ready: 'green',
+    reasons: [],
+    platform: {
+      is_macos: true,
+      mac_extras_ok: true,
+      missing: [],
+    },
+    engines: [
+      { name: 'cohere', importable: true, model_cached: true },
+      { name: 'breeze', importable: true, model_cached: true },
+      { name: 'qwen3', importable: true, model_cached: true },
+    ],
+    diarization: {
+      name: 'nemotron3',
+      importable: true,
+      model_cached: true,
+    },
+    llm: [
+      {
+        name: 'correction_llm',
+        spec: 'profile:qwen4',
+        kind: 'llama-server',
+        locality: 'local',
+        state: 'ready',
+        model_path: '/models/qwen4.gguf',
+        port: 18080,
+        rss_mb: 12000,
+        idle_remaining_sec: 540,
+      },
+    ],
+    glossary: {
+      configured: true,
+      ok: true,
+      domain: '資安',
+      term_count: 128,
+      error: null,
+    },
+    queue: {
+      queued: 0,
+      running_job_id: null,
+    },
+    disk: {
+      free_bytes: 120 * 1024 * 1024 * 1024,
+    },
+    memory: {
+      total_bytes: 128 * 1024 * 1024 * 1024,
+      used_bytes: 42 * 1024 * 1024 * 1024,
+    },
+    ...overrides,
+  };
+}
+
+export function makeGlossaryStats(
+  overrides: Partial<Schemas['GlossaryStatsResponse']> = {},
+): Schemas['GlossaryStatsResponse'] {
+  return {
+    total_terms: 128,
+    active_terms: 112,
+    candidate_terms: 16,
+    total_aliases: 340,
+    verified_aliases: 295,
+    domains: ['資安', '半導體'],
+    ...overrides,
+  };
+}
+
+export function makeSettingsLlm(
+  overrides: Partial<Schemas['SettingsLlmResponse']> = {},
+): Schemas['SettingsLlmResponse'] {
+  return {
+    privacy: 'local-only',
+    llm: 'profile:lmstudio',
+    correction_llm: 'profile:lmstudio',
+    summary_llm: 'profile:lmstudio',
+    config_path: '~/.config/meeting-stt/config.toml',
+    presets: [
+      { id: 'lmstudio', label: 'LM Studio', base_url: 'http://localhost:1234/v1' },
+      { id: 'ollama', label: 'Ollama', base_url: 'http://localhost:11434/v1' },
+    ],
+    providers: [
+      {
+        name: 'lmstudio',
+        kind: 'openai-compat',
+        base_url: 'http://localhost:1234/v1',
+        model: 'qwen3-14b',
+        locality: null,
+        effective_locality: 'local',
+        api_key_set: false,
+        api_key_masked: null,
+        api_key_env: null,
+        model_path: null,
+        correction_thinking: false,
+        summary_thinking: true,
+        idle_timeout_min: 10,
+        extra_args: [],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function makePipelineSettings(
+  overrides: Partial<Schemas['PipelineSettingsOut']> = {},
+): Schemas['PipelineSettingsOut'] {
+  return {
+    engines: ['cohere', 'breeze', 'qwen3'],
+    timing_engine: 'cohere',
+    diarization: 'nemotron3',
+    engine_concurrency: 3,
+    language: 'zh',
+    domain: '資安',
+    correction_llm: 'profile:lmstudio',
+    summary_llm: 'profile:lmstudio',
+    no_summary: false,
+    no_correction: false,
+    docx: true,
+    effective_engines: ['cohere', 'breeze', 'qwen3'],
+    effective_timing_engine: 'cohere',
+    effective_diarization: 'nemotron3',
+    effective_engine_concurrency: 3,
+    effective_language: 'zh',
+    effective_no_summary: false,
+    effective_no_correction: false,
+    effective_docx: true,
+    ...overrides,
+  };
+}
