@@ -8,7 +8,7 @@ import { expect, test } from '@playwright/test';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CURRENT_DIR, '../..');
-const FIXTURE_PATH = path.resolve(CURRENT_DIR, './fixtures/sample_raw_asr.json');
+const FIXTURE_PATH = path.resolve(CURRENT_DIR, './fixtures/sample_asr_fixture.json');
 const MEETING_BIN = path.join(REPO_ROOT, '.venv/bin/meeting');
 
 function getFreePort(): Promise<number> {
@@ -152,7 +152,7 @@ test.describe('Playwright E2E 冒煙測試（打真實 meeting serve）', () => 
     await page.goto(`${baseUrl}/studio/jobs/new`);
 
     await page.getByLabel('選擇 raw_asr.json 檔案').setInputFiles(FIXTURE_PATH);
-    await expect(page.getByText('sample_raw_asr.json')).toBeVisible();
+    await expect(page.getByText('sample_asr_fixture.json')).toBeVisible();
 
     await page.getByRole('button', { name: '建立任務' }).click();
 

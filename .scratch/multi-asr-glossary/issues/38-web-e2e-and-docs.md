@@ -23,6 +23,6 @@
 
 ## 實作備註
 
-- 新增 `web/playwright.config.ts`、`web/e2e/fixtures/sample_raw_asr.json`（純虛構資安週會資料）與 `web/e2e/smoke.spec.ts`，在 `beforeAll` 啟動真實 `.venv/bin/meeting serve`（使用暫存 SQLite、暫存 `config.toml` 設 `privacy = "local-only"` 與 `[pipeline] no_correction = true, no_summary = true, docx = false`、暫存 `--jobs-base-dir`，並設定 `MEETING_E2E_FAKE_TRANSCRIBE`）。
+- 新增 `web/playwright.config.ts`、`web/e2e/fixtures/sample_asr_fixture.json`（純虛構資安週會資料）與 `web/e2e/smoke.spec.ts`，在 `beforeAll` 啟動真實 `.venv/bin/meeting serve`（使用暫存 SQLite、暫存 `config.toml` 設 `privacy = "local-only"` 與 `[pipeline] no_correction = true, no_summary = true, docx = false`、暫存 `--jobs-base-dir`，並設定 `MEETING_E2E_FAKE_TRANSCRIBE`）。
 - 涵蓋工作台建單 → 逐段審閱定稿 → 詞庫學習／重新匯出結果，以及一鍵上傳靜音 `.wav` → 結果頁 → 說話者改名後重新整理驗證逐字稿與字幕更新兩條真實端對端流程，全程不呼叫雲端 LLM、不使用 MSW。
 - 更新 `README.md` 與 `CLAUDE.md`，補上前端開發／build／`gen:api`／Vitest／Playwright E2E 指令及一鍵層與工作台（含流程設定、LLM 設定、系統狀態）說明。
