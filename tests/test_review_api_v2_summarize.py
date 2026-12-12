@@ -256,7 +256,12 @@ def test_summarize_docx_failure_still_succeeds_with_markdown(
 
     after = client.get("/api/v1/jobs/job-docx-warn").json()
     assert after["summary_status"] is None
+    assert after["job_status"] == "llm_done"
+    assert after["error_message"] is None
+    assert after["result_summary"] is None
     assert "summary" in after["available_files"]
+    assert len(after["warnings"]) == 1
+    assert "pandoc error" in after["warnings"][0]
 
 
 def test_summarize_allow_cloud_without_llm_falls_back_to_agy(
@@ -611,4 +616,206 @@ def test_summarize_guards_404_409_and_privacy_400(
         ).status_code
         == 400
     )
+
+
+def test_summarize_e2e_with_real_generate_meeting_summary_and_fake_openai_server(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+) -> None:
+    """不 monkeypatch generate_meeting_summary，透過背景 ThreadingHTTPServer 假端點跑真實流程並寫入 _summary.md。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    received_requests: list[dict[str, Any]] = []
+
+    class _FakeOpenAIHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length).decode("utf-8")
+            received_requests.append({
+                "path": self.path,
+                "body": json.loads(raw_body),
+            })
+            resp_payload = {
+                "id": "chatcmpl-test-1",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "# 會議總結\n\n## 重點結論\n- 確認導入本地端點整合測試",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+            encoded = json.dumps(resp_payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOpenAIHandler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    try:
+        cfg_path = tmp_path / "config.toml"
+        cfg_path.write_text(
+            'privacy = "local-only"\n'
+            "[pipeline]\n"
+            'summary_llm = "profile:fake_openai"\n'
+            "docx = false\n\n"
+            "[providers.fake_openai]\n"
+            'kind = "openai-compat"\n'
+            f'base_url = "http://127.0.0.1:{port}/v1"\n'
+            'model = "qwen3-test-model"\n',
+            encoding="utf-8",
+        )
+
+        jobs_base = tmp_path / "jobs"
+        g_url, j_url = _db_urls
+        transcript_path = _create_done_job(j_url, jobs_base, "job-real-sum", job_status="llm_done")
+
+        app = create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg_path,
+            jobs_base_dir=jobs_base,
+            secrets_path=tmp_path / "secrets.toml",
+            job_executor=lambda task: task(),
+        )
+        client = TestClient(app)
+
+        resp = client.post("/api/v1/jobs/job-real-sum/summarize")
+        assert resp.status_code == 202, resp.text
+        assert resp.json() == {"job_id": "job-real-sum", "summary_status": "queued"}
+
+        assert len(received_requests) == 1
+        assert received_requests[0]["path"] == "/v1/chat/completions"
+        assert received_requests[0]["body"]["model"] == "qwen3-test-model"
+        assert "大家好" in received_requests[0]["body"]["messages"][-1]["content"]
+
+        summary_file = transcript_path.with_name("meeting_summary.md")
+        assert summary_file.is_file()
+        content = summary_file.read_text(encoding="utf-8")
+        assert "確認導入本地端點整合測試" in content
+
+        job_after = client.get("/api/v1/jobs/job-real-sum").json()
+        assert job_after["summary_status"] is None
+        assert "summary" in job_after["available_files"]
+        assert job_after["can_summarize"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_summarize_legacy_partial_status_and_top_level_llm_fallbacks(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """舊 CLI partial 狀態應正規化為 llm_done 並可補產；無 [pipeline] 時應依序退回頂層 summary_llm 與 llm。"""
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "local-only"\n'
+        'summary_llm = "profile:top_sum"\n'
+        'llm = "profile:top_llm"\n\n'
+        "[providers.top_sum]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1234/v1"\n'
+        'model = "model-top-sum"\n\n'
+        "[providers.top_llm]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1235/v1"\n'
+        'model = "model-top-llm"\n',
+        encoding="utf-8",
+    )
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    _create_done_job(j_url, jobs_base, "job-partial-1", job_status="partial")
+    _create_done_job(j_url, jobs_base, "job-top-llm-1", job_status="done")
+
+    used_models: list[str | None] = []
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        used_models.append(getattr(provider, "_model", None))
+        s_path.write_text("# 補產總結\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    # 1. partial 狀態可補產，且優先使用頂層 summary_llm
+    partial_job = client.get("/api/v1/jobs/job-partial-1").json()
+    assert partial_job["job_status"] == "llm_done"
+    assert partial_job["can_summarize"] is True
+    assert client.post("/api/v1/jobs/job-partial-1/summarize").status_code == 202
+    assert used_models[-1] == "model-top-sum"
+    partial_after = client.get("/api/v1/jobs/job-partial-1").json()
+    assert "summary" in partial_after["available_files"]
+
+    # 2. 移除頂層 summary_llm，應退回頂層 llm
+    cfg_path.write_text(
+        'privacy = "local-only"\n'
+        'llm = "profile:top_llm"\n\n'
+        "[providers.top_llm]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1235/v1"\n'
+        'model = "model-top-llm"\n',
+        encoding="utf-8",
+    )
+    assert client.post("/api/v1/jobs/job-top-llm-1/summarize").status_code == 202
+    assert used_models[-1] == "model-top-llm"
+
+
+def test_append_job_warnings_deduplicates_and_preserves_other_fields(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+) -> None:
+    """JobRepo.append_job_warnings 應去重複、忽略空字串且絕不更動 job_status／error_message／result_summary。"""
+    from pipeline.glossary.repo import open_job_repo
+
+    _, j_url = _db_urls
+    j_repo = open_job_repo(j_url)
+    try:
+        j_repo.create_job("job-warn-1", audio_uri="a.m4a", job_status="llm_done")
+        j_repo.update_job_finished(
+            "job-warn-1",
+            "llm_done",
+            result_summary={"ok": True},
+            warnings=["既有警告"],
+            error_message=None,
+        )
+        j_repo.append_job_warnings("job-warn-1", ["", "   ", "既有警告", "新增警告 A", "新增警告 A", "新增警告 B"])
+        row = j_repo.get_job("job-warn-1")
+        assert row is not None
+        assert json.loads(row["warnings"]) == ["既有警告", "新增警告 A", "新增警告 B"]
+        assert row["job_status"] == "llm_done"
+        assert row["error_message"] is None
+        assert json.loads(row["result_summary"]) == {"ok": True}
+    finally:
+        j_repo.close()
 

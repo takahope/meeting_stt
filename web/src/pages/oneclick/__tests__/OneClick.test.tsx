@@ -859,4 +859,244 @@ describe('Ticket 49 一鍵結果頁單獨補產會議總結', () => {
     expect(await within(card).findByText('重試成功總結')).toBeInTheDocument();
     expect(within(card).getByText('正常完成')).toBeInTheDocument();
   });
+
+  it('local_only=true 任務在全域 allow-cloud + 預設雲端模型時停用按鈕並顯示設定提示（含 failed 分支），且 400/409 不跳全域 toast', async () => {
+    const user = userEvent.setup();
+    let failBranch = false;
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            summary_llm: 'profile:cloud_gpt',
+          }),
+        ),
+      ),
+      http.get('/api/v1/settings/llm', () =>
+        HttpResponse.json(
+          makeSettingsLlm({
+            privacy: 'allow-cloud',
+            summary_llm: 'profile:cloud_gpt',
+            providers: [
+              {
+                name: 'cloud_gpt',
+                kind: 'openai-compat',
+                base_url: 'https://api.example.com/v1',
+                model: 'gpt-4o',
+                locality: 'cloud',
+                effective_locality: 'cloud',
+                api_key_set: true,
+                api_key_masked: 'sk-***',
+                api_key_env: null,
+                model_path: null,
+                correction_thinking: false,
+                summary_thinking: false,
+                idle_timeout_min: 10,
+                extra_args: [],
+              },
+            ],
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-local-cloud-default', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-local-cloud-default',
+            available_files: ['transcript', 'srt'],
+            can_summarize: true,
+            request_params: { local_only: true },
+            summary_status: failBranch ? 'failed' : null,
+            summary_error: failBranch ? '先前總結失敗' : null,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-local-cloud-default/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n機密逐字稿'),
+      ),
+      http.get('/api/v1/jobs/job-local-cloud-default/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+    );
+
+    const view1 = renderAppAt(['/m/job-local-cloud-default']);
+    const card1 = await screen.findByRole('region', { name: '會議總結' });
+    expect(await within(card1).findByText(/請先至工作台設定總結模型/)).toBeInTheDocument();
+    expect(within(card1).getByRole('link', { name: '前往設定' })).toHaveAttribute(
+      'href',
+      '/studio/settings/llm',
+    );
+    expect(within(card1).getByRole('button', { name: '產生會議總結' })).toBeDisabled();
+    expect(card1).not.toHaveTextContent('cloud_gpt');
+    view1.unmount();
+
+    // failed 分支同樣於重試按鈕旁顯示設定提示與停用按鈕
+    failBranch = true;
+    const view2 = renderAppAt(['/m/job-local-cloud-default']);
+    const card2 = await screen.findByRole('region', { name: '會議總結' });
+    expect(await within(card2).findByText('先前總結失敗')).toBeInTheDocument();
+    expect(await within(card2).findByText(/請先至工作台設定總結模型/)).toBeInTheDocument();
+    expect(within(card2).getByRole('link', { name: '前往設定' })).toHaveAttribute(
+      'href',
+      '/studio/settings/llm',
+    );
+    expect(within(card2).getByRole('button', { name: '重試' })).toBeDisabled();
+    view2.unmount();
+
+    // 400 / 409 只顯示在總結卡片內 role="alert"，不跳出全域 toast
+    let errorStatus = 400;
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(makePipelineSettings({ summary_llm: 'profile:lmstudio' })),
+      ),
+      http.get('/api/v1/settings/llm', () =>
+        HttpResponse.json(
+          makeSettingsLlm({
+            privacy: 'allow-cloud',
+            summary_llm: 'profile:lmstudio',
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-err-silent', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-err-silent',
+            available_files: ['transcript', 'srt'],
+            can_summarize: true,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-err-silent/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n逐字稿'),
+      ),
+      http.get('/api/v1/jobs/job-err-silent/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+      http.post('/api/v1/jobs/job-err-silent/summarize', () =>
+        HttpResponse.json(
+          {
+            detail: errorStatus === 400 ? 'local-only 模式下不允許使用雲端模型' : '此任務已有會議總結正在排隊或產生中',
+          },
+          { status: errorStatus },
+        ),
+      ),
+    );
+
+    renderAppAt(['/m/job-err-silent']);
+    const card3 = await screen.findByRole('region', { name: '會議總結' });
+    const toastRegion = screen.getByRole('region', { name: '系統通知' });
+
+    await user.click(await within(card3).findByRole('button', { name: '產生會議總結' }));
+    expect(
+      await within(card3).findByText('local-only 模式下不允許使用雲端模型'),
+    ).toBeInTheDocument();
+    expect(
+      within(toastRegion).queryByText('local-only 模式下不允許使用雲端模型'),
+    ).not.toBeInTheDocument();
+
+    errorStatus = 409;
+    await user.click(within(card3).getByRole('button', { name: '產生會議總結' }));
+    expect(
+      await within(card3).findByText('此任務已有會議總結正在排隊或產生中'),
+    ).toBeInTheDocument();
+    expect(
+      within(toastRegion).queryByText('此任務已有會議總結正在排隊或產生中'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('summary_queue_position === 0 顯示排隊中前面還有 0 個，且極快完成仍會顯示完成 toast、初次已有總結則不誤觸發', async () => {
+    const user = userEvent.setup();
+    let hasSummary = false;
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(makePipelineSettings({ summary_llm: 'profile:lmstudio' })),
+      ),
+      http.get('/api/v1/settings/llm', () =>
+        HttpResponse.json(makeSettingsLlm({ privacy: 'local-only', summary_llm: 'profile:lmstudio' })),
+      ),
+      http.get('/api/v1/jobs/job-fast-sum', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-fast-sum',
+            available_files: hasSummary ? ['transcript', 'srt', 'summary'] : ['transcript', 'srt'],
+            can_summarize: !hasSummary,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-fast-sum/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n快速完成測試'),
+      ),
+      http.get('/api/v1/jobs/job-fast-sum/files/summary', () =>
+        HttpResponse.text('### 極快完成總結'),
+      ),
+      http.get('/api/v1/jobs/job-fast-sum/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+      http.post('/api/v1/jobs/job-fast-sum/summarize', () => {
+        // 模擬後端在第一次輪詢前已完成（未曾見過 queued/running）
+        hasSummary = true;
+        return HttpResponse.json(
+          { job_id: 'job-fast-sum', summary_status: 'queued' } satisfies Schemas['SummarizeJobAcceptedResponse'],
+          { status: 202 },
+        );
+      }),
+    );
+
+    const view1 = renderAppAt(['/m/job-fast-sum']);
+    const card1 = await screen.findByRole('region', { name: '會議總結' });
+    await user.click(await within(card1).findByRole('button', { name: '產生會議總結' }));
+
+    expect(await within(card1).findByText('極快完成總結')).toBeInTheDocument();
+    expect(await screen.findByText('會議總結已產生')).toBeInTheDocument();
+    view1.unmount();
+
+    // 初次載入已有總結不觸發 toast，且 summary_queue_position === 0 顯示前面還有 0 個
+    server.use(
+      http.get('/api/v1/jobs/job-pre-sum', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-pre-sum',
+            available_files: ['transcript', 'srt', 'summary'],
+            can_summarize: false,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-pre-sum/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n既有內容'),
+      ),
+      http.get('/api/v1/jobs/job-pre-sum/files/summary', () =>
+        HttpResponse.text('### 既有總結'),
+      ),
+      http.get('/api/v1/jobs/job-pre-sum/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+      http.get('/api/v1/jobs/job-q0', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-q0',
+            available_files: ['transcript', 'srt'],
+            can_summarize: true,
+            summary_status: 'queued',
+            summary_queue_position: 0,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-q0/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n排隊內容'),
+      ),
+      http.get('/api/v1/jobs/job-q0/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+    );
+
+    const view2 = renderAppAt(['/m/job-pre-sum']);
+    expect(await screen.findByText('既有總結')).toBeInTheDocument();
+    const toastRegion2 = screen.getByRole('region', { name: '系統通知' });
+    expect(within(toastRegion2).queryByText('會議總結已產生')).not.toBeInTheDocument();
+    view2.unmount();
+
+    renderAppAt(['/m/job-q0']);
+    const q0Card = await screen.findByRole('region', { name: '會議總結' });
+    expect(await within(q0Card).findByText('排隊中，前面還有 0 個…')).toBeInTheDocument();
+  });
 });

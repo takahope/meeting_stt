@@ -1266,6 +1266,8 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.click(await screen.findByRole('button', { name: '產生會議總結' }));
 
       const dialog = await screen.findByRole('dialog', { name: '產生會議總結' });
+      const docxCheckbox = within(dialog).getByLabelText('同時輸出 Word (.docx)') as HTMLInputElement;
+      expect(docxCheckbox.checked).toBe(true);
       const select = within(dialog).getByLabelText('總結 LLM 服務') as HTMLSelectElement;
       const cloudOpt = within(select).getByRole('option', {
         name: /cloud_openai/,

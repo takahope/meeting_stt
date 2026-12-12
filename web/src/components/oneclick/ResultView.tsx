@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { SummaryProgressNotice } from '../jobs/SummaryProgressNotice';
+import { resolveSpecLocality } from '../settings/llmHelpers';
 import { Button } from '../ui/Button';
 import { MarkdownContent } from '../ui/MarkdownContent';
 import { Spinner } from '../ui/Spinner';
@@ -52,6 +54,7 @@ export function ResultView({ job }: ResultViewProps) {
         {
           method: 'POST',
           body: {},
+          silentStatuses: [400, 409],
         },
       ),
     onSuccess: async () => {
@@ -70,15 +73,41 @@ export function ResultView({ job }: ResultViewProps) {
   const settingsLoaded = Boolean(pipelineQuery.data && llmSettingsQuery.data);
   const effectiveLocalOnly =
     llmSettingsQuery.data?.privacy === 'local-only' || Boolean(job.request_params?.local_only);
-  const hasConfiguredSummaryModel = Boolean(
+  const effectiveSummarySpec =
     pipelineQuery.data?.summary_llm ||
-      llmSettingsQuery.data?.summary_llm ||
-      llmSettingsQuery.data?.llm,
+    llmSettingsQuery.data?.summary_llm ||
+    llmSettingsQuery.data?.llm ||
+    null;
+  const effectiveSummaryLocality = resolveSpecLocality(
+    effectiveSummarySpec,
+    llmSettingsQuery.data?.providers ?? [],
   );
   const missingLocalSummaryModel =
-    settingsLoaded && effectiveLocalOnly && !hasConfiguredSummaryModel;
+    settingsLoaded &&
+    effectiveLocalOnly &&
+    (!effectiveSummarySpec || effectiveSummaryLocality === 'cloud');
+  const waitingLocalSettings = effectiveLocalOnly && !settingsLoaded;
   const summarizeDisabled =
-    !job.can_summarize || missingLocalSummaryModel || summarizeMutation.isPending;
+    !job.can_summarize ||
+    waitingLocalSettings ||
+    missingLocalSummaryModel ||
+    summarizeMutation.isPending;
+
+  const summarizeBlockedHint = !job.can_summarize ? (
+    <span className="text-ui-xs text-text-muted">
+      {job.summarize_disabled_reason || '目前無法產生會議總結'}
+    </span>
+  ) : missingLocalSummaryModel ? (
+    <span className="text-ui-xs text-text-muted">
+      請先至工作台設定總結模型{' '}
+      <Link
+        to="/studio/settings/llm"
+        className="text-primary-accent hover:underline font-medium"
+      >
+        前往設定
+      </Link>
+    </span>
+  ) : null;
 
   const summaryQuery = useQuery({
     queryKey: ['job-file', job.job_id, 'summary'],
@@ -261,40 +290,33 @@ export function ResultView({ job }: ResultViewProps) {
           </div>
 
           {!hasSummary ? (
-            job.summary_status === 'queued' ? (
-              <Spinner
-                label={
-                  job.summary_queue_position != null && job.summary_queue_position > 0
-                    ? `排隊中，前面還有 ${job.summary_queue_position} 個…`
-                    : '排隊中，即將開始產生會議總結…'
-                }
-              />
-            ) : job.summary_status === 'running' ? (
-              <Spinner
-                label={
-                  job.llm_loading
-                    ? '載入語言模型中（首次約 2–3 分鐘）…'
-                    : '正在產生會議總結…'
-                }
+            job.summary_status === 'queued' || job.summary_status === 'running' ? (
+              <SummaryProgressNotice
+                status={job.summary_status}
+                queuePosition={job.summary_queue_position}
+                llmLoading={job.llm_loading}
               />
             ) : job.summary_status === 'failed' ? (
               <div className="flex flex-col gap-3 items-start">
                 <p role="alert" className="text-ui-sm text-danger break-words">
                   {job.summary_error || '產生會議總結失敗'}
                 </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    disabled={summarizeDisabled}
+                    onClick={() => summarizeMutation.mutate()}
+                  >
+                    {summarizeMutation.isPending ? '送出中…' : '重試'}
+                  </Button>
+                  {summarizeBlockedHint}
+                </div>
                 {summarizeRequestError ? (
                   <p role="alert" className="text-ui-xs text-danger break-words">
                     {summarizeRequestError}
                   </p>
                 ) : null}
-                <Button
-                  variant="secondary"
-                  size="md"
-                  disabled={summarizeDisabled}
-                  onClick={() => summarizeMutation.mutate()}
-                >
-                  {summarizeMutation.isPending ? '送出中…' : '重試'}
-                </Button>
               </div>
             ) : (
               <div className="flex flex-col gap-3 items-start">
@@ -310,21 +332,7 @@ export function ResultView({ job }: ResultViewProps) {
                   >
                     {summarizeMutation.isPending ? '送出中…' : '產生會議總結'}
                   </Button>
-                  {!job.can_summarize ? (
-                    <span className="text-ui-xs text-text-muted">
-                      {job.summarize_disabled_reason || '目前無法產生會議總結'}
-                    </span>
-                  ) : missingLocalSummaryModel ? (
-                    <span className="text-ui-xs text-text-muted">
-                      請先至工作台設定總結模型{' '}
-                      <Link
-                        to="/studio/settings/llm"
-                        className="text-primary-accent hover:underline font-medium"
-                      >
-                        前往設定
-                      </Link>
-                    </span>
-                  ) : null}
+                  {summarizeBlockedHint}
                 </div>
                 {summarizeRequestError ? (
                   <p role="alert" className="text-ui-xs text-danger break-words">

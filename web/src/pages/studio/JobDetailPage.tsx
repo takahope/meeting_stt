@@ -31,6 +31,7 @@ import {
   parseStageProgress,
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
+import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
 import { resolveSpecLocality } from '../../components/settings/llmHelpers';
 import { Badge } from '../../components/ui/Badge';
@@ -90,7 +91,8 @@ export function JobDetailPage() {
   const [draftSummaryLlm, setDraftSummaryLlm] = useState('');
   const [draftDocx, setDraftDocx] = useState(false);
   const [summarizeModalError, setSummarizeModalError] = useState<string | null>(null);
-  const wasSummarizingRef = useRef(false);
+  const prevJobSummaryRef = useRef<{ jobId: string; hadSummary: boolean } | null>(null);
+  const summarizeModalTouchedRef = useRef(false);
 
   const refetchInterval = useSmartPollInterval(pollingActive);
 
@@ -111,8 +113,6 @@ export function JobDetailPage() {
 
   const job = jobQuery.data;
   const active = job ? isJobActive(job.job_status) : false;
-  const isSummarizing =
-    job?.summary_status === 'queued' || job?.summary_status === 'running';
   const availableFiles = useMemo(() => job?.available_files ?? [], [job?.available_files]);
   const availableSet = useMemo(() => new Set(availableFiles), [availableFiles]);
 
@@ -130,7 +130,8 @@ export function JobDetailPage() {
   useEffect(() => {
     setUserPickedTab(false);
     setActiveTab('srt');
-    wasSummarizingRef.current = false;
+    prevJobSummaryRef.current = null;
+    summarizeModalTouchedRef.current = false;
     setSummarizeModalOpen(false);
     setSummarizeModalError(null);
   }, [id]);
@@ -138,18 +139,22 @@ export function JobDetailPage() {
   // 偵測補產會議總結完成後刷新檔案預覽並通知使用者
   useEffect(() => {
     if (!job) return;
-    if (isSummarizing) {
-      wasSummarizingRef.current = true;
+    const hadSummary = availableSet.has('summary');
+    const prev = prevJobSummaryRef.current;
+    if (!prev || prev.jobId !== job.job_id) {
+      prevJobSummaryRef.current = { jobId: job.job_id, hadSummary };
       return;
     }
-    if (wasSummarizingRef.current) {
-      wasSummarizingRef.current = false;
-      if (availableSet.has('summary')) {
-        void queryClient.invalidateQueries({ queryKey: ['job-file', id] });
-        pushToast({ variant: 'success', title: '會議總結已產生' });
-      }
+    if (!prev.hadSummary && hadSummary) {
+      prevJobSummaryRef.current = { jobId: job.job_id, hadSummary: true };
+      void queryClient.invalidateQueries({ queryKey: ['job-file', job.job_id] });
+      pushToast({ variant: 'success', title: '會議總結已產生' });
+      return;
     }
-  }, [job, isSummarizing, availableSet, id, queryClient, pushToast]);
+    if (prev.hadSummary !== hadSummary) {
+      prevJobSummaryRef.current = { jobId: job.job_id, hadSummary };
+    }
+  }, [job, availableSet, queryClient, pushToast]);
 
   const canPreviewCurrentTab = Boolean(id && job && availableSet.has(activeTab));
 
@@ -192,6 +197,21 @@ export function JobDetailPage() {
     queryKey: ['settings', 'pipeline'],
     queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
   });
+
+  // 對話框開啟且使用者尚未手動修改時，於設定資料到位後同步預設模型與 docx 開關
+  useEffect(() => {
+    if (!summarizeModalOpen || summarizeModalTouchedRef.current) return;
+    const pipeline = pipelineSettingsQuery.data;
+    const llmCfg = llmSettingsQuery.data;
+    if (!pipeline && !llmCfg) return;
+    const defaultSpec =
+      pipeline?.summary_llm || llmCfg?.summary_llm || llmCfg?.llm || '';
+    const defaultDocx = Boolean(
+      pipeline?.docx ?? pipeline?.effective_docx ?? false,
+    );
+    setDraftSummaryLlm(defaultSpec);
+    setDraftDocx(defaultDocx);
+  }, [summarizeModalOpen, pipelineSettingsQuery.data, llmSettingsQuery.data]);
 
   const summarizeMutation = useMutation({
     mutationFn: (payload: Schemas['SummarizeJobRequest']) =>
@@ -329,6 +349,7 @@ export function JobDetailPage() {
     const defaultDocx = Boolean(
       pipeline?.docx ?? pipeline?.effective_docx ?? false,
     );
+    summarizeModalTouchedRef.current = false;
     setDraftSummaryLlm(defaultSpec);
     setDraftDocx(defaultDocx);
     setSummarizeModalError(null);
@@ -646,24 +667,12 @@ export function JobDetailPage() {
           <div className="flex-1 p-5 bg-canvas min-h-[280px]">
             {!availableSet.has(activeTab) ? (
               activeTab === 'summary' && !active && job.job_status !== 'failed' ? (
-                job.summary_status === 'queued' ? (
+                job.summary_status === 'queued' || job.summary_status === 'running' ? (
                   <div className="py-10 flex justify-center">
-                    <Spinner
-                      label={
-                        job.summary_queue_position != null && job.summary_queue_position > 0
-                          ? `排隊中，前面還有 ${job.summary_queue_position} 個…`
-                          : '排隊中，即將開始產生會議總結…'
-                      }
-                    />
-                  </div>
-                ) : job.summary_status === 'running' ? (
-                  <div className="py-10 flex justify-center">
-                    <Spinner
-                      label={
-                        job.llm_loading
-                          ? '載入語言模型中（首次約 2–3 分鐘）…'
-                          : '正在產生會議總結…'
-                      }
+                    <SummaryProgressNotice
+                      status={job.summary_status}
+                      queuePosition={job.summary_queue_position}
+                      llmLoading={job.llm_loading}
                     />
                   </div>
                 ) : job.summary_status === 'failed' ? (
@@ -786,6 +795,7 @@ export function JobDetailPage() {
             label="總結 LLM 服務"
             value={draftSummaryLlm}
             onChange={(val) => {
+              summarizeModalTouchedRef.current = true;
               setDraftSummaryLlm(val);
               setSummarizeModalError(null);
             }}
@@ -809,7 +819,10 @@ export function JobDetailPage() {
             <input
               type="checkbox"
               checked={draftDocx}
-              onChange={(e) => setDraftDocx(e.target.checked)}
+              onChange={(e) => {
+                summarizeModalTouchedRef.current = true;
+                setDraftDocx(e.target.checked);
+              }}
               className="rounded border-border text-primary focus:ring-primary/30"
             />
             <span>同時輸出 Word (.docx)</span>

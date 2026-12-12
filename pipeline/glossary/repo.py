@@ -539,6 +539,18 @@ class JobRepo(ABC):
         """
 
     @abstractmethod
+    def append_job_warnings(self, job_id: str, new_warnings: list[str]) -> None:
+        """附加非致命警告至任務的 warnings JSON 陣列（去重複且忽略空字串）。
+
+        讀取既有 ``warnings`` JSON 陣列，依序附加尚未重複的非空字串後回寫，
+        絕不更動 ``job_status``、``error_message`` 與 ``result_summary``。
+
+        Args:
+            job_id:       任務 ID。
+            new_warnings: 要附加的警告訊息清單。
+        """
+
+    @abstractmethod
     def close(self) -> None:
         """關閉連線。"""
 
@@ -1512,6 +1524,41 @@ class _SqliteJobRepo(JobRepo):
         self._conn.execute(
             "UPDATE transcription_jobs SET request_params=? WHERE job_id=?",
             (request_params_json, job_id),
+        )
+        self._conn.commit()
+
+    def append_job_warnings(self, job_id: str, new_warnings: list[str]) -> None:
+        if not new_warnings:
+            return
+        row = self._conn.execute(
+            "SELECT warnings FROM transcription_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return
+        raw = row["warnings"]
+        existing: list[str] = []
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    existing = [
+                        item for item in parsed if isinstance(item, str) and item.strip()
+                    ]
+            except (json.JSONDecodeError, ValueError):
+                existing = []
+        seen = set(existing)
+        changed = False
+        for item in new_warnings:
+            if isinstance(item, str) and item.strip() and item not in seen:
+                existing.append(item)
+                seen.add(item)
+                changed = True
+        if not changed:
+            return
+        self._conn.execute(
+            "UPDATE transcription_jobs SET warnings=? WHERE job_id=?",
+            (json.dumps(existing, ensure_ascii=False), job_id),
         )
         self._conn.commit()
 

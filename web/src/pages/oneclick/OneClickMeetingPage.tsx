@@ -141,14 +141,14 @@ export function OneClickMeetingPage() {
     typeof document !== 'undefined' ? document.title : '會議轉錄 — Meeting STT',
   );
   const wasInProgressRef = useRef(false);
-  const wasSummarizingRef = useRef(false);
+  const prevJobSummaryRef = useRef<{ jobId: string; hadSummary: boolean } | null>(null);
   const notifiedJobIdRef = useRef<string | null>(null);
   const [active, setActive] = useState(false);
   const [downloadingKind, setDownloadingKind] = useState<DownloadKind | null>(null);
 
   useEffect(() => {
     wasInProgressRef.current = false;
-    wasSummarizingRef.current = false;
+    prevJobSummaryRef.current = null;
     notifiedJobIdRef.current = null;
     setActive(false);
   }, [id]);
@@ -187,20 +187,24 @@ export function OneClickMeetingPage() {
 
   useEffect(() => {
     if (!currentJob) return;
-    if (isSummarizing) {
-      wasSummarizingRef.current = true;
+    const hadSummary = availableSet.has('summary');
+    const prev = prevJobSummaryRef.current;
+    if (!prev || prev.jobId !== currentJob.job_id) {
+      prevJobSummaryRef.current = { jobId: currentJob.job_id, hadSummary };
       return;
     }
-    if (wasSummarizingRef.current) {
-      wasSummarizingRef.current = false;
-      if (availableSet.has('summary')) {
-        void queryClient.invalidateQueries({
-          queryKey: ['job-file', currentJob.job_id, 'summary'],
-        });
-        pushToast({ variant: 'success', title: '會議總結已產生' });
-      }
+    if (!prev.hadSummary && hadSummary) {
+      prevJobSummaryRef.current = { jobId: currentJob.job_id, hadSummary: true };
+      void queryClient.invalidateQueries({
+        queryKey: ['job-file', currentJob.job_id, 'summary'],
+      });
+      pushToast({ variant: 'success', title: '會議總結已產生' });
+      return;
     }
-  }, [currentJob, isSummarizing, availableSet, queryClient, pushToast]);
+    if (prev.hadSummary !== hadSummary) {
+      prevJobSummaryRef.current = { jobId: currentJob.job_id, hadSummary };
+    }
+  }, [currentJob, availableSet, queryClient, pushToast]);
 
   const handleDownload = async (kind: DownloadKind, suffix: string) => {
     if (downloadingKind || !currentJob) return;
