@@ -186,9 +186,9 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     const doneCheckbox2 = within(listSection).getByRole('checkbox', { name: '標記第 2 段為已完成' });
     await user.click(doneCheckbox2);
 
-    // 頁首顯示「1 段已修改」「1 段已完成」
-    expect(screen.getByTestId('review-stats')).toHaveTextContent('1 段已修改');
-    expect(screen.getByTestId('review-stats')).toHaveTextContent('1 段已完成');
+    // 頁首顯示「已修改 1 段」「已完成 1/N 段」
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('已修改 1 段');
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('已完成 1');
 
     // localStorage 已保存草稿與 baseline
     const savedRaw = window.localStorage.getItem(DRAFT_KEY);
@@ -203,8 +203,8 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     const secondRender = renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
     const restoredEditor = (await screen.findByLabelText('定稿編輯內容')) as HTMLTextAreaElement;
     expect(restoredEditor.value).toBe('各位早，這是人工修訂後的第 1 段。');
-    expect(screen.getByTestId('review-stats')).toHaveTextContent('1 段已修改');
-    expect(screen.getByTestId('review-stats')).toHaveTextContent('1 段已完成');
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('已修改 1 段');
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('已完成 1');
 
     // 模擬伺服器 llm_corrected_text 更新 → 偵測衝突並提供「保留草稿」或「採用伺服器新版」
     secondRender.unmount();
@@ -244,7 +244,7 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     expect((screen.getByLabelText('定稿編輯內容') as HTMLTextAreaElement).value).toBe(
       '伺服器最新版第 1 段文字。',
     );
-    expect(screen.getByTestId('review-stats')).toHaveTextContent('0 段已修改');
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('已修改 0 段');
   });
 
   it('只送出有改動的段落至 PUT /final、防連點、清除草稿並顯示學習與 re_exported_kinds 結果', async () => {
@@ -468,6 +468,6 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
 
     const editor = screen.getByLabelText('定稿編輯內容') as HTMLTextAreaElement;
     expect(editor.value).toBe('VPN 雙因素認證下週二上線。');
-    expect(screen.getByTestId('review-stats')).toHaveTextContent('0 段已修改');
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('已修改 0 段');
   });
 });

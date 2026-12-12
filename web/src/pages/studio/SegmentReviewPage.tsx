@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CheckCircle2, HelpCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Save } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
@@ -327,6 +327,17 @@ export function SegmentReviewPage() {
         e.preventDefault();
         const prevIdx = Math.max(0, (currentIndex >= 0 ? currentIndex : 0) - 1);
         handleSelectSegment(String(segments[prevIdx].segment_id));
+      } else if (e.key === '1' || e.key === '2' || e.key === '3') {
+        if (!currentSegment) return;
+        e.preventDefault();
+        const engineIdx = Number(e.key) - 1;
+        const engines = Object.entries(currentSegment.engine_texts ?? {});
+        if (engines[engineIdx]) {
+          const engineText = engines[engineIdx][1];
+          if (typeof engineText === 'string') {
+            updateSegmentText(currentSegId, currentInitialText, engineText);
+          }
+        }
       }
     };
 
@@ -335,12 +346,15 @@ export function SegmentReviewPage() {
   }, [
     conflictDraft,
     currentIndex,
+    currentInitialText,
+    currentSegId,
     currentSegment,
     handleMarkDoneAndNext,
     handleSelectSegment,
     resultModalOpen,
     segments,
     shortcutModalOpen,
+    updateSegmentText,
   ]);
 
   const submitMutation = useMutation({
@@ -415,10 +429,11 @@ export function SegmentReviewPage() {
         <div className="flex items-center gap-2.5 min-w-0">
           <Link
             to={`/studio/jobs/${jobId}`}
+            aria-label="任務詳情"
             className="text-text-muted hover:text-text-main inline-flex items-center gap-1 text-ui-sm shrink-0"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>任務詳情</span>
+            <span aria-hidden="true">任務</span>
           </Link>
           <span className="text-border" aria-hidden="true">
             /
@@ -427,6 +442,12 @@ export function SegmentReviewPage() {
             {pageTitle}（逐段審閱與定稿）
           </h1>
           {job ? <StatusBadge status={job.job_status} /> : null}
+          {job?.request_params?.local_only === true ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-success-soft text-success border border-success/30 text-ui-xs font-medium shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-success" aria-hidden="true" />
+              本機模式
+            </span>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -435,15 +456,14 @@ export function SegmentReviewPage() {
             className="flex items-center gap-3 text-ui-sm tabular-nums"
           >
             <span className="text-text-muted">
-              <strong className="text-text-main font-semibold">{modifiedCount}</strong> 段已修改
+              已修改 <strong className="text-text-main font-semibold">{modifiedCount}</strong> 段
             </span>
             <span className="text-border" aria-hidden="true">
               |
             </span>
             <div className="flex items-center gap-2">
               <span className="text-text-muted">
-                <strong className="text-text-main font-semibold">{doneCount}</strong> 段已完成
-                <span className="ml-1 text-ui-xs">（共 {segments.length} 段）</span>
+                已完成 <strong className="text-text-main font-semibold">{doneCount}／{segments.length}</strong>
               </span>
               <div
                 className="w-20 h-1.5 bg-canvas rounded-full overflow-hidden border border-border"
@@ -460,12 +480,11 @@ export function SegmentReviewPage() {
           <Button
             variant="secondary"
             size="md"
-            onClick={() => setShortcutModalOpen(true)}
-            aria-label="快捷鍵說明"
-            title="快捷鍵說明 (?)"
+            onClick={() => persistDraft(edits, doneIds, baseline)}
+            title={lastSavedAt ? `上次儲存：${new Date(lastSavedAt).toLocaleTimeString('zh-TW', { hour12: false })}` : '暫存目前草稿'}
           >
-            <HelpCircle className="w-4 h-4" aria-hidden="true" />
-            <span>?</span>
+            <Save className="w-4 h-4" aria-hidden="true" />
+            <span>暫存草稿</span>
           </Button>
 
           <Button
@@ -528,7 +547,7 @@ export function SegmentReviewPage() {
           />
         </div>
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-[260px_minmax(0,1fr)_40%]">
+        <div className="flex-1 min-h-0 grid grid-cols-[260px_1fr_510px]">
           <SegmentListPanel
             segments={segments}
             selectedId={currentSegId}
@@ -590,14 +609,30 @@ export function SegmentReviewPage() {
           </span>
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              1
+            </kbd>
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              2
+            </kbd>
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              3
+            </kbd>
+            <span>帶入引擎原文</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setShortcutModalOpen(true)}
+            className="inline-flex items-center gap-1 hover:text-text-main transition-colors"
+          >
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
               ?
             </kbd>
             <span>快捷鍵說明</span>
-          </span>
+          </button>
         </div>
         <div className="tabular-nums">
           {lastSavedAt
-            ? `草稿已自動儲存 (${new Date(lastSavedAt).toLocaleTimeString('zh-TW', { hour12: false })})`
+            ? `自動儲存於 ${new Date(lastSavedAt).toLocaleTimeString('zh-TW', { hour12: false })}`
             : '尚未建立本機草稿'}
         </div>
       </footer>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import type { Schemas } from '../../api/client';
 import { formatTimeRange, getInitialSegmentText, getSpeakerLabel } from './reviewUtils';
 
@@ -187,14 +188,26 @@ export function SegmentListPanel({
                   ) : null}
                 </button>
 
-                <input
-                  type="checkbox"
-                  checked={isDone}
-                  onChange={() => onToggleDone(segId)}
+                {/* 圓形勾選圖示（保留 role=checkbox 語意供輔助科技與測試使用） */}
+                <div
+                  role="checkbox"
+                  aria-checked={isDone}
                   aria-label={`標記第 ${seg.segment_id} 段為已完成`}
+                  tabIndex={0}
+                  onClick={() => onToggleDone(segId)}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      onToggleDone(segId);
+                    }
+                  }}
                   title={isDone ? '取消完成標記' : '標記為已完成'}
-                  className="mt-1 w-4 h-4 rounded border-border bg-canvas text-primary focus:ring-primary shrink-0 cursor-pointer"
-                />
+                  className={`mt-0.5 w-5 h-5 rounded-full shrink-0 cursor-pointer flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    isDone ? 'text-success' : 'text-border hover:text-text-muted'
+                  }`}
+                >
+                  <CheckCircle2 className="w-full h-full" aria-hidden="true" />
+                </div>
               </div>
             );
           })
