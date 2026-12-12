@@ -11,18 +11,6 @@ function formatPercent(ratio: number): string {
   return `${(ratio * 100).toFixed(1)}%`;
 }
 
-function formatStageLabel(stage: string): { title: string; badgeTone: 'neutral' | 'primary' | 'warning' | 'success' } {
-  if (stage === 'llm') {
-    return { title: '融合後（LLM 校正）', badgeTone: 'primary' };
-  }
-  if (stage.startsWith('raw:')) {
-    return { title: `${stage.slice(4)}（原始 ASR）`, badgeTone: 'neutral' };
-  }
-  if (stage.startsWith('rule:')) {
-    return { title: `${stage.slice(5)}（規則校正）`, badgeTone: 'warning' };
-  }
-  return { title: stage, badgeTone: 'neutral' };
-}
 
 function cerToneClass(cer: number): { text: string; bar: string } {
   if (cer <= 0.03) {
@@ -100,57 +88,9 @@ export function EvalResultsPanel({ result, isPending }: EvalResultsPanelProps) {
   }
 
   const latestStage = result.stages[result.stages.length - 1] ?? null;
-  const totalMissedCount = result.stages.reduce((sum, s) => sum + s.missed_terms.length, 0);
-  const totalOvercorrectionCount = result.stages.reduce(
-    (sum, s) => sum + s.rule_overcorrections.length,
-    0,
-  );
 
   return (
     <div className="flex flex-col gap-4">
-      {/* 狀態統計列 */}
-      <div className="grid grid-cols-4 gap-3 tabular-nums" aria-label="量測狀態統計">
-        <div className="rounded-md bg-surface border border-border px-3.5 py-2.5 flex flex-col gap-0.5">
-          <span className="text-ui-xs text-text-muted">正確稿字元數</span>
-          <span className="font-mono text-ui-title text-text-main">
-            {result.gold_chars.toLocaleString()}
-            <span className="text-ui-xs text-text-muted font-ui ml-1">字</span>
-          </span>
-        </div>
-        <div className="rounded-md bg-surface border border-border px-3.5 py-2.5 flex flex-col gap-0.5">
-          <span className="text-ui-xs text-text-muted">評測階段 / 最終 CER</span>
-          <span className="font-mono text-ui-title text-text-main">
-            {latestStage ? formatPercent(latestStage.cer) : '—'}
-            <span className="text-ui-xs text-text-muted font-ui ml-1.5">
-              （{result.stages.length} 階段）
-            </span>
-          </span>
-        </div>
-        <div className="rounded-md bg-surface border border-border px-3.5 py-2.5 flex flex-col gap-0.5">
-          <span className="text-ui-xs text-text-muted">最終詞庫命中率</span>
-          <span className="font-mono text-ui-title text-primary-accent">
-            {latestStage ? formatPercent(latestStage.term_hit_rate) : '—'}
-            {latestStage ? (
-              <span className="text-ui-xs text-text-muted font-ui ml-1.5">
-                {latestStage.term_hits}/{latestStage.term_total}
-              </span>
-            ) : null}
-          </span>
-        </div>
-        <div className="rounded-md bg-surface border border-border px-3.5 py-2.5 flex flex-col gap-0.5">
-          <span className="text-ui-xs text-text-muted">累計漏詞 / 過度校正</span>
-          <span className="font-mono text-ui-title text-text-main">
-            <span className={totalMissedCount > 0 ? 'text-danger' : 'text-success'}>
-              {totalMissedCount}
-            </span>
-            <span className="text-text-muted mx-1">/</span>
-            <span className={totalOvercorrectionCount > 0 ? 'text-amber-text' : 'text-text-muted'}>
-              {totalOvercorrectionCount}
-            </span>
-          </span>
-        </div>
-      </div>
-
       {/* 各階段 CER 與詞庫命中率比較表 */}
       <div className="rounded-md bg-surface border border-border overflow-hidden">
         <div className="px-4 py-2.5 border-b border-border flex items-center justify-between gap-3">
@@ -168,12 +108,11 @@ export function EvalResultsPanel({ result, isPending }: EvalResultsPanelProps) {
                 顯示全部階段
               </button>
             ) : null}
-            <span
-              className="text-ui-xs text-text-muted font-mono truncate max-w-[260px]"
-              title={result.raw_asr_path}
-            >
-              {result.raw_asr_path}
-            </span>
+            {latestStage && latestStage.term_total > 0 ? (
+              <span className="text-ui-xs text-text-muted tabular-nums">
+                詞庫比對基準：{latestStage.term_total} 個專有名詞
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -189,7 +128,6 @@ export function EvalResultsPanel({ result, isPending }: EvalResultsPanelProps) {
           </thead>
           <tbody className="divide-y divide-border text-ui-sm tabular-nums">
             {result.stages.map((s) => {
-              const { title, badgeTone } = formatStageLabel(s.stage);
               const cerStyle = cerToneClass(s.cer);
               const isSelected = activeStageFilter === s.stage;
               const cerWidthPct = Math.min(100, Math.max(s.cer > 0 ? 3 : 0, s.cer * 100));
@@ -215,12 +153,15 @@ export function EvalResultsPanel({ result, isPending }: EvalResultsPanelProps) {
                         e.stopPropagation();
                         setSelectedStage((prev) => (prev === s.stage ? null : s.stage));
                       }}
-                      className="text-left inline-flex items-center gap-2 focus-visible:outline-none"
+                      className="text-left focus-visible:outline-none"
                     >
-                      <span className="font-medium text-text-main">{title}</span>
-                      <Badge tone={badgeTone} className="font-mono">
-                        {s.stage}
-                      </Badge>
+                      <span className={
+                        s.stage === 'llm'
+                          ? 'font-medium text-primary-accent'
+                          : s.stage === 'llm_manual' || s.stage === '人工定稿'
+                            ? 'font-medium text-success'
+                            : 'font-mono text-text-main'
+                      }>{s.stage}</span>
                     </button>
                   </td>
                   <td className={`py-2 px-4 font-mono font-semibold ${cerStyle.text}`}>
@@ -279,25 +220,13 @@ export function EvalResultsPanel({ result, isPending }: EvalResultsPanelProps) {
               {missedEntries.map((item, idx) => (
                 <li
                   key={`${item.stage}-${item.term}-${idx}`}
-                  className="px-3.5 py-2 flex flex-col gap-1"
+                  className="px-3.5 py-2 flex items-center justify-between gap-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono text-text-main font-medium truncate">
-                        {item.term}
-                      </span>
-                      {!activeStageFilter ? (
-                        <Badge tone="neutral" className="font-mono">
-                          {item.stage}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <span className="font-mono text-text-muted tabular-nums shrink-0">
-                      命中 {item.found} / 預期 {item.expected}
-                    </span>
-                  </div>
+                  <span className="font-mono text-text-main font-medium truncate">
+                    {item.term}
+                  </span>
                   {item.misheard.length > 0 ? (
-                    <span className="font-mono text-text-muted">
+                    <span className="font-mono text-text-muted shrink-0">
                       誤聽：{item.misheard.join('、')}
                     </span>
                   ) : null}

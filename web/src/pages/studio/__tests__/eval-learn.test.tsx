@@ -129,7 +129,7 @@ describe('Ticket 35 正確稿量測與學習 (/studio/jobs/:id/eval)', () => {
 
     expect(await screen.findByRole('heading', { name: '正確稿量測與學習' })).toBeInTheDocument();
     const evalBtn = screen.getByRole('button', { name: '執行唯讀量測' });
-    const learnBtn = screen.getByRole('button', { name: '從參考稿學習別名' });
+    const learnBtn = screen.getByRole('button', { name: '從正確稿學習' });
     expect(evalBtn).toBeDisabled();
     expect(learnBtn).toBeDisabled();
 
@@ -145,13 +145,8 @@ describe('Ticket 35 正確稿量測與學習 (/studio/jobs/:id/eval)', () => {
       expect(capturedBody).toEqual({ reference_text: goldText });
     });
 
-    // 狀態統計與比較表
-    const stats = await screen.findByLabelText('量測狀態統計');
-    expect(within(stats).getByText('142')).toBeInTheDocument();
-    expect(within(stats).getByText('2.1%')).toBeInTheDocument();
-    expect(within(stats).getByText('100.0%')).toBeInTheDocument();
-
-    const table = screen.getByRole('table');
+    // 比較表
+    const table = await screen.findByRole('table');
     expect(within(table).getByText('raw:cohere')).toBeInTheDocument();
     expect(within(table).getByText('rule:cohere')).toBeInTheDocument();
     expect(within(table).getByText('llm')).toBeInTheDocument();
@@ -256,7 +251,7 @@ describe('Ticket 35 正確稿量測與學習 (/studio/jobs/:id/eval)', () => {
     await user.click(termsOnlyCheckbox);
     expect(termsOnlyCheckbox).toBeChecked();
 
-    await user.click(screen.getByRole('button', { name: '從參考稿學習別名' }));
+    await user.click(screen.getByRole('button', { name: '從正確稿學習' }));
 
     await waitFor(() => {
       expect(capturedLearnBody).toEqual({
@@ -305,7 +300,7 @@ describe('Ticket 35 正確稿量測與學習 (/studio/jobs/:id/eval)', () => {
     await user.paste('資安署推動零信任架構');
 
     const evalBtn = screen.getByRole('button', { name: '執行唯讀量測' });
-    const learnBtn = screen.getByRole('button', { name: '從參考稿學習別名' });
+    const learnBtn = screen.getByRole('button', { name: '從正確稿學習' });
 
     await user.dblClick(evalBtn);
 

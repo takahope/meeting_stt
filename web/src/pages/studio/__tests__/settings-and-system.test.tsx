@@ -720,7 +720,6 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(screen.getByText('256 個標準詞')).toBeInTheDocument();
       expect(screen.getByText('200 GB')).toBeInTheDocument();
       expect(screen.getByText('64.0 GB / 128 GB')).toBeInTheDocument();
-      expect(screen.getByText('已使用 50%')).toBeInTheDocument();
 
       // 停止狀態時，「立即關閉」應停用，「預先載入」可用
       const stopBtn = screen.getByRole('button', { name: '立即關閉' });
@@ -739,7 +738,7 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
         await vi.advanceTimersByTimeAsync(2100);
       });
 
-      expect(await screen.findByText('就緒')).toBeInTheDocument();
+      expect((await screen.findAllByText('就緒')).length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('51234')).toBeInTheDocument();
       expect(screen.getByText('9:40 後關閉')).toBeInTheDocument();
 

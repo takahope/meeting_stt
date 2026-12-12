@@ -14,7 +14,6 @@ import { ResultView } from '../../components/oneclick/ResultView';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
-import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 import { useOneClickHeaderCtx } from '../../layouts/OneClickLayout';
@@ -40,7 +39,19 @@ function ProcessingPageHeader({ job }: { job: Schemas['JobOut'] | null }) {
         <span>會議轉錄</span>
       </Link>
       <div className="flex items-center gap-4">
-        {job ? <StatusBadge status={job.job_status} /> : null}
+        {job ? (
+          job.job_status === 'failed' ? (
+            <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-danger-soft border border-danger/30 text-ui-sm text-danger">
+              <span className="w-2 h-2 rounded-full bg-danger" aria-hidden="true" />
+              <span>處理失敗</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-primary-soft border border-primary/30 text-ui-sm text-primary-accent">
+              <span className="w-2 h-2 rounded-full bg-primary-accent animate-pulse" aria-hidden="true" />
+              <span>處理中</span>
+            </span>
+          )
+        ) : null}
         <Link
           to="/studio"
           className="h-9 px-3.5 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5 transition-colors"
@@ -81,7 +92,15 @@ function ResultPageHeader({
           /
         </span>
         <h1 className="font-headline text-ui-title text-text-main truncate">{titleName}</h1>
-        <StatusBadge status={job.job_status} />
+        {job.job_status === 'human_reviewed' ? (
+          <span className="px-2 py-0.5 rounded bg-purple-soft text-purple border border-purple/30 text-ui-xs font-medium shrink-0">
+            已審閱
+          </span>
+        ) : (
+          <span className="px-2 py-0.5 rounded bg-success-soft text-success border border-success/30 text-ui-xs font-medium shrink-0">
+            已完成
+          </span>
+        )}
       </div>
       <div className="flex items-center gap-2 shrink-0 flex-wrap">
         {DOWNLOAD_ITEMS.map((item) => {

@@ -189,7 +189,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       );
 
       expect(screen.getByText('僅限本機模式')).toBeInTheDocument();
-      expect(screen.getByText('服務正常')).toBeInTheDocument();
+      expect(screen.getByText('全部正常')).toBeInTheDocument();
       expect(jobsLimitParam).toBe('5');
 
       // 點擊任務列導向詳情
@@ -215,7 +215,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
   });
 
   describe('2. 任務列表 (/studio/jobs)', () => {
-    it('支援狀態與領域篩選、分頁、顯示來源與可用產物圖示', async () => {
+    it('支援狀態與領域篩選、分頁、顯示可用產物圖示', async () => {
       const user = userEvent.setup();
       const recordedQueries: Array<{
         status: string | null;
@@ -283,7 +283,6 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       expect(await screen.findByText('任務項目 1')).toBeInTheDocument();
       expect(screen.getByText('顯示第 1–20 筆，共 21 筆')).toBeInTheDocument();
-      expect(screen.getByText('raw_asr')).toBeInTheDocument();
 
       const firstRow = screen.getByText('任務項目 1').closest('tr');
       expect(firstRow).not.toBeNull();

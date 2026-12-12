@@ -20,8 +20,6 @@ async function readTextFile(file: File): Promise<string> {
 export interface GroundTruthPanelProps {
   referenceText: string;
   onReferenceTextChange: (value: string) => void;
-  domain: string;
-  onDomainChange: (value: string) => void;
   onRunEval: () => void;
   isEvalPending: boolean;
 }
@@ -29,13 +27,10 @@ export interface GroundTruthPanelProps {
 export function GroundTruthPanel({
   referenceText,
   onReferenceTextChange,
-  domain,
-  onDomainChange,
   onRunEval,
   isEvalPending,
 }: GroundTruthPanelProps) {
   const fileInputId = useId();
-  const domainInputId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
@@ -191,28 +186,14 @@ export function GroundTruthPanel({
         className="flex-1 min-h-[260px] w-full rounded-md bg-canvas border border-border p-3.5 font-mono text-mono-sm text-text-main leading-relaxed resize-none focus:border-primary focus:ring-2 focus:ring-primary/30"
       />
 
-      <div className="flex flex-col gap-2.5 pt-1 border-t border-border">
-        <div className="flex items-center gap-2">
-          <label htmlFor={domainInputId} className="text-ui-xs text-text-muted shrink-0">
-            詞庫領域
-          </label>
-          <input
-            id={domainInputId}
-            type="text"
-            value={domain}
-            onChange={(e) => onDomainChange(e.target.value)}
-            placeholder="選填（預設沿用服務有效領域）"
-            className="flex-1 h-7 rounded-md bg-canvas border border-border px-2.5 text-ui-xs text-text-main placeholder:text-text-muted/70 focus:border-primary focus:ring-2 focus:ring-primary/30"
-          />
-        </div>
-
+      <div className="pt-1 border-t border-border">
         <Button
           variant="primary"
           size="md"
           disabled={trimmedLength === 0 || isEvalPending}
           aria-busy={isEvalPending}
           onClick={onRunEval}
-          className="w-full"
+          className="w-full mt-2.5"
         >
           {isEvalPending ? (
             <Spinner label="量測中…" className="text-on-primary" />

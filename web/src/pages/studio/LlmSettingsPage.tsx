@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cloud, Cpu, Lock, Plus, Save, Server } from 'lucide-react';
+import { Cloud, Lock, Plus, Save, Server } from 'lucide-react';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
 import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
@@ -76,6 +76,7 @@ export function LlmSettingsPage() {
   const [defaultsDirty, setDefaultsDirty] = useState(false);
 
   const [editorTarget, setEditorTarget] = useState<ProviderEditorTarget | null>(null);
+  const hasAutoOpenedRef = useRef(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
 
@@ -87,6 +88,10 @@ export function LlmSettingsPage() {
     setDraftCorrectionLlm(data.correction_llm ?? '');
     setDraftSummaryLlm(data.summary_llm ?? '');
     setDefaultsDirty(false);
+    if (!hasAutoOpenedRef.current && (data.providers ?? []).length > 0) {
+      hasAutoOpenedRef.current = true;
+      setEditorTarget({ mode: 'edit', provider: data.providers![0] });
+    }
   }, [settingsQuery.data]);
 
   const providers = settingsQuery.data?.providers ?? [];
@@ -467,22 +472,21 @@ export function LlmSettingsPage() {
             aria-label="預設 LLM 指派"
           >
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <Cpu className="w-4 h-4 text-text-muted" aria-hidden="true" />
-                <h2 className="text-ui-md font-semibold text-text-main">預設 LLM 指派</h2>
+              <h2 className="text-ui-md font-semibold text-text-main">預設 LLM 指派</h2>
+              <div className="flex items-center gap-3 shrink-0">
                 <span className="text-ui-xs text-text-muted">
                   {isLocalOnly ? '僅限本機模式啟用中，雲端選項不可選' : '未指定時交由工作流程預設決定'}
                 </span>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleSaveGlobal}
+                  disabled={saveMutation.isPending || !defaultsDirty}
+                >
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{saveMutation.isPending ? '儲存中…' : '儲存預設設定'}</span>
+                </Button>
               </div>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={handleSaveGlobal}
-                disabled={saveMutation.isPending || !defaultsDirty}
-              >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{saveMutation.isPending ? '儲存中…' : '儲存預設設定'}</span>
-              </Button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -555,13 +559,6 @@ export function LlmSettingsPage() {
         )}
       </div>
 
-      {settingsQuery.data?.config_path ? (
-        <div className="shrink-0 border-t border-border px-5 py-1.5">
-          <span className="font-mono text-ui-xs text-text-muted">
-            設定檔：{settingsQuery.data.config_path}
-          </span>
-        </div>
-      ) : null}
     </div>
   );
 }

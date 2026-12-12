@@ -4,7 +4,6 @@ import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormE
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
 import { formatFileSize } from '../../components/jobs/jobFormatters';
-import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 
 interface RawAsrPreview {
@@ -510,9 +509,13 @@ export function NewJobPage() {
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-ui-md font-semibold text-text-main">4. 校正與總結 LLM</h2>
-                <Badge tone={effectiveLocalOnly ? 'success' : 'cloud'}>
-                  {effectiveLocalOnly ? '僅限本機' : '允許雲端'}
-                </Badge>
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-ui-xs font-mono ${
+                    effectiveLocalOnly ? 'bg-success-soft text-success' : 'bg-cloud-soft text-cloud'
+                  }`}
+                >
+                  {effectiveLocalOnly ? '僅限本機已啟用' : '允許雲端'}
+                </span>
               </div>
 
               <div className="flex flex-col gap-1">

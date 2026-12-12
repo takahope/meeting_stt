@@ -103,12 +103,28 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
                 else if (idx === activeStageIndex) stepState = 'active';
               }
 
+              // The connector after step idx leads TO step idx+1; colour by next step's state.
+              const nextIdx = idx + 1;
+              const nextState = (() => {
+                if (nextIdx >= STAGE_SEQUENCE.length) return 'pending' as const;
+                if (isFailed) {
+                  if (activeStageIndex >= 0) {
+                    if (nextIdx < activeStageIndex) return 'done' as const;
+                    if (nextIdx === activeStageIndex) return 'failed' as const;
+                  }
+                  return 'pending' as const;
+                } else if (!isQueued && activeStageIndex >= 0) {
+                  if (nextIdx < activeStageIndex) return 'done' as const;
+                  if (nextIdx === activeStageIndex) return 'active' as const;
+                }
+                return 'pending' as const;
+              })();
               const connectorCls =
-                stepState === 'done'
+                nextState === 'done'
                   ? 'bg-success'
-                  : stepState === 'active'
+                  : nextState === 'active'
                     ? 'bg-primary-accent'
-                    : stepState === 'failed'
+                    : nextState === 'failed'
                       ? 'bg-danger'
                       : 'bg-border';
 

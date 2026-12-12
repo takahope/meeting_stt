@@ -147,7 +147,8 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
   }, [modalOpen, filteredRows, safeFocusedIndex, isMutating, handleApprove, handleReject]);
 
   return (
-    <div className="flex flex-col gap-4 flex-1 min-h-0">
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative w-64">
@@ -288,7 +289,7 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
                           className={`h-7 px-2.5 rounded-md text-ui-xs font-medium disabled:opacity-50 border transition-colors ${
                             isFocused
                               ? 'bg-success-soft text-success border-success/40 hover:bg-success hover:text-on-primary'
-                              : 'bg-transparent text-text-muted border-border hover:border-success/40 hover:text-success'
+                              : 'bg-surface-elevated text-text-main border-border hover:border-success/40 hover:text-success'
                           }`}
                         >
                           核准
@@ -305,7 +306,7 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
                           className={`h-7 px-2.5 rounded-md text-ui-xs font-medium disabled:opacity-50 border transition-colors ${
                             isFocused
                               ? 'bg-danger-soft text-danger border-danger/40 hover:bg-danger hover:text-on-primary'
-                              : 'bg-transparent text-text-muted border-border hover:border-danger/40 hover:text-danger'
+                              : 'bg-surface-elevated text-text-main border-border hover:border-danger/40 hover:text-danger'
                           }`}
                         >
                           駁回
@@ -320,9 +321,10 @@ export function PendingAliasesTab({ modalOpen = false }: PendingAliasesTabProps)
         </div>
       )}
 
+      </div>
       <footer
         aria-label="快捷鍵說明"
-        className="sticky bottom-0 z-10 h-8 shrink-0 border-t border-border bg-surface px-4 flex items-center justify-between gap-2 text-ui-xs text-text-muted"
+        className="shrink-0 h-8 border-t border-border bg-surface px-4 flex items-center justify-between gap-2 text-ui-xs text-text-muted"
       >
         <div className="flex items-center gap-4">
           <span className="inline-flex items-center gap-1">

@@ -452,6 +452,7 @@ export function PipelineSettingsPage() {
                 providers={providers}
                 privacy={privacy}
                 emptyOptionLabel="（未指定／沿用 LLM 設定預設）"
+                effectiveValue={!form.correction_llm ? inheritedCorrectionLlm ?? undefined : undefined}
                 hint={
                   !form.correction_llm
                     ? inheritedCorrectionLlm
@@ -468,6 +469,7 @@ export function PipelineSettingsPage() {
                 providers={providers}
                 privacy={privacy}
                 emptyOptionLabel="（未指定／沿用 LLM 設定預設）"
+                effectiveValue={!form.summary_llm ? inheritedSummaryLlm ?? undefined : undefined}
                 hint={
                   !form.summary_llm
                     ? inheritedSummaryLlm

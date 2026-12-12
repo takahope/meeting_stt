@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Plus, Search } from 'lucide-react';
+import { Captions, FileText, GitCompareArrows, Plus, ScrollText, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
@@ -7,7 +7,6 @@ import { ArtifactIcons } from '../../components/jobs/ArtifactIcons';
 import {
   formatDateTime,
   getJobDisplayTitle,
-  getJobKindLabel,
   isJobActive,
 } from '../../components/jobs/jobFormatters';
 import { Badge } from '../../components/ui/Badge';
@@ -230,18 +229,19 @@ export function JobsPage() {
           </div>
 
           {/* 產物圖示說明 */}
-          <div className="flex items-center gap-3 text-ui-xs text-text-muted">
+          <div className="flex items-center gap-2 text-ui-xs text-text-muted">
+            <span>產物圖示：</span>
             <span className="inline-flex items-center gap-1">
-              <span aria-hidden="true">⊡</span>字幕
+              <Captions className="w-3.5 h-3.5" aria-hidden="true" />字幕
             </span>
             <span className="inline-flex items-center gap-1">
-              <span aria-hidden="true">⊡</span>逐字稿
+              <FileText className="w-3.5 h-3.5" aria-hidden="true" />逐字稿
             </span>
             <span className="inline-flex items-center gap-1">
-              <span aria-hidden="true">⊡</span>總結
+              <ScrollText className="w-3.5 h-3.5" aria-hidden="true" />總結
             </span>
             <span className="inline-flex items-center gap-1">
-              <span aria-hidden="true">⊡</span>引擎比對
+              <GitCompareArrows className="w-3.5 h-3.5" aria-hidden="true" />引擎比對
             </span>
           </div>
         </div>
@@ -315,18 +315,13 @@ export function JobsPage() {
                           </td>
                           <td className="py-2.5 px-4 text-ui-sm text-text-main">
                             <div className="flex flex-col min-w-0">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <Link
-                                  to={`/studio/jobs/${job.job_id}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="font-mono hover:text-primary-accent hover:underline font-medium truncate"
-                                >
-                                  {getJobDisplayTitle(job)}
-                                </Link>
-                                <Badge tone={job.kind === 'recording' ? 'primary' : 'neutral'} className="shrink-0">
-                                  {getJobKindLabel(job.kind)}
-                                </Badge>
-                              </div>
+                              <Link
+                                to={`/studio/jobs/${job.job_id}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="font-mono hover:text-primary-accent hover:underline font-medium truncate"
+                              >
+                                {getJobDisplayTitle(job)}
+                              </Link>
                               {job.job_status === 'failed' && job.error_message ? (
                                 <span className="text-ui-xs text-danger truncate mt-0.5">
                                   {job.error_message}

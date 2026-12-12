@@ -61,7 +61,7 @@ export function LearnReferencePanel({
             ) : (
               <>
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>從參考稿學習別名</span>
+                <span>從正確稿學習</span>
               </>
             )}
           </Button>

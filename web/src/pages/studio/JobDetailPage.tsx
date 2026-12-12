@@ -25,7 +25,6 @@ import {
   formatElapsed,
   getDefaultArtifactFilename,
   getJobDisplayTitle,
-  getJobKindLabel,
   getStageLabel,
   isJobActive,
   parseSrtBlocks,
@@ -273,9 +272,6 @@ export function JobDetailPage() {
             {getJobDisplayTitle(job)}
           </h1>
           <StatusBadge status={job.job_status} />
-          <Badge tone={job.kind === 'recording' ? 'primary' : 'neutral'}>
-            {getJobKindLabel(job.kind)}
-          </Badge>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

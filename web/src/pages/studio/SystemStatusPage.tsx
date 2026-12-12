@@ -159,11 +159,6 @@ export function SystemStatusPage() {
     textCls: 'text-text-main',
   };
 
-  const memPercent =
-    data.memory.total_bytes > 0
-      ? Math.min(100, Math.round((data.memory.used_bytes / data.memory.total_bytes) * 100))
-      : null;
-
   const lastUpdated = statusQuery.dataUpdatedAt
     ? (() => {
         const diff = Math.floor((Date.now() - statusQuery.dataUpdatedAt) / 1000);
@@ -249,16 +244,17 @@ export function SystemStatusPage() {
             ) : null}
             <div className="divide-y divide-border text-ui-sm">
               {data.engines.map((eng) => (
-                <div key={eng.name} className="py-2 flex items-center justify-between gap-2">
+                <div key={eng.name} className="py-1.5 flex items-center justify-between gap-2">
                   <span className="font-mono text-text-main">{eng.name}</span>
-                  <div className="flex items-center gap-1.5">
-                    <Badge tone={eng.importable ? 'success' : 'danger'}>
-                      {eng.importable ? '可匯入' : '無法匯入'}
-                    </Badge>
-                    <Badge tone={eng.model_cached ? 'success' : 'warning'}>
-                      {eng.model_cached ? '模型已快取' : '尚未快取'}
-                    </Badge>
-                  </div>
+                  <span className={`text-ui-xs ${
+                    !eng.importable
+                      ? 'text-danger'
+                      : !eng.model_cached
+                        ? 'text-amber-text'
+                        : 'text-success'
+                  }`}>
+                    {!eng.importable ? '無法匯入' : !eng.model_cached ? '尚未快取' : '就緒'}
+                  </span>
                 </div>
               ))}
             </div>
@@ -276,40 +272,45 @@ export function SystemStatusPage() {
                   {data.diarization.name}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <Badge tone={data.diarization.importable ? 'success' : 'danger'}>
-                  {data.diarization.importable ? '可匯入' : '無法匯入'}
-                </Badge>
-                <Badge tone={data.diarization.model_cached ? 'success' : 'warning'}>
-                  {data.diarization.model_cached ? '模型已快取' : '尚未快取'}
-                </Badge>
-              </div>
+              <span className={`text-ui-xs font-medium ${
+                !data.diarization.importable
+                  ? 'text-danger'
+                  : !data.diarization.model_cached
+                    ? 'text-amber-text'
+                    : 'text-success'
+              }`}>
+                {!data.diarization.importable
+                  ? '無法匯入'
+                  : !data.diarization.model_cached
+                    ? '尚未快取'
+                    : '就緒'}
+              </span>
             </section>
 
             <section
-              className="rounded-md bg-surface border border-border p-4 flex flex-col gap-1.5"
+              className="rounded-md bg-surface border border-border p-4 flex items-center justify-between gap-2"
               aria-label="詞庫狀態"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5 min-w-0">
                 <h2 className="text-ui-md font-semibold text-text-main">
                   詞庫{data.glossary.domain ? `（${data.glossary.domain}）` : ''}
                 </h2>
-                {!data.glossary.configured ? (
-                  <Badge tone="neutral">未設定</Badge>
-                ) : data.glossary.ok ? (
-                  <Badge tone="success">連線正常</Badge>
-                ) : (
-                  <Badge tone="danger">連線異常</Badge>
-                )}
+                <div className="text-ui-xs text-text-muted tabular-nums">
+                  {data.glossary.term_count != null
+                    ? `${data.glossary.term_count.toLocaleString('zh-TW')} 個標準詞`
+                    : '未取得詞數'}
+                </div>
+                {data.glossary.error ? (
+                  <p className="text-ui-xs text-danger break-words">{data.glossary.error}</p>
+                ) : null}
               </div>
-              <div className="text-ui-xs text-text-muted tabular-nums">
-                {data.glossary.term_count != null
-                  ? `${data.glossary.term_count.toLocaleString('zh-TW')} 個標準詞`
-                  : '未取得詞數'}
-              </div>
-              {data.glossary.error ? (
-                <p className="text-ui-xs text-danger break-words">{data.glossary.error}</p>
-              ) : null}
+              {!data.glossary.configured ? (
+                <Badge tone="neutral">未設定</Badge>
+              ) : data.glossary.ok ? (
+                <Badge tone="success">連線正常</Badge>
+              ) : (
+                <Badge tone="danger">連線異常</Badge>
+              )}
             </section>
           </div>
 
@@ -348,47 +349,24 @@ export function SystemStatusPage() {
             >
               <div className="grid grid-cols-2 gap-3">
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-ui-xs text-text-muted">磁碟剩餘空間</span>
+                  <span className="text-ui-xs text-text-muted">磁碟剩餘</span>
                   <span className="text-ui-title font-semibold text-text-main font-mono">
                     {formatBytes(data.disk.free_bytes)}
                   </span>
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-ui-xs text-text-muted">系統記憶體</span>
+                  <span className="text-ui-xs text-text-muted">記憶體</span>
                   <span className="text-ui-title font-semibold text-text-main font-mono">
                     {formatBytes(data.memory.used_bytes)} / {formatBytes(data.memory.total_bytes)}
                   </span>
                 </div>
               </div>
-              {memPercent != null ? (
-                <div className="flex flex-col gap-1">
-                  <div className="h-1.5 w-full rounded-full bg-canvas overflow-hidden">
-                    <div
-                      className="h-full bg-primary transition-all"
-                      style={{ width: `${memPercent}%` }}
-                    />
-                  </div>
-                  <span className="text-ui-xs text-text-muted text-right">
-                    已使用 {memPercent}%
-                  </span>
-                </div>
-              ) : null}
             </section>
           </div>
         </div>
 
         {/* LLM Providers 緊湊列 */}
         <section className="flex flex-col gap-3" aria-label="LLM Provider 狀態">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-ui-md font-semibold text-text-main">LLM Provider 與常駐模型</h2>
-            <Link
-              to="/studio/settings/llm"
-              className="text-ui-xs text-primary-accent hover:underline"
-            >
-              前往 LLM 設定 →
-            </Link>
-          </div>
-
           {data.llm.length === 0 ? (
             <EmptyState
               title="目前流程未指派 LLM Provider"
@@ -421,15 +399,15 @@ export function SystemStatusPage() {
                   <article
                     key={`${item.name}:${item.spec}`}
                     aria-label={`LLM ${profileName ?? item.name} 狀態`}
-                    className="rounded-md bg-surface border border-border px-4 py-3 flex items-center justify-between gap-4 flex-wrap"
+                    className="rounded-md bg-surface border border-border p-4 flex items-center justify-between gap-4 flex-wrap"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 h-8 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center shrink-0">
-                        <Cpu className="w-4 h-4" aria-hidden="true" />
+                      <div className="w-10 h-10 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center shrink-0">
+                        <Cpu className="w-5 h-5" aria-hidden="true" />
                       </div>
                       <div className="flex flex-col gap-0.5 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-ui-sm font-semibold text-text-main font-mono">
+                          <h3 className="text-ui-md font-semibold text-text-main font-mono">
                             LLM {profileName ?? item.name}
                           </h3>
                           <span className="px-1.5 bg-surface-elevated text-text-muted text-ui-xs rounded font-mono">

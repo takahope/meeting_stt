@@ -1,12 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, BookOpen, Plus, ShieldCheck } from 'lucide-react';
+import { ArrowRight, BookOpen, Plus } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
 import { useVerifyAliasMutation } from '../../components/glossary/api';
 import {
   formatDateTime,
   getJobDisplayTitle,
-  getJobKindLabel,
 } from '../../components/jobs/jobFormatters';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -118,11 +117,6 @@ export function DashboardPage() {
               {isLocalOnly ? '僅限本機模式' : '允許雲端連線'}
             </Badge>
           ) : null}
-          {healthQuery.data ? (
-            <Badge tone={healthOk ? 'success' : 'danger'} dot>
-              {healthOk ? '服務正常' : `服務異常（${healthQuery.data.status}）`}
-            </Badge>
-          ) : null}
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
           <Link
@@ -168,12 +162,12 @@ export function DashboardPage() {
                 >
                   {stats.total_terms.toLocaleString()}
                 </span>
-                <span className="text-ui-xs text-text-muted">
-                  {stats.domains.length > 0 ? stats.domains.join('、') : '尚無領域'}
+                <span className="text-ui-xs text-text-muted tabular-nums">
+                  涵蓋 {stats.domains.length} 個專業領域
                 </span>
               </div>
               <div className="rounded-md bg-surface border border-border p-3.5 flex flex-col gap-1">
-                <span className="text-ui-xs text-text-muted">啟用中</span>
+                <span className="text-ui-xs text-text-muted">啟用中標準詞</span>
                 <span
                   data-testid="stat-active-terms"
                   className="text-page-title font-semibold text-success tabular-nums"
@@ -183,24 +177,28 @@ export function DashboardPage() {
                 <span className="text-ui-xs text-text-muted tabular-nums">佔比 {activePct}%</span>
               </div>
               <div className="rounded-md bg-surface border border-border p-3.5 flex flex-col gap-1">
-                <span className="text-ui-xs text-text-muted">候選</span>
+                <span className="text-ui-xs text-text-muted">候選標準詞</span>
                 <span
                   data-testid="stat-candidate-terms"
                   className="text-page-title font-semibold text-amber-text tabular-nums"
                 >
                   {stats.candidate_terms.toLocaleString()}
                 </span>
-                <span className="text-ui-xs text-text-muted">待確認升格</span>
+                <span className="text-ui-xs text-text-muted">待人工確認升格</span>
               </div>
               <div className="rounded-md bg-surface border border-border p-3.5 flex flex-col gap-1">
-                <span className="text-ui-xs text-text-muted">別名數</span>
+                <span className="text-ui-xs text-text-muted">誤聽別名總數</span>
                 <span
                   data-testid="stat-total-aliases"
                   className="text-page-title font-semibold text-text-main tabular-nums"
                 >
                   {stats.total_aliases.toLocaleString()}
                 </span>
-                <span className="text-ui-xs text-text-muted">誤聽別名總計</span>
+                <span className="text-ui-xs text-text-muted tabular-nums">
+                  {stats.total_terms > 0
+                    ? `平均每詞 ${(stats.total_aliases / stats.total_terms).toFixed(2)} 別名`
+                    : '尚無標準詞'}
+                </span>
               </div>
               <div className="rounded-md bg-surface border border-border p-3.5 flex flex-col gap-1">
                 <span className="text-ui-xs text-text-muted">已驗證別名</span>
@@ -261,8 +259,7 @@ export function DashboardPage() {
                   <thead>
                     <tr className="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
                       <th className="py-2 px-4 font-medium">建立時間</th>
-                      <th className="py-2 px-4 font-medium">任務名稱</th>
-                      <th className="py-2 px-4 font-medium">來源</th>
+                      <th className="py-2 px-4 font-medium">音訊名稱</th>
                       <th className="py-2 px-4 font-medium">領域</th>
                       <th className="py-2 px-4 font-medium">狀態</th>
                       <th className="py-2 px-4 font-medium text-right">操作</th>
@@ -286,9 +283,6 @@ export function DashboardPage() {
                           >
                             {getJobDisplayTitle(job)}
                           </Link>
-                        </td>
-                        <td className="py-2.5 px-4 text-ui-xs text-text-muted whitespace-nowrap">
-                          {getJobKindLabel(job.kind)}
                         </td>
                         <td className="py-2.5 px-4 text-ui-sm text-text-muted whitespace-nowrap">
                           {job.domain_tag}
@@ -403,15 +397,6 @@ export function DashboardPage() {
                       </div>
                     </div>
                   ))}
-                  <div className="px-4 py-2.5 bg-surface-elevated/40">
-                    <Link
-                      to="/studio/glossary?tab=pending"
-                      className="text-ui-xs text-primary-accent hover:underline inline-flex items-center gap-1 font-medium"
-                    >
-                      <span>前往詞庫審核全部待審別名</span>
-                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Link>
-                  </div>
                 </div>
               )}
             </section>
@@ -421,62 +406,61 @@ export function DashboardPage() {
               aria-label="服務健康狀態"
             >
               <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-text-muted" aria-hidden="true" />
-                  <h2 className="text-ui-md font-semibold text-text-main">服務健康狀態</h2>
-                </div>
+                <h2 className="text-ui-md font-semibold text-text-main">服務健康狀態</h2>
                 {healthQuery.data ? (
                   <span className={`text-ui-xs font-medium ${healthOk ? 'text-success' : 'text-danger'}`}>
-                    {healthOk ? '正常運作' : healthQuery.data.status}
+                    {healthOk ? '全部正常' : healthQuery.data.status}
                   </span>
                 ) : null}
               </div>
 
               <div className="p-3.5 flex flex-col gap-2.5 text-ui-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-text-muted">隱私模式</span>
-                  <Badge tone={isLocalOnly ? 'success' : 'cloud'}>
-                    {isLocalOnly ? '僅限本機' : privacyMode ?? 'allow-cloud'}
-                  </Badge>
-                </div>
-
                 {providers.length > 0 ? (
-                  <div className="pt-2 border-t border-border flex flex-col gap-2">
-                    <span className="text-ui-xs text-text-muted">已設定 LLM 服務</span>
-                    {providers.map((p) => {
-                      const isLocal = p.effective_locality === 'local';
-                      const blockedByPrivacy = isLocalOnly && !isLocal;
-                      return (
-                        <div key={p.name} className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span
-                              className={`text-ui-sm truncate block ${
-                                blockedByPrivacy ? 'text-text-muted line-through' : 'text-text-main'
-                              }`}
-                            >
-                              {p.name} ({p.model})
-                            </span>
-                          </div>
-                          <Badge tone={isLocal ? 'success' : 'cloud'}>
-                            {isLocal ? '本機' : blockedByPrivacy ? '雲端 · 停用' : '雲端'}
-                          </Badge>
+                  providers.map((p) => {
+                    const isLocal = p.effective_locality === 'local';
+                    const blockedByPrivacy = isLocalOnly && !isLocal;
+                    return (
+                      <div key={p.name} className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full ${isLocal ? 'bg-success' : blockedByPrivacy ? 'bg-cloud' : 'bg-cloud'}`}
+                            aria-hidden="true"
+                          />
+                          <span className={blockedByPrivacy ? 'text-text-muted' : 'text-text-main'}>
+                            {p.name} ({p.model})
+                          </span>
                         </div>
-                      );
-                    })}
-                  </div>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-ui-xs font-mono ${
+                            blockedByPrivacy
+                              ? 'bg-cloud-soft text-cloud'
+                              : isLocal
+                                ? 'bg-success-soft text-success'
+                                : 'bg-cloud-soft text-cloud'
+                          }`}
+                        >
+                          {isLocal ? '本機' : blockedByPrivacy ? '雲端 · 已停用' : '雲端'}
+                        </span>
+                      </div>
+                    );
+                  })
                 ) : (
-                  <p className="text-ui-xs text-text-muted pt-1 border-t border-border">
-                    尚未設定具名 LLM 連線設定檔
-                  </p>
+                  <p className="text-ui-xs text-text-muted">尚未設定具名 LLM 連線設定檔</p>
                 )}
 
-                <div className="pt-2 border-t border-border flex items-center justify-between text-ui-xs">
-                  <Link to="/studio/settings/llm" className="text-primary-accent hover:underline">
-                    LLM 設定
-                  </Link>
-                  <Link to="/studio/system" className="text-text-muted hover:text-text-main">
-                    完整系統狀態
-                  </Link>
+                <div className="flex items-center justify-between pt-1 border-t border-border">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full ${stats ? 'bg-success' : 'bg-text-muted'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="text-text-main">詞庫索引與 SQLite</span>
+                  </div>
+                  {stats ? (
+                    <span className="text-ui-xs text-text-muted font-mono tabular-nums">
+                      {stats.total_terms.toLocaleString()} 詞
+                    </span>
+                  ) : null}
                 </div>
               </div>
             </section>

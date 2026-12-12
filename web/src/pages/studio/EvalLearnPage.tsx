@@ -20,7 +20,6 @@ export function EvalLearnPage() {
   });
 
   const [referenceText, setReferenceText] = useState('');
-  const [domain, setDomain] = useState('');
   const [termsOnly, setTermsOnly] = useState(false);
 
   const evalInFlightRef = useRef(false);
@@ -66,10 +65,8 @@ export function EvalLearnPage() {
   function handleRunEval() {
     if (!canSubmit || evalInFlightRef.current || evalMutation.isPending) return;
     evalInFlightRef.current = true;
-    const trimmedDomain = domain.trim();
     const payload: Schemas['JobEvalRequest'] = {
       reference_text: trimmedReference,
-      ...(trimmedDomain ? { domain: trimmedDomain } : {}),
     };
     evalMutation.mutate(payload);
   }
@@ -77,11 +74,9 @@ export function EvalLearnPage() {
   function handleRunLearn() {
     if (!canSubmit || learnInFlightRef.current || learnMutation.isPending) return;
     learnInFlightRef.current = true;
-    const trimmedDomain = domain.trim();
     const payload: Schemas['JobLearnReferenceRequest'] = {
       reference_text: trimmedReference,
       terms_only: termsOnly,
-      ...(trimmedDomain ? { domain: trimmedDomain } : {}),
     };
     learnMutation.mutate(payload);
   }
@@ -121,8 +116,6 @@ export function EvalLearnPage() {
         <GroundTruthPanel
           referenceText={referenceText}
           onReferenceTextChange={setReferenceText}
-          domain={domain}
-          onDomainChange={setDomain}
           onRunEval={handleRunEval}
           isEvalPending={evalMutation.isPending}
         />

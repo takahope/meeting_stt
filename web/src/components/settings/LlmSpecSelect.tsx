@@ -14,6 +14,8 @@ interface LlmSpecSelectProps {
   includeBuiltins?: boolean;
   disabled?: boolean;
   hint?: string;
+  /** When value is empty, use this spec to derive the locality badge */
+  effectiveValue?: string;
 }
 
 export function LlmSpecSelect({
@@ -27,12 +29,14 @@ export function LlmSpecSelect({
   includeBuiltins = true,
   disabled = false,
   hint,
+  effectiveValue,
 }: LlmSpecSelectProps) {
   const autoId = useId();
   const selectId = id ?? autoId;
   const isLocalOnly = privacy === 'local-only';
-  const selectedLocality = resolveSpecLocality(value, providers);
-  const selectedIsBlockedCloud = isLocalOnly && selectedLocality === 'cloud';
+  const badgeSpec = value || effectiveValue || '';
+  const selectedLocality = resolveSpecLocality(badgeSpec, providers);
+  const selectedIsBlockedCloud = isLocalOnly && resolveSpecLocality(value, providers) === 'cloud';
 
   const knownValues = new Set<string>([
     '',
@@ -44,7 +48,7 @@ export function LlmSpecSelect({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 min-h-5">
         <label htmlFor={selectId} className="text-ui-xs font-medium text-text-muted">
           {label}
         </label>
@@ -57,7 +61,7 @@ export function LlmSpecSelect({
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30 disabled:opacity-60"
+        className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30 disabled:opacity-60"
       >
         <option value="">{emptyOptionLabel}</option>
         {providers.map((p) => {
