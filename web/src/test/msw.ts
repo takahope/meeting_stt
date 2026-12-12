@@ -1,10 +1,17 @@
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { makeGlossaryStats, makeJob, makePipelineSettings, makeSystemStatus } from './factories';
+import {
+  makeGlossaryStats,
+  makeJob,
+  makePipelineSettings,
+  makeSettingsLlm,
+  makeSystemStatus,
+} from './factories';
 
 export const defaultHandlers = [
   http.get('/health', () => HttpResponse.json({ status: 'ok' })),
   http.get('/api/v1/system/status', () => HttpResponse.json(makeSystemStatus())),
+  http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
   http.get('/api/v1/settings/pipeline', () =>
     HttpResponse.json(
       makePipelineSettings({

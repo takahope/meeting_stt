@@ -1054,6 +1054,11 @@
             "title": "Available Files",
             "type": "array"
           },
+          "can_summarize": {
+            "default": false,
+            "title": "Can Summarize",
+            "type": "boolean"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -1226,6 +1231,55 @@
               }
             ],
             "title": "Started At"
+          },
+          "summarize_disabled_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summarize Disabled Reason"
+          },
+          "summary_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Error"
+          },
+          "summary_queue_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Queue Position"
+          },
+          "summary_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Status"
           },
           "title": {
             "anyOf": [
@@ -2724,6 +2778,55 @@
           "base_url"
         ],
         "title": "SettingsPresetOut",
+        "type": "object"
+      },
+      "SummarizeJobAcceptedResponse": {
+        "description": "單獨補產會議總結非同步回應模型（202 Accepted）。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "summary_status": {
+            "const": "queued",
+            "title": "Summary Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "summary_status"
+        ],
+        "title": "SummarizeJobAcceptedResponse",
+        "type": "object"
+      },
+      "SummarizeJobRequest": {
+        "description": "單獨補產會議總結請求模型。",
+        "properties": {
+          "docx": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docx"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          }
+        },
+        "title": "SummarizeJobRequest",
         "type": "object"
       },
       "SystemStatusResponse": {
@@ -4347,6 +4450,77 @@
           }
         ],
         "summary": "Put Job Speakers"
+      }
+    },
+    "/api/v1/jobs/{job_id}/summarize": {
+      "post": {
+        "description": "為已完成且尚無會議總結的任務單獨排入補產會議總結。",
+        "operationId": "summarize_job_api_v1_jobs__job_id__summarize_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SummarizeJobRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummarizeJobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "LLM 服務設定無效或違反 local-only 隱私限制"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "任務狀態不符、已有總結、缺少或外部逐字稿，或已有補產進行中"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Summarize Job"
       }
     },
     "/api/v1/recordings": {

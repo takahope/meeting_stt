@@ -21,6 +21,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("GET", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/{job_id}"),
     ("POST", "/api/v1/jobs/{job_id}/rerun"),
+    ("POST", "/api/v1/jobs/{job_id}/summarize"),
     ("GET", "/api/v1/jobs/{job_id}/files/{kind}"),
     ("GET", "/api/v1/jobs/{job_id}/segments"),
     ("PUT", "/api/v1/jobs/{job_id}/final"),
@@ -98,6 +99,27 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     assert final_res_ref == "#/components/schemas/PutJobFinalResponse"
     assert {"PutJobFinalRequest", "PutJobFinalResponse"}.issubset(schemas.keys())
 
+    # 4. POST /api/v1/jobs/{job_id}/summarize 應有具名請求與回應模型，且 JobOut 含補產欄位
+    sum_op = paths["/api/v1/jobs/{job_id}/summarize"]["post"]
+    sum_req_schema = sum_op["requestBody"]["content"]["application/json"]["schema"]
+    sum_req_ref = sum_req_schema.get("$ref") or next(
+        (item.get("$ref") for item in sum_req_schema.get("anyOf", []) if isinstance(item, dict) and "$ref" in item),
+        None,
+    )
+    sum_res_ref = sum_op["responses"]["202"]["content"]["application/json"]["schema"].get("$ref")
+    assert sum_req_ref == "#/components/schemas/SummarizeJobRequest"
+    assert sum_res_ref == "#/components/schemas/SummarizeJobAcceptedResponse"
+    assert {"SummarizeJobRequest", "SummarizeJobAcceptedResponse"}.issubset(schemas.keys())
+
+    job_props = schemas["JobOut"]["properties"]
+    assert {
+        "summary_status",
+        "summary_error",
+        "summary_queue_position",
+        "can_summarize",
+        "summarize_disabled_reason",
+    }.issubset(job_props.keys())
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""
@@ -113,7 +135,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 29 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 30 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -143,6 +165,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("GET", "/api/v1/jobs", "/api/v1/jobs", {}),
     ("GET", "/api/v1/jobs/{job_id}", "/api/v1/jobs/test-job-id", {}),
     ("POST", "/api/v1/jobs/{job_id}/rerun", "/api/v1/jobs/test-job-id/rerun", {}),
+    ("POST", "/api/v1/jobs/{job_id}/summarize", "/api/v1/jobs/test-job-id/summarize", {}),
     ("GET", "/api/v1/jobs/{job_id}/files/{kind}", "/api/v1/jobs/test-job-id/files/transcript", {}),
     ("GET", "/api/v1/jobs/{job_id}/segments", "/api/v1/jobs/test-job-id/segments", {}),
     ("PUT", "/api/v1/jobs/{job_id}/final", "/api/v1/jobs/test-job-id/final", {"json": {"transcript": "測試文字"}}),
@@ -174,7 +197,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 29 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 30 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -184,7 +207,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 29
+    assert len(tested_v1) == 30
 
 
 @pytest.mark.parametrize(

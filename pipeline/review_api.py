@@ -108,6 +108,7 @@ def create_app(
     # ── 佇列狀態追蹤（供 ticket 44 系統狀態端點與 ticket 48 queue_position 使用）──
     _running_job_id: list[str | None] = [None]   # 目前正在執行的任務 ID
     _queued_job_ids: list[str] = []              # 佇列中等待的任務 ID（依 FIFO 順序）
+    _summary_tasks: dict[str, dict[str, Any]] = {}  # 單獨補產會議總結執行期狀態（以 job_id 為鍵）
     _queue_lock = threading.Lock()
 
     def _make_tracked_task(job_id_str: str, inner: Callable[[], None]) -> Callable[[], None]:
@@ -203,7 +204,7 @@ def create_app(
 
         _bg_thread = threading.Thread(target=_bg_worker, daemon=True, name="job-worker")
         _bg_thread.start()
-    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
+    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
     from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
@@ -248,6 +249,24 @@ def create_app(
         llm_loading: bool = False
         # ticket 48 新增欄位
         queue_position: int | None = None
+        # ticket 49 新增欄位（補產會議總結執行期與資格狀態）
+        summary_status: Literal["queued", "running", "failed"] | None = None
+        summary_error: str | None = None
+        summary_queue_position: int | None = None
+        can_summarize: bool = False
+        summarize_disabled_reason: str | None = None
+
+    class SummarizeJobRequest(BaseModel):
+        """單獨補產會議總結請求模型。"""
+
+        summary_llm: str | None = None
+        docx: bool | None = None
+
+    class SummarizeJobAcceptedResponse(BaseModel):
+        """單獨補產會議總結非同步回應模型（202 Accepted）。"""
+
+        job_id: str
+        summary_status: Literal["queued"]
 
     class JobListResponse(BaseModel):
         """任務列表回應模型。"""
@@ -1261,6 +1280,187 @@ def create_app(
 
         return CreateJobAcceptedResponse(job_id=new_job_id, job_status="queued")
 
+    # ── POST /api/v1/jobs/{id}/summarize ──────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/summarize",
+        response_model=SummarizeJobAcceptedResponse,
+        status_code=202,
+        responses={
+            400: {"description": "LLM 服務設定無效或違反 local-only 隱私限制"},
+            404: {"description": "任務不存在"},
+            409: {"description": "任務狀態不符、已有總結、缺少或外部逐字稿，或已有補產進行中"},
+        },
+    )
+    def summarize_job(
+        job_id: str,
+        body: SummarizeJobRequest | None = Body(default=None),
+        _auth: None = Depends(_check_auth),
+    ) -> SummarizeJobAcceptedResponse:
+        """為已完成且尚無會議總結的任務單獨排入補產會議總結。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            j_repo.close()
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        raw_status = record.get("job_status", "")
+        norm_status = "llm_done" if raw_status in _LEGACY_DONE_STATUSES else raw_status
+        if norm_status not in ("llm_done", "human_reviewed"):
+            raise HTTPException(status_code=409, detail="僅限已完成或已審閱的任務可補產會議總結")
+
+        resolved_files = _resolve_job_files(record)
+        if "summary" in resolved_files:
+            raise HTTPException(status_code=409, detail="此任務已存在會議總結檔案")
+
+        transcript_raw = record.get("transcript_path")
+        if not transcript_raw or not Path(transcript_raw).is_file():
+            raise HTTPException(status_code=409, detail="找不到逐字稿檔案，無法產生會議總結")
+        transcript_path = Path(transcript_raw)
+
+        effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+        try:
+            is_rel = transcript_path.resolve().is_relative_to(effective_base)
+        except Exception:  # noqa: BLE001
+            is_rel = False
+        if not is_rel:
+            raise HTTPException(status_code=409, detail="外部 CLI 任務不支援透過網頁寫入檔案")
+
+        if not transcript_path.name.endswith("_transcript.md"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"逐字稿檔名必須以 _transcript.md 結尾：{transcript_path.name}",
+            )
+
+        req_params = _parse_json_dict(record.get("request_params"))
+        orig_local_only = bool(req_params.get("local_only", False))
+        privacy = (
+            "local-only"
+            if (orig_local_only or getattr(cfg, "privacy", None) == "local-only")
+            else "allow-cloud"
+        )
+
+        pl = getattr(cfg, "pipeline", None)
+
+        def _clean_spec(val: Any) -> str | None:
+            if isinstance(val, str):
+                stripped = val.strip()
+                return stripped or None
+            return None
+
+        effective_summary_llm = (
+            _clean_spec(body.summary_llm if body is not None else None)
+            or _clean_spec(getattr(pl, "summary_llm", None) if pl is not None else None)
+            or _clean_spec(getattr(cfg, "summary_llm", None))
+            or _clean_spec(getattr(cfg, "llm", None))
+        )
+
+        if body is not None and body.docx is not None:
+            effective_docx = bool(body.docx)
+        elif pl is not None and getattr(pl, "docx", None) is not None:
+            effective_docx = bool(pl.docx)
+        else:
+            effective_docx = False
+
+        if effective_summary_llm:
+            try:
+                provider = parse_provider(
+                    effective_summary_llm,
+                    purpose="summary",
+                    profiles=getattr(cfg, "providers", {}),
+                    llama_manager=llama_manager,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"總結 LLM 服務設定無效：{exc}") from exc
+            if privacy == "local-only" and provider.locality == "cloud":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"local-only 模式下不允許使用雲端模型（{effective_summary_llm}）",
+                )
+            agy_model = None
+        else:
+            if privacy == "local-only":
+                raise HTTPException(
+                    status_code=400,
+                    detail="local-only 模式下尚未設定本機總結 LLM 服務，請先至設定頁指定模型",
+                )
+            provider = None
+            agy_model = getattr(cfg, "agy_model", None)
+
+        with _queue_lock:
+            existing = _summary_tasks.get(job_id)
+            if existing and existing.get("status") in ("queued", "running"):
+                raise HTTPException(status_code=409, detail="此任務已有會議總結正在排隊或產生中")
+            _summary_tasks[job_id] = {
+                "status": "queued",
+                "error": None,
+                "summary_llm_spec": effective_summary_llm,
+            }
+
+        def _run_summarize() -> None:
+            with _queue_lock:
+                if job_id in _summary_tasks:
+                    _summary_tasks[job_id]["status"] = "running"
+                    _summary_tasks[job_id]["error"] = None
+            try:
+                import pipeline.summarizer as _summarizer  # noqa: PLC0415
+                from pipeline.outputs import summary_path_for  # noqa: PLC0415
+
+                target = summary_path_for(transcript_path)
+                ok = _summarizer.generate_meeting_summary(
+                    transcript_path,
+                    target,
+                    agy_model=agy_model,
+                    provider=provider,
+                )
+                if not ok:
+                    with _queue_lock:
+                        _summary_tasks[job_id] = {
+                            "status": "failed",
+                            "error": "產生會議總結失敗，請確認模型設定與服務連線後重試",
+                            "summary_llm_spec": None,
+                        }
+                    return
+
+                if effective_docx:
+                    from pipeline.import_service import _convert_to_docx  # noqa: PLC0415
+
+                    _docx_warnings: list[str] = []
+                    _convert_to_docx(
+                        target,
+                        json_output=True,
+                        log_fn=lambda _msg: None,
+                        warnings=_docx_warnings,
+                    )
+
+                with _queue_lock:
+                    _summary_tasks.pop(job_id, None)
+            except Exception as exc:  # noqa: BLE001
+                with _queue_lock:
+                    _summary_tasks[job_id] = {
+                        "status": "failed",
+                        "error": str(exc) or "產生會議總結時發生未預期錯誤",
+                        "summary_llm_spec": None,
+                    }
+
+        try:
+            _enqueue_job(f"summarize:{job_id}", _run_summarize)
+        except Exception:
+            with _queue_lock:
+                _summary_tasks.pop(job_id, None)
+            raise
+
+        return SummarizeJobAcceptedResponse(job_id=job_id, summary_status="queued")
+
     # ── POST /api/v1/recordings ───────────────────────────────────────────
 
     @app.post(
@@ -1623,38 +1823,101 @@ def create_app(
 
     # ── GET /api/v1/jobs ──────────────────────────────────────────────────
 
+    def _parse_json_dict(raw: Any) -> dict[str, Any]:
+        """將 DB 欄位或 dict 安全解析為 dict，失敗時回傳空字典。"""
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (json.JSONDecodeError, ValueError):
+                pass
+        return {}
+
+    def _compute_summarize_eligibility(
+        record: dict[str, Any], available_files: set[str]
+    ) -> tuple[bool, str | None]:
+        """判定已完成任務是否可透過網頁補產會議總結。"""
+        raw_status = record.get("job_status", "")
+        norm_status = "llm_done" if raw_status in _LEGACY_DONE_STATUSES else raw_status
+        if norm_status not in ("llm_done", "human_reviewed") or "summary" in available_files:
+            return False, None
+
+        transcript_raw = record.get("transcript_path")
+        if not transcript_raw:
+            return False, "找不到逐字稿檔案，無法產生會議總結"
+        transcript_path = Path(transcript_raw)
+        if not transcript_path.is_file():
+            return False, "找不到逐字稿檔案，無法產生會議總結"
+
+        effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+        try:
+            is_rel = transcript_path.resolve().is_relative_to(effective_base)
+        except Exception:  # noqa: BLE001
+            is_rel = False
+        if not is_rel:
+            return False, "外部 CLI 任務不支援透過網頁寫入檔案"
+
+        return True, None
+
+    def _is_llama_loading_for_spec(cfg: Any, spec: Any) -> bool:
+        """判斷指定 Provider 規格是否指向正在載入中的常駐 llama-server。"""
+        if llama_manager is None or not spec or not str(spec).startswith("profile:"):
+            return False
+        prof = getattr(cfg, "providers", {}).get(str(spec)[len("profile:"):])
+        if prof is None or prof.kind != "llama-server" or not prof.model_path:
+            return False
+        return bool(llama_manager.status(prof.model_path).state == "loading")
+
     def _with_live_job_fields(job: dict[str, Any]) -> dict[str, Any]:
-        """附加即時執行狀態：llm_loading 與 queue_position（queued 時為 0-based 順位，否則 null）。"""
+        """附加即時執行狀態：llm_loading、queue_position 與補產總結執行期欄位。"""
+        jid = job.get("job_id")
+        available = set(job.get("available_files") or [])
+        can_sum, disabled_reason = _compute_summarize_eligibility(job, available)
+        job["can_summarize"] = can_sum
+        job["summarize_disabled_reason"] = disabled_reason
+
         job["queue_position"] = None
-        if job.get("job_status") == "queued":
-            jid = job.get("job_id")
-            with _queue_lock:
-                if jid in _queued_job_ids:
-                    job["queue_position"] = _queued_job_ids.index(jid)
+        job["summary_status"] = None
+        job["summary_error"] = None
+        job["summary_queue_position"] = None
+        summary_llm_spec: str | None = None
+
+        with _queue_lock:
+            if job.get("job_status") == "queued" and jid in _queued_job_ids:
+                job["queue_position"] = _queued_job_ids.index(jid)
+            if jid and jid in _summary_tasks:
+                s_info = _summary_tasks[jid]
+                job["summary_status"] = s_info.get("status")
+                job["summary_error"] = s_info.get("error")
+                summary_llm_spec = s_info.get("summary_llm_spec")
+                if job["summary_status"] == "queued":
+                    sum_qid = f"summarize:{jid}"
+                    if sum_qid in _queued_job_ids:
+                        job["summary_queue_position"] = _queued_job_ids.index(sum_qid)
 
         job["llm_loading"] = False
         stage = job.get("stage")
-        if llama_manager is None or job.get("job_status") != "running" or stage not in (
-            "correcting",
-            "summarizing",
-        ):
+        if llama_manager is None:
             return job
+
         try:
-            cfg = _resolve_config()
-            key = "correction_llm" if stage == "correcting" else "summary_llm"
-            pl = getattr(cfg, "pipeline", None)
-            spec = (
-                (job.get("request_params") or {}).get(key)
-                or (getattr(pl, key, None) if pl is not None else None)
-                or getattr(cfg, key, None)
-                or getattr(cfg, "llm", None)
-            )
-            if not spec or not str(spec).startswith("profile:"):
-                return job
-            prof = getattr(cfg, "providers", {}).get(str(spec)[len("profile:"):])
-            if prof is None or prof.kind != "llama-server" or not prof.model_path:
-                return job
-            job["llm_loading"] = llama_manager.status(prof.model_path).state == "loading"
+            if job.get("job_status") == "running" and stage in ("correcting", "summarizing"):
+                cfg = _resolve_config()
+                key = "correction_llm" if stage == "correcting" else "summary_llm"
+                pl = getattr(cfg, "pipeline", None)
+                spec = (
+                    (job.get("request_params") or {}).get(key)
+                    or (getattr(pl, key, None) if pl is not None else None)
+                    or getattr(cfg, key, None)
+                    or getattr(cfg, "llm", None)
+                )
+                job["llm_loading"] = _is_llama_loading_for_spec(cfg, spec)
+            elif job.get("summary_status") == "running" and summary_llm_spec:
+                cfg = _resolve_config()
+                job["llm_loading"] = _is_llama_loading_for_spec(cfg, summary_llm_spec)
         except Exception:  # noqa: BLE001
             pass
         return job

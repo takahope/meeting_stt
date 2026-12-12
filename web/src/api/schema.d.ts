@@ -400,6 +400,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}/summarize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Summarize Job
+         * @description 為已完成且尚無會議總結的任務單獨排入補產會議總結。
+         */
+        post: operations["summarize_job_api_v1_jobs__job_id__summarize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/recordings": {
         parameters: {
             query?: never;
@@ -1042,6 +1062,11 @@ export interface components {
             audio_uri: string;
             /** Available Files */
             available_files?: string[];
+            /**
+             * Can Summarize
+             * @default false
+             */
+            can_summarize: boolean;
             /** Created At */
             created_at?: string | null;
             /** Domain Tag */
@@ -1095,6 +1120,14 @@ export interface components {
             stage_started_at?: string | null;
             /** Started At */
             started_at?: string | null;
+            /** Summarize Disabled Reason */
+            summarize_disabled_reason?: string | null;
+            /** Summary Error */
+            summary_error?: string | null;
+            /** Summary Queue Position */
+            summary_queue_position?: number | null;
+            /** Summary Status */
+            summary_status?: ("queued" | "running" | "failed") | null;
             /** Title */
             title?: string | null;
             /** Transcript Path */
@@ -1632,6 +1665,29 @@ export interface components {
             id: string;
             /** Label */
             label: string;
+        };
+        /**
+         * SummarizeJobAcceptedResponse
+         * @description 單獨補產會議總結非同步回應模型（202 Accepted）。
+         */
+        SummarizeJobAcceptedResponse: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Summary Status
+             * @constant
+             */
+            summary_status: "queued";
+        };
+        /**
+         * SummarizeJobRequest
+         * @description 單獨補產會議總結請求模型。
+         */
+        SummarizeJobRequest: {
+            /** Docx */
+            docx?: boolean | null;
+            /** Summary Llm */
+            summary_llm?: string | null;
         };
         /**
          * SystemStatusResponse
@@ -2592,6 +2648,62 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    summarize_job_api_v1_jobs__job_id__summarize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SummarizeJobRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SummarizeJobAcceptedResponse"];
+                };
+            };
+            /** @description LLM 服務設定無效或違反 local-only 隱私限制 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務狀態不符、已有總結、缺少或外部逐字稿，或已有補產進行中 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
