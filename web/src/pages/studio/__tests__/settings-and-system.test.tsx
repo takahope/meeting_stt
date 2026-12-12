@@ -591,6 +591,35 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(within(alert).getByText(/請手動修正設定檔後重新載入/)).toBeInTheDocument();
       expect(putCount).toBe(1);
     });
+
+    it('correction_llm / summary_llm / domain 為 null 時顯示頂層 LLM 繼承與領域預設提示', async () => {
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              domain: null,
+              correction_llm: null,
+              summary_llm: null,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              llm: 'profile:lmstudio',
+              correction_llm: null,
+              summary_llm: 'agy',
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      expect(await screen.findByText('目前繼承系統預設：profile:lmstudio')).toBeInTheDocument();
+      expect(screen.getByText('目前繼承系統預設：agy')).toBeInTheDocument();
+      expect(screen.getByText('預設：不指定領域')).toBeInTheDocument();
+    });
   });
 
   describe('系統狀態頁 (/studio/system)', () => {

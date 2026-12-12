@@ -13,10 +13,11 @@ import {
   isJobInProgress,
   stripFileExtension,
 } from '../../components/oneclick/formatters';
-import { Badge, type BadgeTone } from '../../components/ui/Badge';
+import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
+import { JOB_STATUS_META } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 
@@ -47,21 +48,6 @@ function requestNotificationPermissionOnce(): void {
     void Notification.requestPermission();
   } catch {
     // 忽略瀏覽器拒絕或舊版 API 例外
-  }
-}
-
-function getStatusTone(status: string): { tone: BadgeTone; pulse?: boolean } {
-  switch (status) {
-    case 'running':
-      return { tone: 'primary', pulse: true };
-    case 'llm_done':
-      return { tone: 'success' };
-    case 'human_reviewed':
-      return { tone: 'purple' };
-    case 'failed':
-      return { tone: 'danger' };
-    default:
-      return { tone: 'neutral' };
   }
 }
 
@@ -398,7 +384,7 @@ export function OneClickHomePage() {
             </div>
           ) : jobs.length === 0 ? (
             <EmptyState
-              title="尚無會議記錄"
+              title="尚無會議轉錄"
               description="拖入上方錄音檔即可開始自動轉錄與整理會議總結。"
             />
           ) : (
@@ -414,7 +400,10 @@ export function OneClickHomePage() {
                 </thead>
                 <tbody className="divide-y divide-border text-ui-md">
                   {jobs.map((job) => {
-                    const statusBadge = getStatusTone(job.job_status);
+                    const statusBadge = JOB_STATUS_META[job.job_status] ?? {
+                      tone: 'neutral' as const,
+                      pulse: false,
+                    };
                     const statusLabel = formatJobListStatus(job);
                     const meetingPath = `/m/${encodeURIComponent(job.job_id)}`;
                     return (

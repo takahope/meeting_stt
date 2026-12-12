@@ -18,7 +18,7 @@ export function OneClickMeetingPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const originalTitleRef = useRef<string>(
-    typeof document !== 'undefined' ? document.title : '會議記錄 — Meeting STT',
+    typeof document !== 'undefined' ? document.title : '會議轉錄 — Meeting STT',
   );
   const wasInProgressRef = useRef(false);
   const notifiedJobIdRef = useRef<string | null>(null);
@@ -85,7 +85,7 @@ export function OneClickMeetingPage() {
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
           new Notification(
-            isSuccess ? `會議記錄完成：${titleName}` : `會議記錄失敗：${titleName}`,
+            isSuccess ? `會議轉錄完成：${titleName}` : `會議轉錄失敗：${titleName}`,
             {
               body: isSuccess
                 ? '總結與逐字稿已就緒，點擊即可查看。'

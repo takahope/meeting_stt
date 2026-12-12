@@ -63,10 +63,44 @@ export function NewJobPage() {
   const [docx, setDocx] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
 
+  const touchedRef = useRef<Set<string>>(new Set());
+  const appliedPipelineRef = useRef(false);
+
+  const pipelineQuery = useQuery({
+    queryKey: ['settings', 'pipeline'],
+    queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
+  });
+
   const llmSettingsQuery = useQuery({
     queryKey: ['settings', 'llm'],
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
   });
+
+  useEffect(() => {
+    const pl = pipelineQuery.data;
+    if (!pl || appliedPipelineRef.current) return;
+    appliedPipelineRef.current = true;
+
+    const touched = touchedRef.current;
+    if (!touched.has('timingEngine')) {
+      setTimingEngine(pl.timing_engine ?? pl.effective_timing_engine ?? 'cohere');
+    }
+    if (!touched.has('language')) {
+      setLanguage(pl.language ?? pl.effective_language ?? 'zh');
+    }
+    if (!touched.has('domain')) {
+      setDomain(pl.domain ?? '');
+    }
+    if (!touched.has('noCorrection')) {
+      setNoCorrection(pl.no_correction ?? pl.effective_no_correction ?? false);
+    }
+    if (!touched.has('noSummary')) {
+      setNoSummary(pl.no_summary ?? pl.effective_no_summary ?? true);
+    }
+    if (!touched.has('docx')) {
+      setDocx(pl.docx ?? pl.effective_docx ?? false);
+    }
+  }, [pipelineQuery.data]);
 
   const providers = useMemo(() => llmSettingsQuery.data?.providers ?? [], [llmSettingsQuery.data?.providers]);
   const serviceLocalOnly = llmSettingsQuery.data?.privacy === 'local-only';
@@ -147,15 +181,16 @@ export function NewJobPage() {
     }
 
     submittingRef.current = true;
+    const touched = touchedRef.current;
     const fd = new FormData();
     fd.append('raw_asr', selectedFile);
     if (speakers.trim()) fd.append('speakers', speakers.trim());
-    if (timingEngine) fd.append('timing_engine', timingEngine);
-    if (language) fd.append('language', language);
-    if (domain.trim()) fd.append('domain', domain.trim());
-    fd.append('no_correction', String(noCorrection));
-    fd.append('no_summary', String(noSummary));
-    fd.append('docx', String(docx));
+    if (touched.has('timingEngine') && timingEngine) fd.append('timing_engine', timingEngine);
+    if (touched.has('language') && language) fd.append('language', language);
+    if (touched.has('domain') && domain.trim()) fd.append('domain', domain.trim());
+    if (touched.has('noCorrection')) fd.append('no_correction', String(noCorrection));
+    if (touched.has('noSummary')) fd.append('no_summary', String(noSummary));
+    if (touched.has('docx')) fd.append('docx', String(docx));
     fd.append('local_only', String(localOnly));
     if (!noCorrection && correctionLlm) {
       fd.append('correction_llm', correctionLlm);
@@ -356,7 +391,10 @@ export function NewJobPage() {
                 <select
                   aria-label="計時引擎"
                   value={timingEngine}
-                  onChange={(e) => setTimingEngine(e.target.value)}
+                  onChange={(e) => {
+                    touchedRef.current.add('timingEngine');
+                    setTimingEngine(e.target.value);
+                  }}
                   className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
                 >
                   <option value="cohere">cohere</option>
@@ -371,7 +409,10 @@ export function NewJobPage() {
                   <select
                     aria-label="語言"
                     value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
+                    onChange={(e) => {
+                      touchedRef.current.add('language');
+                      setLanguage(e.target.value);
+                    }}
                     className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
                   >
                     <option value="zh">繁體中文 (zh)</option>
@@ -387,7 +428,10 @@ export function NewJobPage() {
                     type="text"
                     aria-label="詞庫領域"
                     value={domain}
-                    onChange={(e) => setDomain(e.target.value)}
+                    onChange={(e) => {
+                      touchedRef.current.add('domain');
+                      setDomain(e.target.value);
+                    }}
                     placeholder="例如：資安"
                     className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
                   />
@@ -488,7 +532,10 @@ export function NewJobPage() {
                 <input
                   type="checkbox"
                   checked={docx}
-                  onChange={(e) => setDocx(e.target.checked)}
+                  onChange={(e) => {
+                    touchedRef.current.add('docx');
+                    setDocx(e.target.checked);
+                  }}
                   className="w-4 h-4 rounded border-border bg-canvas text-primary"
                 />
               </label>
@@ -498,7 +545,10 @@ export function NewJobPage() {
                 <input
                   type="checkbox"
                   checked={noCorrection}
-                  onChange={(e) => setNoCorrection(e.target.checked)}
+                  onChange={(e) => {
+                    touchedRef.current.add('noCorrection');
+                    setNoCorrection(e.target.checked);
+                  }}
                   className="w-4 h-4 rounded border-border bg-canvas text-primary"
                 />
               </label>
@@ -508,7 +558,10 @@ export function NewJobPage() {
                 <input
                   type="checkbox"
                   checked={noSummary}
-                  onChange={(e) => setNoSummary(e.target.checked)}
+                  onChange={(e) => {
+                    touchedRef.current.add('noSummary');
+                    setNoSummary(e.target.checked);
+                  }}
                   className="w-4 h-4 rounded border-border bg-canvas text-primary"
                 />
               </label>

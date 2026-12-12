@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
-import { makeGlossaryStats, makeJob, makeSettingsLlm } from '../../../test/factories';
+import { makeGlossaryStats, makeJob, makePipelineSettings, makeSettingsLlm } from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
 
@@ -377,6 +377,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       let postCount = 0;
       let capturedFields: Record<string, string> = {};
       let capturedFileName = '';
+      let releasePost!: () => void;
+      const postGate = new Promise<void>((r) => {
+        releasePost = r;
+      });
 
       const createdJob = makeJob({
         job_id: 'job-created-999',
@@ -445,8 +449,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         ),
         http.post('/api/v1/jobs', async () => {
           postCount += 1;
-          // 稍微延遲回傳以測試防連點
-          await new Promise((r) => setTimeout(r, 30));
+          await postGate;
           return HttpResponse.json(
             { job_id: 'job-created-999', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
             { status: 202 },
@@ -500,6 +503,8 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       // 連點送出
       const submitBtn = screen.getByRole('button', { name: '建立任務' });
       await user.dblClick(submitBtn);
+      await waitFor(() => expect(postCount).toBe(1));
+      releasePost();
 
       expect(await screen.findByRole('heading', { name: '新建測試會議' })).toBeInTheDocument();
       fetchSpy.mockRestore();
@@ -605,6 +610,86 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(capturedFields.no_summary).toBe('true');
       expect(capturedFields.correction_llm).toBeUndefined();
       expect(capturedFields.summary_llm).toBeUndefined();
+    });
+
+    it('未手動修改選項時尊重 [pipeline] 預設，不強行在 FormData 送出寫死的 no_summary=false', async () => {
+      const user = userEvent.setup();
+      let capturedFields: Record<string, string> = {};
+
+      const originalFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input) === '/api/v1/jobs' && init?.method === 'POST' && init.body instanceof FormData) {
+          capturedFields = {};
+          for (const [k, v] of init.body.entries()) {
+            if (!(v instanceof File)) {
+              capturedFields[k] = String(v);
+            }
+          }
+        }
+        return originalFetch(input, init);
+      });
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              timing_engine: 'breeze',
+              effective_timing_engine: 'breeze',
+              language: 'en',
+              effective_language: 'en',
+              domain: '醫療',
+              no_summary: true,
+              effective_no_summary: true,
+              no_correction: true,
+              effective_no_correction: true,
+              docx: true,
+              effective_docx: true,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.post('/api/v1/jobs', () =>
+          HttpResponse.json(
+            { job_id: 'job-pl-default', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          ),
+        ),
+        http.get('/api/v1/jobs/job-pl-default', () =>
+          HttpResponse.json(
+            makeJob({ job_id: 'job-pl-default', title: '沿用管線預設', job_status: 'queued', available_files: [] }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      // UI 欄位應帶入 [pipeline] 預設值
+      await waitFor(() => {
+        expect((screen.getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('breeze');
+      });
+      expect((screen.getByLabelText('語言') as HTMLSelectElement).value).toBe('en');
+      expect((screen.getByLabelText('詞庫領域') as HTMLInputElement).value).toBe('醫療');
+      expect(screen.getByLabelText(/輸出 Word 文件/)).toBeChecked();
+      expect(screen.getByLabelText(/略過 LLM 校正/)).toBeChecked();
+      expect(screen.getByLabelText(/不產出會議總結/)).toBeChecked();
+
+      const fileInput = screen.getByLabelText('選擇 raw_asr.json 檔案') as HTMLInputElement;
+      const file = new File(['{"segments":[]}'], 'pl_raw_asr.json', {
+        type: 'application/json',
+      });
+      await user.upload(fileInput, file);
+
+      // 未改動任何欄位直接送出：FormData 不應強行覆寫 no_summary/no_correction/docx 等設定
+      await user.click(screen.getByRole('button', { name: '建立任務' }));
+      expect(await screen.findByRole('heading', { name: '沿用管線預設' })).toBeInTheDocument();
+      fetchSpy.mockRestore();
+
+      expect(capturedFields.no_summary).toBeUndefined();
+      expect(capturedFields.no_correction).toBeUndefined();
+      expect(capturedFields.docx).toBeUndefined();
+      expect(capturedFields.timing_engine).toBeUndefined();
+      expect(capturedFields.language).toBeUndefined();
+      expect(capturedFields.domain).toBeUndefined();
     });
   });
 

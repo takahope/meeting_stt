@@ -42,7 +42,7 @@ export function OneClickLayout() {
           <div className="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold">
             ST
           </div>
-          <span className="font-headline text-page-title text-text-main">會議記錄</span>
+          <span className="font-headline text-page-title text-text-main">會議轉錄</span>
         </Link>
 
         <div className="flex items-center gap-3">

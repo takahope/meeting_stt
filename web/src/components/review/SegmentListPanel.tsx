@@ -9,6 +9,7 @@ interface SegmentListPanelProps {
   selectedId: string;
   edits: Record<string, string>;
   doneSet: Set<string>;
+  timingEngine?: string | null;
   onSelect: (segId: string) => void;
   onToggleDone: (segId: string) => void;
 }
@@ -18,6 +19,7 @@ export function SegmentListPanel({
   selectedId,
   edits,
   doneSet,
+  timingEngine,
   onSelect,
   onToggleDone,
 }: SegmentListPanelProps) {
@@ -34,23 +36,23 @@ export function SegmentListPanel({
     let modified = 0;
     for (const seg of segments) {
       const id = String(seg.segment_id);
-      const initial = getInitialSegmentText(seg);
+      const initial = getInitialSegmentText(seg, timingEngine);
       const current = edits[id] ?? initial;
       if (!doneSet.has(id)) pending += 1;
       if (current !== initial) modified += 1;
     }
     return { all: segments.length, pending, modified };
-  }, [segments, edits, doneSet]);
+  }, [segments, edits, doneSet, timingEngine]);
 
   const filteredSegments = useMemo(() => {
     if (filter === 'all') return segments;
     return segments.filter((seg) => {
       const id = String(seg.segment_id);
       if (filter === 'pending') return !doneSet.has(id);
-      const initial = getInitialSegmentText(seg);
+      const initial = getInitialSegmentText(seg, timingEngine);
       return (edits[id] ?? initial) !== initial;
     });
-  }, [segments, filter, edits, doneSet]);
+  }, [segments, filter, edits, doneSet, timingEngine]);
 
   return (
     <section
@@ -112,7 +114,7 @@ export function SegmentListPanel({
         ) : (
           filteredSegments.map((seg) => {
             const segId = String(seg.segment_id);
-            const initialText = getInitialSegmentText(seg);
+            const initialText = getInitialSegmentText(seg, timingEngine);
             const currentText = edits[segId] ?? initialText;
             const isModified = currentText !== initialText;
             const isDone = doneSet.has(segId);

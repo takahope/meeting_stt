@@ -200,6 +200,10 @@ export function PipelineSettingsPage() {
   const providers = llmSettingsQuery.data?.providers ?? [];
   const privacy = llmSettingsQuery.data?.privacy ?? 'allow-cloud';
   const isLocalOnly = privacy === 'local-only';
+  const inheritedCorrectionLlm =
+    llmSettingsQuery.data?.correction_llm || llmSettingsQuery.data?.llm || null;
+  const inheritedSummaryLlm =
+    llmSettingsQuery.data?.summary_llm || llmSettingsQuery.data?.llm || null;
 
   const engineChoices = Array.from(
     new Set([...KNOWN_ENGINES, ...(data.effective_engines ?? []), ...form.engines]),
@@ -397,16 +401,21 @@ export function PipelineSettingsPage() {
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-ui-xs font-medium text-text-muted">領域（預設詞庫）</span>
-                <input
-                  type="text"
-                  value={form.domain}
-                  onChange={(e) => updateField('domain', e.target.value)}
-                  placeholder="例如：資安（留空不指定）"
-                  className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
-                />
-              </label>
+              <div className="flex flex-col gap-1">
+                <label className="flex flex-col gap-1">
+                  <span className="text-ui-xs font-medium text-text-muted">領域（預設詞庫）</span>
+                  <input
+                    type="text"
+                    value={form.domain}
+                    onChange={(e) => updateField('domain', e.target.value)}
+                    placeholder="例如：資安（留空不指定）"
+                    className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                  />
+                </label>
+                {data.domain == null ? (
+                  <p className="text-ui-xs text-text-muted">預設：不指定領域</p>
+                ) : null}
+              </div>
             </div>
           </section>
 
@@ -432,6 +441,13 @@ export function PipelineSettingsPage() {
                 providers={providers}
                 privacy={privacy}
                 emptyOptionLabel="（未指定／沿用 LLM 設定預設）"
+                hint={
+                  !form.correction_llm
+                    ? inheritedCorrectionLlm
+                      ? `目前繼承系統預設：${inheritedCorrectionLlm}`
+                      : '目前尚未設定頂層預設 LLM'
+                    : undefined
+                }
               />
 
               <LlmSpecSelect
@@ -441,6 +457,13 @@ export function PipelineSettingsPage() {
                 providers={providers}
                 privacy={privacy}
                 emptyOptionLabel="（未指定／沿用 LLM 設定預設）"
+                hint={
+                  !form.summary_llm
+                    ? inheritedSummaryLlm
+                      ? `目前繼承系統預設：${inheritedSummaryLlm}`
+                      : '目前尚未設定頂層預設 LLM'
+                    : undefined
+                }
               />
             </section>
 

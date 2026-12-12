@@ -390,4 +390,25 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(editor.value).toBe('VPN 雙因素認證下週一上線。');
   });
+
+  it('當 llm_corrected_text 為 null 且 timing_engine 為 breeze 時，預設帶入 breeze 原文而非排在前面的 cohere', async () => {
+    const user = userEvent.setup();
+    setupReviewHandlers(
+      makeSegmentsResponse(),
+      makeJob({
+        job_id: JOB_ID,
+        title: '資安週會',
+        request_params: { timing_engine: 'breeze', language: 'zh' },
+      }),
+    );
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const listSection = await screen.findByRole('region', { name: '段落清單' });
+    await user.click(within(listSection).getByRole('button', { name: /#2/ }));
+
+    const editor = screen.getByLabelText('定稿編輯內容') as HTMLTextAreaElement;
+    expect(editor.value).toBe('VPN 雙因素認證下週二上線。');
+    expect(screen.getByTestId('review-stats')).toHaveTextContent('0 段已修改');
+  });
 });

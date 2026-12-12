@@ -111,7 +111,7 @@ export function EvalResultsPanel({ result, isPending }: EvalResultsPanelProps) {
       {/* 狀態統計列 */}
       <div className="grid grid-cols-4 gap-3 tabular-nums" aria-label="量測狀態統計">
         <div className="rounded-md bg-surface border border-border px-3.5 py-2.5 flex flex-col gap-0.5">
-          <span className="text-ui-xs text-text-muted">正確稿字數</span>
+          <span className="text-ui-xs text-text-muted">正確稿字元數</span>
           <span className="font-mono text-ui-title text-text-main">
             {result.gold_chars.toLocaleString()}
             <span className="text-ui-xs text-text-muted font-ui ml-1">字</span>

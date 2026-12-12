@@ -62,9 +62,18 @@ export function clearReviewDraft(jobId: string): void {
   }
 }
 
-export function getInitialSegmentText(segment: Schemas['JobSegmentOut']): string {
+export function getInitialSegmentText(
+  segment: Schemas['JobSegmentOut'],
+  timingEngine?: string | null,
+): string {
   if (segment.llm_corrected_text !== null && segment.llm_corrected_text !== undefined) {
     return segment.llm_corrected_text;
+  }
+  if (timingEngine) {
+    const preferred = segment.engine_texts?.[timingEngine];
+    if (typeof preferred === 'string' && preferred.length > 0) {
+      return preferred;
+    }
   }
   for (const value of Object.values(segment.engine_texts ?? {})) {
     if (typeof value === 'string' && value.length > 0) {
@@ -76,10 +85,11 @@ export function getInitialSegmentText(segment: Schemas['JobSegmentOut']): string
 
 export function buildServerBaseline(
   segments: Schemas['JobSegmentOut'][],
+  timingEngine?: string | null,
 ): Record<string, string> {
   const baseline: Record<string, string> = {};
   for (const seg of segments) {
-    baseline[String(seg.segment_id)] = getInitialSegmentText(seg);
+    baseline[String(seg.segment_id)] = getInitialSegmentText(seg, timingEngine);
   }
   return baseline;
 }

@@ -1,10 +1,21 @@
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { makeGlossaryStats, makeJob, makeSystemStatus } from './factories';
+import { makeGlossaryStats, makeJob, makePipelineSettings, makeSystemStatus } from './factories';
 
 export const defaultHandlers = [
   http.get('/health', () => HttpResponse.json({ status: 'ok' })),
   http.get('/api/v1/system/status', () => HttpResponse.json(makeSystemStatus())),
+  http.get('/api/v1/settings/pipeline', () =>
+    HttpResponse.json(
+      makePipelineSettings({
+        domain: null,
+        docx: false,
+        effective_docx: false,
+        no_summary: false,
+        effective_no_summary: false,
+      }),
+    ),
+  ),
   http.get('/api/v1/jobs', () =>
     HttpResponse.json({
       jobs: [makeJob()],

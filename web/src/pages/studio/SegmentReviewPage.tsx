@@ -70,17 +70,24 @@ export function SegmentReviewPage() {
     enabled: Boolean(jobId),
   });
 
+  const job = jobQuery.data;
+  const pageTitle = job?.title || job?.output_stem || job?.audio_uri || jobId;
+  const timingEngine =
+    typeof job?.request_params?.timing_engine === 'string'
+      ? job.request_params.timing_engine
+      : null;
+
   const segments = useMemo(() => segmentsQuery.data?.segments ?? [], [segmentsQuery.data]);
   const doneSet = useMemo(() => new Set(doneIds), [doneIds]);
 
-  // 初次載入段落與草稿、檢查伺服器版本衝突
+  // 初次載入段落與草稿、檢查伺服器版本衝突（等待 job 載入完成以取得 timing_engine）
   useEffect(() => {
-    if (!jobId || !segmentsQuery.data) return;
+    if (!jobId || !segmentsQuery.data || jobQuery.isPending) return;
     if (initializedJobRef.current === jobId) return;
     initializedJobRef.current = jobId;
 
     const loadedSegments = segmentsQuery.data.segments;
-    const serverBaseline = buildServerBaseline(loadedSegments);
+    const serverBaseline = buildServerBaseline(loadedSegments, timingEngine);
     setBaseline(serverBaseline);
 
     if (loadedSegments.length > 0) {
@@ -106,7 +113,7 @@ export function SegmentReviewPage() {
     setDoneIds(existing.doneIds);
     setLastSavedAt(existing.updatedAt);
     setConflictDraft(null);
-  }, [jobId, segmentsQuery.data]);
+  }, [jobId, segmentsQuery.data, jobQuery.isPending, timingEngine]);
 
   const persistDraft = useCallback(
     (nextEdits: Record<string, string>, nextDoneIds: string[], nextBaseline: Record<string, string>) => {
@@ -148,7 +155,9 @@ export function SegmentReviewPage() {
   );
   const currentSegment = currentIndex >= 0 ? segments[currentIndex] : segments[0];
   const currentSegId = currentSegment ? String(currentSegment.segment_id) : '';
-  const currentInitialText = currentSegment ? getInitialSegmentText(currentSegment) : '';
+  const currentInitialText = currentSegment
+    ? getInitialSegmentText(currentSegment, timingEngine)
+    : '';
   const currentText = currentSegId ? (edits[currentSegId] ?? currentInitialText) : '';
   const currentIsModified = currentSegId ? currentText !== currentInitialText : false;
 
@@ -156,14 +165,14 @@ export function SegmentReviewPage() {
     const changed: Record<string, string> = {};
     for (const seg of segments) {
       const segId = String(seg.segment_id);
-      const initial = getInitialSegmentText(seg);
+      const initial = getInitialSegmentText(seg, timingEngine);
       const current = edits[segId] ?? initial;
       if (current !== initial) {
         changed[segId] = current;
       }
     }
     return changed;
-  }, [segments, edits]);
+  }, [segments, edits, timingEngine]);
 
   const modifiedCount = Object.keys(changedSegments).length;
   const doneCount = useMemo(
@@ -347,13 +356,6 @@ export function SegmentReviewPage() {
     submitMutation.mutate({ segments: changedSegments });
   };
 
-  const job = jobQuery.data;
-  const pageTitle = job?.title || job?.output_stem || job?.audio_uri || jobId;
-  const timingEngine =
-    typeof job?.request_params?.timing_engine === 'string'
-      ? job.request_params.timing_engine
-      : null;
-
   if (jobQuery.isLoading || segmentsQuery.isLoading) {
     return (
       <div className="p-8 flex items-center justify-center min-h-[400px]">
@@ -493,6 +495,7 @@ export function SegmentReviewPage() {
             selectedId={currentSegId}
             edits={edits}
             doneSet={doneSet}
+            timingEngine={timingEngine}
             onSelect={handleSelectSegment}
             onToggleDone={handleToggleDone}
           />

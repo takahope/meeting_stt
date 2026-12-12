@@ -1,6 +1,6 @@
 import { Badge, type BadgeTone } from './Badge';
 
-const JOB_STATUS_META: Record<string, { label: string; tone: BadgeTone; pulse?: boolean }> = {
+export const JOB_STATUS_META: Record<string, { label: string; tone: BadgeTone; pulse?: boolean }> = {
   queued: { label: '排隊中', tone: 'neutral' },
   running: { label: '處理中', tone: 'primary', pulse: true },
   llm_done: { label: '已完成', tone: 'success' },

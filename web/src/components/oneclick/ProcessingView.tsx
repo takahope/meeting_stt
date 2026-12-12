@@ -68,7 +68,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
               className="inline-flex items-center gap-1 text-ui-sm text-text-muted hover:text-text-main w-fit"
             >
               <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              <span>會議記錄</span>
+              <span>會議轉錄</span>
             </Link>
             <div className="flex items-center gap-3 flex-wrap">
               <h1 className="font-headline text-page-title text-text-main truncate">{titleName}</h1>

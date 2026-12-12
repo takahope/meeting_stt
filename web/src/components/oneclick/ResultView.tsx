@@ -3,12 +3,13 @@ import { ArrowLeft, Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import { Link } from 'react-router-dom';
-import { ApiError, apiRequest, buildAuthHeaders, type Schemas } from '../../api/client';
+import { ApiError, apiRequest, type Schemas } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import { Button } from '../ui/Button';
 import { Spinner } from '../ui/Spinner';
 import { StatusBadge } from '../ui/StatusBadge';
 import {
+  downloadJobFile,
   extractSpeakerLabelsFromTranscript,
   formatCreatedAt,
   formatDuration,
@@ -67,20 +68,6 @@ const MARKDOWN_COMPONENTS: Components = {
     </a>
   ),
 };
-
-function extractFilenameFromDisposition(header: string | null, fallback: string): string {
-  if (!header) return fallback;
-  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
-  if (utf8Match?.[1]) {
-    try {
-      return decodeURIComponent(utf8Match[1]);
-    } catch {
-      return fallback;
-    }
-  }
-  const plainMatch = /filename="([^"]+)"/i.exec(header);
-  return plainMatch?.[1] || fallback;
-}
 
 export function ResultView({ job }: ResultViewProps) {
   const queryClient = useQueryClient();
@@ -242,39 +229,11 @@ export function ResultView({ job }: ResultViewProps) {
     if (downloadingKind) return;
     setDownloadingKind(kind);
     try {
-      const resp = await fetch(
-        `/api/v1/jobs/${encodeURIComponent(job.job_id)}/files/${kind}?download=true`,
-        { headers: buildAuthHeaders() },
-      );
-      if (!resp.ok) {
-        let detail = `下載失敗（HTTP ${resp.status}）`;
-        try {
-          const data = (await resp.json()) as { detail?: unknown };
-          if (typeof data?.detail === 'string' && data.detail.trim()) {
-            detail = data.detail;
-          }
-        } catch {
-          // 忽略非 JSON 回應
-        }
-        pushToast({ variant: 'error', title: detail });
-        return;
-      }
-
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
       const baseStem = job.output_stem || getJobDisplayName(job) || job.job_id;
-      const filename = extractFilenameFromDisposition(
-        resp.headers.get('content-disposition'),
-        `${baseStem}${suffix}`,
-      );
-
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
+      await downloadJobFile(job.job_id, kind, `${baseStem}${suffix}`);
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.detail : '下載失敗，請稍後再試';
+      pushToast({ variant: 'error', title: detail });
     } finally {
       setDownloadingKind(null);
     }
@@ -316,7 +275,7 @@ export function ResultView({ job }: ResultViewProps) {
               className="text-text-muted hover:text-text-main inline-flex items-center gap-1 text-ui-sm shrink-0"
             >
               <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              <span>會議記錄</span>
+              <span>會議轉錄</span>
             </Link>
             <span className="text-border" aria-hidden="true">
               /
