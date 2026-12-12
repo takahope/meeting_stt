@@ -118,6 +118,8 @@ test.describe('Playwright E2E 冒煙測試（打真實 meeting serve）', () => 
         env: {
           ...process.env,
           MEETING_E2E_FAKE_TRANSCRIBE: FIXTURE_PATH,
+          // 隔離 secrets，避免 E2E 讀寫使用者真實的 ~/.config/meeting-stt/secrets.toml
+          MEETING_SECRETS_PATH: path.join(tmpDir, 'secrets.toml'),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
