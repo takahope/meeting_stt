@@ -1,0 +1,799 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Schemas } from '../../../api/client';
+import {
+  makePipelineSettings,
+  makeSettingsLlm,
+  makeSystemStatus,
+} from '../../../test/factories';
+import { server } from '../../../test/msw';
+import { renderAppAt } from '../../../test/render';
+
+function makeCloudProvider(
+  overrides: Partial<Schemas['ProviderOut']> = {},
+): Schemas['ProviderOut'] {
+  return {
+    name: 'litellm-cloud',
+    kind: 'openai-compat',
+    base_url: 'https://llm.example.com/v1',
+    model: 'gpt-4o-mini',
+    locality: null,
+    effective_locality: 'cloud',
+    api_key_set: true,
+    api_key_masked: 'sk-…a3f',
+    api_key_env: null,
+    model_path: null,
+    correction_thinking: null,
+    summary_thinking: null,
+    idle_timeout_min: null,
+    extra_args: null,
+    ...overrides,
+  };
+}
+
+function makeLlamaProvider(
+  overrides: Partial<Schemas['ProviderOut']> = {},
+): Schemas['ProviderOut'] {
+  return {
+    name: 'qwen4',
+    kind: 'llama-server',
+    base_url: null,
+    model: 'default',
+    locality: null,
+    effective_locality: 'local',
+    api_key_set: false,
+    api_key_masked: null,
+    api_key_env: null,
+    model_path: '/models/qwen4.gguf',
+    correction_thinking: false,
+    summary_thinking: true,
+    idle_timeout_min: 10,
+    extra_args: ['--ctx-size', '32768'],
+    ...overrides,
+  };
+}
+
+describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('LLM 設定頁 (/studio/settings/llm)', () => {
+    it('顯示設定檔清單、預設模型與 llama-server 即時狀態；local-only 時雲端選項 disabled', async () => {
+      const user = userEvent.setup();
+      const settingsData = makeSettingsLlm({
+        privacy: 'local-only',
+        llm: 'profile:lmstudio',
+        correction_llm: 'profile:qwen4',
+        summary_llm: 'profile:qwen4',
+        providers: [
+          makeSettingsLlm().providers![0],
+          makeLlamaProvider(),
+          makeCloudProvider(),
+        ],
+      });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(settingsData)),
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(
+            makeSystemStatus({
+              llm: [
+                {
+                  name: 'correction_llm',
+                  spec: 'profile:qwen4',
+                  kind: 'llama-server',
+                  locality: 'local',
+                  state: 'idle',
+                  model_path: '/models/qwen4.gguf',
+                  port: 51234,
+                  rss_mb: 12288,
+                  idle_remaining_sec: 372,
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      expect(await screen.findByRole('heading', { name: 'LLM 設定' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'qwen4' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'litellm-cloud' })).toBeInTheDocument();
+      expect(screen.getByText('雲端 · 已鎖定')).toBeInTheDocument();
+
+      // 預設 LLM 下拉選單：local-only 時雲端選項不可選
+      const summarySelect = screen.getByLabelText('預設總結 LLM（summary_llm）');
+      const cloudProfileOpt = within(summarySelect).getByRole('option', {
+        name: /litellm-cloud/,
+      }) as HTMLOptionElement;
+      const agyOpt = within(summarySelect).getByRole('option', {
+        name: /agy/,
+      }) as HTMLOptionElement;
+      const localProfileOpt = within(summarySelect).getByRole('option', {
+        name: /lmstudio/,
+      }) as HTMLOptionElement;
+
+      expect(cloudProfileOpt.disabled).toBe(true);
+      expect(agyOpt.disabled).toBe(true);
+      expect(localProfileOpt.disabled).toBe(false);
+
+      // 切換為「允許雲端」後，雲端選項可選
+      await user.click(screen.getByRole('button', { name: '允許雲端' }));
+      expect(cloudProfileOpt.disabled).toBe(false);
+      expect(agyOpt.disabled).toBe(false);
+
+      // 點擊 qwen4 顯示 llama-server 欄位與即時狀態
+      await user.click(screen.getByRole('button', { name: 'qwen4' }));
+      expect(screen.getByDisplayValue('/models/qwen4.gguf')).toBeInTheDocument();
+      expect(screen.getByText('51234')).toBeInTheDocument();
+      expect(screen.getByText('6:12 後關閉')).toBeInTheDocument();
+      expect(screen.getByText(/12\.0 GB/)).toBeInTheDocument();
+    });
+
+    it('絕對不可把 effective_locality 回寫成 locality：自動判定維持送 null，明確覆寫才送 local/cloud', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Schemas['PutSettingsLlmRequest'] | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                },
+              ],
+            }),
+          ),
+        ),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          capturedPut = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          return HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'https://remote.example.com/v1',
+                  model: 'qwen3-14b',
+                  locality: capturedPut.providers?.[0]?.locality ?? null,
+                  effective_locality:
+                    capturedPut.providers?.[0]?.locality ?? 'cloud',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                },
+              ],
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      await user.click(await screen.findByRole('button', { name: 'lmstudio' }));
+
+      // 確認「連線位置覆寫」初始為空（自動），不是 'local'
+      const localitySelect = screen.getByLabelText(
+        /連線位置覆寫/,
+      ) as HTMLSelectElement;
+      expect(localitySelect.value).toBe('');
+
+      // 修改 base_url 成遠端網址，不碰 locality，儲存後 locality 必須仍為 null
+      const baseUrlInput = screen.getByLabelText('Base URL');
+      await user.clear(baseUrlInput);
+      await user.type(baseUrlInput, 'https://remote.example.com/v1');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      await waitFor(() => expect(capturedPut).not.toBeNull());
+      expect(capturedPut!.providers![0].locality).toBeNull();
+      expect(capturedPut!.providers![0]).not.toHaveProperty('effective_locality');
+
+      // 再明確選擇「本機（local）」並儲存，此時才送 locality: 'local'
+      await user.selectOptions(screen.getByLabelText(/連線位置覆寫/), 'local');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      await waitFor(() => expect(capturedPut!.providers![0].locality).toBe('local'));
+    });
+
+    it('api_key 三種狀態：不變時省略、清除金鑰送空字串、輸入新值送新字串', async () => {
+      const user = userEvent.setup();
+      const putPayloads: Schemas['PutSettingsLlmRequest'][] = [];
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              llm: 'profile:litellm-cloud',
+              correction_llm: 'profile:litellm-cloud',
+              summary_llm: 'profile:litellm-cloud',
+              providers: [makeCloudProvider()],
+            }),
+          ),
+        ),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          const body = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          putPayloads.push(body);
+          const sent = body.providers![0];
+          return HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              llm: 'profile:litellm-cloud',
+              correction_llm: 'profile:litellm-cloud',
+              summary_llm: 'profile:litellm-cloud',
+              providers: [
+                makeCloudProvider({
+                  model: sent.model,
+                  api_key_set: sent.api_key === '' ? false : true,
+                  api_key_masked:
+                    sent.api_key === ''
+                      ? null
+                      : sent.api_key
+                        ? 'sk-…999'
+                        : 'sk-…a3f',
+                }),
+              ],
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      await user.click(await screen.findByRole('button', { name: 'litellm-cloud' }));
+      const drawer = screen.getByRole('complementary', { name: /編輯連線設定檔/ });
+      expect(within(drawer).getByText('sk-…a3f')).toBeInTheDocument();
+
+      // 1) 未改金鑰直接儲存 → api_key 必須省略
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(1));
+      expect('api_key' in putPayloads[0].providers![0]).toBe(false);
+
+      // 2) 點「清除金鑰」儲存 → api_key 必須為 ""
+      await user.click(screen.getByRole('button', { name: '清除金鑰' }));
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(2));
+      expect(putPayloads[1].providers![0].api_key).toBe('');
+
+      // 3) 輸入新金鑰儲存 → api_key 必須為新值
+      const keyInput = screen.getByLabelText('新 API 金鑰');
+      await user.type(keyInput, 'sk-new-secret-999');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(3));
+      expect(putPayloads[2].providers![0].api_key).toBe('sk-new-secret-999');
+    });
+
+    it('支援從範本新增、測試連線填入 models 下拉選單、以及新增 llama-server（含 extra_args）', async () => {
+      const user = userEvent.setup();
+      const testBodies: Schemas['TestConnectionRequest'][] = [];
+      const putPayloads: Schemas['PutSettingsLlmRequest'][] = [];
+
+      let currentSettings = makeSettingsLlm({ privacy: 'allow-cloud', providers: [] });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(currentSettings)),
+        http.post('/api/v1/settings/llm/test', async ({ request }) => {
+          const body = (await request.json()) as Schemas['TestConnectionRequest'];
+          testBodies.push(body);
+          return HttpResponse.json({
+            ok: true,
+            models: ['qwen3:14b', 'gemma3:27b'],
+            latency_ms: 42.3,
+            locality: 'local',
+            error: null,
+          } satisfies Schemas['TestConnectionResponse']);
+        }),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          const body = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          putPayloads.push(body);
+          currentSettings = makeSettingsLlm({
+            privacy: body.privacy ?? 'allow-cloud',
+            providers: (body.providers ?? []).map((p) => ({
+              name: p.name,
+              kind: p.kind,
+              base_url: p.base_url ?? null,
+              model: p.model ?? 'default',
+              locality: p.locality ?? null,
+              effective_locality: p.locality ?? 'local',
+              api_key_set: Boolean(p.api_key),
+              api_key_masked: p.api_key ? 'sk-…new' : null,
+              api_key_env: p.api_key_env ?? null,
+              model_path: p.model_path ?? null,
+              correction_thinking: p.correction_thinking ?? false,
+              summary_thinking: p.summary_thinking ?? true,
+              idle_timeout_min: p.idle_timeout_min ?? 10,
+              extra_args: p.extra_args ?? [],
+            })),
+          });
+          return HttpResponse.json(currentSettings);
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      // 從範本新增 Ollama
+      await user.click(await screen.findByRole('button', { name: '從範本新增' }));
+      await user.click(screen.getByRole('menuitem', { name: /Ollama/ }));
+
+      expect(screen.getByDisplayValue('ollama')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('http://localhost:11434/v1')).toBeInTheDocument();
+
+      // 測試連線（草稿）
+      await user.click(screen.getByRole('button', { name: '測試連線' }));
+      expect(await screen.findByText(/連線成功（偵測到 2 個模型）/)).toBeInTheDocument();
+      expect(screen.getByText('42 ms')).toBeInTheDocument();
+      expect(testBodies[0]).toEqual({
+        base_url: 'http://localhost:11434/v1',
+        model: 'default',
+        api_key: null,
+      });
+
+      // 從回傳的 models 下拉選取模型
+      await user.selectOptions(
+        screen.getByLabelText('從測試結果選擇模型'),
+        'qwen3:14b',
+      );
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      await waitFor(() => expect(putPayloads).toHaveLength(1));
+      expect(putPayloads[0].providers![0]).toMatchObject({
+        name: 'ollama',
+        kind: 'openai-compat',
+        base_url: 'http://localhost:11434/v1',
+        model: 'qwen3:14b',
+        locality: null,
+      });
+
+      // 已存設定檔測試連線走 { name }
+      await user.click(screen.getByRole('button', { name: '測試連線' }));
+      await waitFor(() => expect(testBodies).toHaveLength(2));
+      expect(testBodies[1]).toEqual({ name: 'ollama' });
+
+      // 新增 llama-server 設定檔
+      await user.click(screen.getByRole('button', { name: '新增 llama-server' }));
+      const nameInput = screen.getByLabelText(/設定檔名稱/);
+      await user.clear(nameInput);
+      await user.type(nameInput, 'qwen4-local');
+      await user.type(
+        screen.getByLabelText(/model_path/),
+        '/models/qwen4-35b.gguf',
+      );
+      await user.click(screen.getByLabelText('融合校正思考模式')); // false -> true
+      const timeoutInput = screen.getByLabelText('閒置逾時（分鐘）');
+      await user.clear(timeoutInput);
+      await user.type(timeoutInput, '15');
+      await user.type(
+        screen.getByLabelText(/extra_args/),
+        '--ctx-size, 32768\n--flash-attn',
+      );
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      await waitFor(() => expect(putPayloads).toHaveLength(2));
+      const llamaSent = putPayloads[1].providers!.find((p) => p.name === 'qwen4-local');
+      expect(llamaSent).toMatchObject({
+        name: 'qwen4-local',
+        kind: 'llama-server',
+        model_path: '/models/qwen4-35b.gguf',
+        correction_thinking: true,
+        summary_thinking: true,
+        idle_timeout_min: 15,
+        extra_args: ['--ctx-size', '32768', '--flash-attn'],
+      });
+    });
+
+    it('PUT /api/v1/settings/llm 回 409 時顯示顯眼手動修正警告，不彈 toast 且絕不自動重試', async () => {
+      const user = userEvent.setup();
+      let putCount = 0;
+
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.put('/api/v1/settings/llm', () => {
+          putCount += 1;
+          return HttpResponse.json(
+            { detail: '現有設定檔無法解析，已拒絕寫入以免覆蓋：line 12 語法錯誤' },
+            { status: 409 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      await user.click(await screen.findByRole('button', { name: '儲存全域設定' }));
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText(/line 12 語法錯誤/)).toBeInTheDocument();
+      expect(within(alert).getByText(/請手動修正設定檔後重新載入/)).toBeInTheDocument();
+      expect(putCount).toBe(1);
+    });
+
+    it('測試連線失敗顯示 error 訊息；刪除設定檔會自清單移除並清除參照它的預設值', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Schemas['PutSettingsLlmRequest'] | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              llm: 'profile:lmstudio',
+              correction_llm: 'profile:lmstudio',
+              summary_llm: 'agy',
+            }),
+          ),
+        ),
+        http.post('/api/v1/settings/llm/test', () =>
+          HttpResponse.json({
+            ok: false,
+            models: [],
+            latency_ms: 15,
+            locality: 'local',
+            error: '無法連線至 http://localhost:1234/v1',
+          } satisfies Schemas['TestConnectionResponse']),
+        ),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          capturedPut = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          return HttpResponse.json(
+            makeSettingsLlm({
+              privacy: capturedPut.privacy ?? 'allow-cloud',
+              llm: capturedPut.llm ?? null,
+              correction_llm: capturedPut.correction_llm ?? null,
+              summary_llm: capturedPut.summary_llm ?? null,
+              providers: [],
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      await user.click(await screen.findByRole('button', { name: 'lmstudio' }));
+      await user.click(screen.getByRole('button', { name: '測試連線' }));
+      expect(await screen.findByText('無法連線至 http://localhost:1234/v1')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: '刪除' }));
+      await user.click(await screen.findByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => expect(capturedPut).not.toBeNull());
+      expect(capturedPut!.providers).toEqual([]);
+      expect(capturedPut!.llm).toBeNull();
+      expect(capturedPut!.correction_llm).toBeNull();
+      expect(capturedPut!.summary_llm).toBe('agy');
+    });
+  });
+
+  describe('流程設定頁 (/studio/settings/pipeline)', () => {
+    it('以 effective_* 展開值為預設並僅送出使用者實際改過的欄位（PATCH 語意）；local-only 停用雲端選項', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              engines: null,
+              timing_engine: null,
+              diarization: null,
+              engine_concurrency: null,
+              language: null,
+              domain: '資安',
+              correction_llm: 'profile:lmstudio',
+              summary_llm: null,
+              no_summary: null,
+              no_correction: null,
+              docx: null,
+              effective_engines: ['cohere', 'breeze', 'qwen3'],
+              effective_timing_engine: 'cohere',
+              effective_diarization: 'nemotron3',
+              effective_engine_concurrency: 3,
+              effective_language: 'zh',
+              effective_no_summary: true,
+              effective_no_correction: false,
+              effective_docx: false,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [makeSettingsLlm().providers![0], makeCloudProvider()],
+            }),
+          ),
+        ),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          capturedPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            makePipelineSettings({
+              language: (capturedPut.language as string) ?? 'zh',
+              docx: (capturedPut.docx as boolean) ?? false,
+              domain: 'domain' in capturedPut ? (capturedPut.domain as string | null) : '資安',
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      expect(await screen.findByRole('heading', { name: '流程設定' })).toBeInTheDocument();
+
+      // 預設顯示 effective_* 值
+      const langSelect = screen.getByLabelText(/語言/) as HTMLSelectElement;
+      expect(langSelect.value).toBe('zh');
+      const docxCheckbox = screen.getByLabelText(/輸出 Word 文件/) as HTMLInputElement;
+      expect(docxCheckbox.checked).toBe(false);
+
+      // local-only 時 LLM 下拉選單的雲端選項 disabled
+      const summarySelect = screen.getByLabelText('會議總結 LLM（summary_llm）');
+      const cloudOpt = within(summarySelect).getByRole('option', {
+        name: /litellm-cloud/,
+      }) as HTMLOptionElement;
+      expect(cloudOpt.disabled).toBe(true);
+
+      // 只修改 language 與 docx
+      await user.selectOptions(langSelect, 'en');
+      await user.click(docxCheckbox);
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+
+      await waitFor(() => expect(capturedPut).not.toBeNull());
+      // PATCH 語意：只能包含改過的欄位，沒改的欄位絕對不能出現
+      expect(capturedPut).toEqual({
+        language: 'en',
+        docx: true,
+      });
+    });
+
+    it('清空 domain 時送出 { domain: null }；PUT 回 409 時顯示手動修正警告且不重試', async () => {
+      const user = userEvent.setup();
+      let putCount = 0;
+      let lastPut: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(makePipelineSettings({ domain: '資安' })),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          putCount += 1;
+          lastPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            { detail: 'config.toml 無法解析' },
+            { status: 409 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const domainInput = await screen.findByLabelText('領域（預設詞庫）');
+      await user.clear(domainInput);
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+
+      await waitFor(() => expect(putCount).toBe(1));
+      expect(lastPut).toEqual({ domain: null });
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText(/config\.toml 無法解析/)).toBeInTheDocument();
+      expect(within(alert).getByText(/請手動修正設定檔後重新載入/)).toBeInTheDocument();
+      expect(putCount).toBe(1);
+    });
+  });
+
+  describe('系統狀態頁 (/studio/system)', () => {
+    it('完整顯示系統各項狀態，並從 spec 抽出設定檔名稱呼叫 stop / warmup 與自動輪詢', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+      let statusCallCount = 0;
+      let currentState: 'stopped' | 'loading' | 'ready' = 'stopped';
+      const calledUrls: string[] = [];
+
+      const buildStatus = (): Schemas['SystemStatusResponse'] =>
+        makeSystemStatus({
+          ready: currentState === 'loading' ? 'yellow' : 'green',
+          reasons:
+            currentState === 'loading'
+              ? ['LLM correction_llm 正在載入模型']
+              : [],
+          platform: {
+            is_macos: true,
+            mac_extras_ok: false,
+            missing: ['qwen3-asr-mlx'],
+          },
+          engines: [
+            { name: 'cohere', importable: true, model_cached: true },
+            { name: 'breeze', importable: true, model_cached: false },
+          ],
+          diarization: {
+            name: 'nemotron3',
+            importable: true,
+            model_cached: true,
+          },
+          glossary: {
+            configured: true,
+            ok: true,
+            domain: '資安',
+            term_count: 256,
+            error: null,
+          },
+          queue: {
+            queued: 0,
+            running_job_id: null,
+          },
+          disk: { free_bytes: 200 * 1024 * 1024 * 1024 },
+          memory: {
+            total_bytes: 128 * 1024 * 1024 * 1024,
+            used_bytes: 64 * 1024 * 1024 * 1024,
+          },
+          llm: [
+            {
+              name: 'correction_llm',
+              spec: 'profile:qwen4',
+              kind: 'llama-server',
+              locality: 'local',
+              state: currentState,
+              model_path: '/models/qwen4.gguf',
+              port: currentState === 'ready' ? 51234 : null,
+              rss_mb: currentState === 'ready' ? 16384 : null,
+              idle_remaining_sec: currentState === 'ready' ? 580 : null,
+            },
+          ],
+        });
+
+      server.use(
+        http.get('/api/v1/system/status', () => {
+          statusCallCount += 1;
+          return HttpResponse.json(buildStatus());
+        }),
+        http.post('/api/v1/system/llm/:name/warmup', ({ params }) => {
+          calledUrls.push(`warmup:${String(params.name)}`);
+          currentState = 'loading';
+          return HttpResponse.json(
+            { name: String(params.name), state: 'loading', ok: true },
+            { status: 202 },
+          );
+        }),
+        http.post('/api/v1/system/llm/:name/stop', ({ params }) => {
+          calledUrls.push(`stop:${String(params.name)}`);
+          currentState = 'stopped';
+          return HttpResponse.json({
+            name: String(params.name),
+            state: 'stopped',
+            ok: true,
+          });
+        }),
+      );
+
+      renderAppAt(['/studio/system']);
+
+      expect(await screen.findByRole('heading', { name: '系統狀態' })).toBeInTheDocument();
+      // 驗證完整顯示各區塊
+      expect(screen.getByText(/缺少元件：qwen3-asr-mlx/)).toBeInTheDocument();
+      expect(screen.getByText('cohere')).toBeInTheDocument();
+      expect(screen.getByText('尚未快取')).toBeInTheDocument();
+      expect(screen.getByText('nemotron3')).toBeInTheDocument();
+      expect(screen.getByText('256 個標準詞')).toBeInTheDocument();
+      expect(screen.getByText('200 GB')).toBeInTheDocument();
+      expect(screen.getByText('64.0 GB / 128 GB')).toBeInTheDocument();
+      expect(screen.getByText('已使用 50%')).toBeInTheDocument();
+
+      // 停止狀態時，「立即關閉」應停用，「預先載入」可用
+      const stopBtn = screen.getByRole('button', { name: '立即關閉' });
+      const warmupBtn = screen.getByRole('button', { name: '預先載入' });
+      expect(stopBtn).toBeDisabled();
+      expect(warmupBtn).toBeEnabled();
+
+      // 點「預先載入」：必須抽出 qwen4（非 correction_llm），並開始輪詢
+      await user.click(warmupBtn);
+      await waitFor(() => expect(calledUrls).toContain('warmup:qwen4'));
+      expect(await screen.findByText('載入中')).toBeInTheDocument();
+
+      // 後端進入 ready，下一次輪詢取得 ready 後應停止輪詢
+      currentState = 'ready';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+
+      expect(await screen.findByText('就緒')).toBeInTheDocument();
+      expect(screen.getByText('51234')).toBeInTheDocument();
+      expect(screen.getByText('9:40 後關閉')).toBeInTheDocument();
+
+      const settledCount = statusCallCount;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      // 模型已就緒且無排隊任務 → 輪詢應已停止
+      expect(statusCallCount).toBe(settledCount);
+
+      // 點「立即關閉」：呼叫 /system/llm/qwen4/stop
+      await user.click(screen.getByRole('button', { name: '立即關閉' }));
+      await waitFor(() => expect(calledUrls).toContain('stop:qwen4'));
+      expect(await screen.findByText('未啟動')).toBeInTheDocument();
+    });
+
+    it('佇列有排隊或執行中任務時啟動輪詢，排隊清空後自動停止', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let calls = 0;
+      let queueActive = true;
+
+      server.use(
+        http.get('/api/v1/system/status', () => {
+          calls += 1;
+          return HttpResponse.json(
+            makeSystemStatus({
+              ready: queueActive ? 'yellow' : 'green',
+              reasons: queueActive ? ['任務 job-999 正在執行中'] : [],
+              queue: queueActive
+                ? { queued: 1, running_job_id: 'job-999' }
+                : { queued: 0, running_job_id: null },
+              llm: [],
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/system']);
+
+      expect(await screen.findByText('job-999')).toBeInTheDocument();
+      const afterInit = calls;
+
+      // 輪詢觸發
+      queueActive = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+
+      await waitFor(() => expect(screen.getByText('目前無執行中任務')).toBeInTheDocument());
+      const settledCalls = calls;
+      expect(settledCalls).toBeGreaterThan(afterInit);
+
+      // 任務結束後停止輪詢
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(calls).toBe(settledCalls);
+    });
+
+    it('ready 為 red 且詞庫連線失敗時顯示錯誤訊息與原因清單', async () => {
+      server.use(
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(
+            makeSystemStatus({
+              ready: 'red',
+              reasons: ['詞庫已設定但無法連線：connection refused'],
+              glossary: {
+                configured: true,
+                ok: false,
+                domain: '資安',
+                term_count: null,
+                error: 'connection refused',
+              },
+              llm: [],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/system']);
+
+      expect(await screen.findByText('部分必要元件未就緒，請檢視下方原因')).toBeInTheDocument();
+      expect(screen.getByText('詞庫已設定但無法連線：connection refused')).toBeInTheDocument();
+      expect(screen.getByText('連線異常')).toBeInTheDocument();
+      expect(screen.getByText('connection refused')).toBeInTheDocument();
+    });
+  });
+});

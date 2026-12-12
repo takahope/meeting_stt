@@ -1,7 +1,511 @@
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Cloud, Lock, RotateCcw, Save } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
+import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
+import { Badge } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Spinner } from '../../components/ui/Spinner';
+import { useToast } from '../../context/ToastContext';
+
+const KNOWN_ENGINES = ['cohere', 'breeze', 'qwen3'] as const;
+const KNOWN_DIARIZATIONS = ['nemotron3', 'pyannote-3.1'] as const;
+const LANGUAGE_OPTIONS = [
+  { value: 'zh', label: '繁體中文 (zh)' },
+  { value: 'en', label: 'English (en)' },
+  { value: 'ja', label: '日本語 (ja)' },
+  { value: 'auto', label: '自動偵測 (auto)' },
+] as const;
+
+interface PipelineFormState {
+  engines: string[];
+  timing_engine: string;
+  diarization: string;
+  engine_concurrency: string;
+  language: string;
+  domain: string;
+  correction_llm: string;
+  summary_llm: string;
+  docx: boolean;
+  no_correction: boolean;
+  no_summary: boolean;
+}
+
+type PipelineFieldKey = keyof PipelineFormState;
+
+function buildInitialForm(data: Schemas['PipelineSettingsOut']): PipelineFormState {
+  return {
+    engines: data.engines ?? data.effective_engines ?? ['cohere', 'breeze', 'qwen3'],
+    timing_engine: data.timing_engine ?? data.effective_timing_engine,
+    diarization: data.diarization ?? data.effective_diarization,
+    engine_concurrency: String(data.engine_concurrency ?? data.effective_engine_concurrency),
+    language: data.language ?? data.effective_language,
+    domain: data.domain ?? '',
+    correction_llm: data.correction_llm ?? '',
+    summary_llm: data.summary_llm ?? '',
+    docx: data.docx ?? data.effective_docx,
+    no_correction: data.no_correction ?? data.effective_no_correction,
+    no_summary: data.no_summary ?? data.effective_no_summary,
+  };
+}
+
 export function PipelineSettingsPage() {
+  const queryClient = useQueryClient();
+  const { pushToast } = useToast();
+
+  const pipelineQuery = useQuery({
+    queryKey: ['settings', 'pipeline'],
+    queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
+  });
+
+  const llmSettingsQuery = useQuery({
+    queryKey: ['settings', 'llm'],
+    queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
+  });
+
+  const [form, setForm] = useState<PipelineFormState | null>(null);
+  const [dirtyFields, setDirtyFields] = useState<Set<PipelineFieldKey>>(() => new Set());
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [conflictDetail, setConflictDetail] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pipelineQuery.data) return;
+    setForm(buildInitialForm(pipelineQuery.data));
+    setDirtyFields(new Set());
+    setValidationError(null);
+  }, [pipelineQuery.data]);
+
+  const saveMutation = useMutation({
+    mutationFn: (payload: Schemas['PutPipelineSettingsRequest']) =>
+      apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline', {
+        method: 'PUT',
+        body: payload,
+        silentStatuses: [409],
+      }),
+    onSuccess: (updated) => {
+      setConflictDetail(null);
+      setValidationError(null);
+      queryClient.setQueryData(['settings', 'pipeline'], updated);
+      setForm(buildInitialForm(updated));
+      setDirtyFields(new Set());
+      pushToast({ variant: 'success', title: '流程設定已儲存' });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictDetail(err.detail);
+      }
+    },
+  });
+
+  const updateField = <K extends PipelineFieldKey>(key: K, value: PipelineFormState[K]) => {
+    setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setDirtyFields((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const handleToggleEngine = (engine: string) => {
+    if (!form) return;
+    const exists = form.engines.includes(engine);
+    const nextEngines = exists
+      ? form.engines.filter((e) => e !== engine)
+      : [...form.engines, engine];
+    updateField('engines', nextEngines);
+  };
+
+  const handleReset = () => {
+    if (!pipelineQuery.data) return;
+    setForm(buildInitialForm(pipelineQuery.data));
+    setDirtyFields(new Set());
+    setValidationError(null);
+  };
+
+  const handleReload = () => {
+    setConflictDetail(null);
+    setValidationError(null);
+    void pipelineQuery.refetch();
+    void llmSettingsQuery.refetch();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form || dirtyFields.size === 0) return;
+    setValidationError(null);
+
+    if (dirtyFields.has('engines') && form.engines.length === 0) {
+      setValidationError('至少須啟用一個 ASR 引擎');
+      return;
+    }
+
+    if (dirtyFields.has('engine_concurrency')) {
+      const n = Number(form.engine_concurrency);
+      if (!Number.isInteger(n) || n <= 0) {
+        setValidationError('並行數須為大於 0 的整數');
+        return;
+      }
+    }
+
+    // 只送出使用者實際改過的欄位（PATCH 語意）
+    const payload: Schemas['PutPipelineSettingsRequest'] = {};
+    if (dirtyFields.has('engines')) payload.engines = form.engines;
+    if (dirtyFields.has('timing_engine')) payload.timing_engine = form.timing_engine || null;
+    if (dirtyFields.has('diarization')) payload.diarization = form.diarization || null;
+    if (dirtyFields.has('engine_concurrency')) {
+      payload.engine_concurrency = Number(form.engine_concurrency);
+    }
+    if (dirtyFields.has('language')) payload.language = form.language || null;
+    if (dirtyFields.has('domain')) payload.domain = form.domain.trim() || null;
+    if (dirtyFields.has('correction_llm')) payload.correction_llm = form.correction_llm || null;
+    if (dirtyFields.has('summary_llm')) payload.summary_llm = form.summary_llm || null;
+    if (dirtyFields.has('no_summary')) payload.no_summary = form.no_summary;
+    if (dirtyFields.has('no_correction')) payload.no_correction = form.no_correction;
+    if (dirtyFields.has('docx')) payload.docx = form.docx;
+
+    void saveMutation.mutate(payload);
+  };
+
+  if (pipelineQuery.isError) {
+    return (
+      <div className="p-6 flex flex-col gap-4">
+        <h1 className="text-page-title text-text-main">流程設定</h1>
+        <EmptyState
+          title="無法載入流程設定"
+          description={
+            pipelineQuery.error instanceof Error ? pipelineQuery.error.message : '發生未知錯誤'
+          }
+          action={
+            <Button variant="secondary" onClick={handleReload}>
+              重新嘗試
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (pipelineQuery.isPending || llmSettingsQuery.isPending || !pipelineQuery.data || !form) {
+    return (
+      <div className="p-6">
+        <Spinner label="載入流程設定中…" />
+      </div>
+    );
+  }
+
+  const data = pipelineQuery.data;
+  const providers = llmSettingsQuery.data?.providers ?? [];
+  const privacy = llmSettingsQuery.data?.privacy ?? 'allow-cloud';
+  const isLocalOnly = privacy === 'local-only';
+
+  const engineChoices = Array.from(
+    new Set([...KNOWN_ENGINES, ...(data.effective_engines ?? []), ...form.engines]),
+  );
+  const timingChoices = Array.from(
+    new Set([...KNOWN_ENGINES, ...form.engines, form.timing_engine].filter(Boolean)),
+  );
+  const diarizationChoices = Array.from(
+    new Set([...KNOWN_DIARIZATIONS, data.effective_diarization, form.diarization].filter(Boolean)),
+  );
+  const hasCustomLanguage =
+    Boolean(form.language) && !LANGUAGE_OPTIONS.some((opt) => opt.value === form.language);
+
   return (
-    <div className="p-6">
-      <h1 className="text-page-title text-text-main">流程設定</h1>
-    </div>
+    <form onSubmit={handleSubmit} className="min-h-full flex flex-col">
+      {/* 頁首 */}
+      <header className="min-h-12 shrink-0 bg-surface border-b border-border px-5 py-2 flex items-center justify-between gap-4 flex-wrap">
+        <div className="flex items-center gap-3 flex-wrap">
+          <h1 className="text-page-title text-text-main">流程設定</h1>
+          <span className="px-2 py-0.5 rounded bg-primary-soft text-primary-accent text-ui-xs">
+            一鍵首頁與 CLI <code className="font-mono">meeting transcribe</code> 皆使用此設定
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <Link to="/studio/settings/llm" title="前往 LLM 設定切換隱私模式">
+            <Badge tone={isLocalOnly ? 'success' : 'cloud'}>
+              {isLocalOnly ? (
+                <Lock className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <Cloud className="w-3 h-3" aria-hidden="true" />
+              )}
+              <span>隱私模式：{isLocalOnly ? '僅限本機' : '允許雲端'}</span>
+            </Badge>
+          </Link>
+
+          {dirtyFields.size > 0 ? (
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={handleReset}
+              disabled={saveMutation.isPending}
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>重設變更</span>
+            </Button>
+          ) : null}
+
+          <Button
+            type="submit"
+            variant="primary"
+            size="md"
+            disabled={dirtyFields.size === 0 || saveMutation.isPending}
+          >
+            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{saveMutation.isPending ? '儲存中…' : '儲存'}</span>
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+        {conflictDetail ? (
+          <ConfigConflictAlert
+            detail={conflictDetail}
+            onReload={handleReload}
+            reloading={pipelineQuery.isFetching}
+          />
+        ) : null}
+
+        {validationError ? (
+          <div
+            role="alert"
+            className="rounded-md border border-danger/60 bg-danger-soft px-4 py-2.5 text-ui-sm text-danger"
+          >
+            {validationError}
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          {/* 左欄：ASR 與說話者辨識 */}
+          <section
+            className="rounded-md bg-surface border border-border p-4 flex flex-col gap-4"
+            aria-label="語音辨識（ASR）與時間軸"
+          >
+            <h2 className="text-ui-md font-semibold text-text-main">
+              1. 語音辨識（ASR）與時間軸
+            </h2>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  啟用的 ASR 引擎（多引擎融合）
+                </span>
+                {data.engines == null ? (
+                  <span className="text-ui-xs text-text-muted">
+                    預設：{data.effective_engines?.join(', ')}
+                  </span>
+                ) : null}
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                {engineChoices.map((eng) => {
+                  const checked = form.engines.includes(eng);
+                  return (
+                    <label
+                      key={eng}
+                      className="flex items-center gap-2 px-3 py-2 rounded-md bg-canvas border border-border cursor-pointer hover:bg-surface-hover"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleEngine(eng)}
+                        className="rounded border-border bg-surface text-primary focus:ring-primary w-4 h-4"
+                      />
+                      <span className="font-mono text-ui-sm text-text-main">{eng}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  Timing Engine（時間軸基準）
+                  {data.timing_engine == null ? ` · 預設 ${data.effective_timing_engine}` : ''}
+                </span>
+                <select
+                  value={form.timing_engine}
+                  onChange={(e) => updateField('timing_engine', e.target.value)}
+                  className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                >
+                  {timingChoices.map((eng) => (
+                    <option key={eng} value={eng}>
+                      {eng}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  說話者辨識（diarization）
+                  {data.diarization == null ? ` · 預設 ${data.effective_diarization}` : ''}
+                </span>
+                <select
+                  value={form.diarization}
+                  onChange={(e) => updateField('diarization', e.target.value)}
+                  className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                >
+                  {diarizationChoices.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  並行數
+                  {data.engine_concurrency == null
+                    ? ` · 預設 ${data.effective_engine_concurrency}`
+                    : ''}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={form.engine_concurrency}
+                  onChange={(e) => updateField('engine_concurrency', e.target.value)}
+                  className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  語言
+                  {data.language == null ? ` · 預設 ${data.effective_language}` : ''}
+                </span>
+                <select
+                  value={form.language}
+                  onChange={(e) => updateField('language', e.target.value)}
+                  className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                >
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {hasCustomLanguage ? (
+                    <option value={form.language}>{form.language}</option>
+                  ) : null}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-ui-xs font-medium text-text-muted">領域（預設詞庫）</span>
+                <input
+                  type="text"
+                  value={form.domain}
+                  onChange={(e) => updateField('domain', e.target.value)}
+                  placeholder="例如：資安（留空不指定）"
+                  className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* 右欄：LLM 指派與輸出開關 */}
+          <div className="flex flex-col gap-5">
+            <section
+              className="rounded-md bg-surface border border-border p-4 flex flex-col gap-3.5"
+              aria-label="融合校正與會議總結 LLM"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-ui-md font-semibold text-text-main">
+                  2. 融合校正與會議總結 LLM
+                </h2>
+                {isLocalOnly ? (
+                  <span className="text-ui-xs text-text-muted">僅限本機模式：雲端選項已停用</span>
+                ) : null}
+              </div>
+
+              <LlmSpecSelect
+                label="融合校正 LLM（correction_llm）"
+                value={form.correction_llm}
+                onChange={(val) => updateField('correction_llm', val)}
+                providers={providers}
+                privacy={privacy}
+                emptyOptionLabel="（未指定／沿用 LLM 設定預設）"
+              />
+
+              <LlmSpecSelect
+                label="會議總結 LLM（summary_llm）"
+                value={form.summary_llm}
+                onChange={(val) => updateField('summary_llm', val)}
+                providers={providers}
+                privacy={privacy}
+                emptyOptionLabel="（未指定／沿用 LLM 設定預設）"
+              />
+            </section>
+
+            <section
+              className="rounded-md bg-surface border border-border p-4 flex flex-col gap-2.5"
+              aria-label="預設輸出與流程開關"
+            >
+              <h2 className="text-ui-md font-semibold text-text-main mb-0.5">
+                3. 預設輸出與流程開關
+              </h2>
+
+              <label className="flex items-center justify-between py-1 cursor-pointer">
+                <span className="text-ui-sm text-text-main">
+                  輸出 Word 文件（.docx）
+                  {data.docx == null ? (
+                    <span className="text-ui-xs text-text-muted ml-2">
+                      預設：{data.effective_docx ? '開啟' : '關閉'}
+                    </span>
+                  ) : null}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={form.docx}
+                  onChange={(e) => updateField('docx', e.target.checked)}
+                  className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between py-1 cursor-pointer border-t border-border pt-2">
+                <span className="text-ui-sm text-text-main">
+                  不校正（略過 LLM 融合校正）
+                  {data.no_correction == null ? (
+                    <span className="text-ui-xs text-text-muted ml-2">
+                      預設：{data.effective_no_correction ? '開啟' : '關閉'}
+                    </span>
+                  ) : null}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={form.no_correction}
+                  onChange={(e) => updateField('no_correction', e.target.checked)}
+                  className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between py-1 cursor-pointer border-t border-border pt-2">
+                <span className="text-ui-sm text-text-main">
+                  不產總結
+                  {data.no_summary == null ? (
+                    <span className="text-ui-xs text-text-muted ml-2">
+                      預設：{data.effective_no_summary ? '開啟' : '關閉'}
+                    </span>
+                  ) : null}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={form.no_summary}
+                  onChange={(e) => updateField('no_summary', e.target.checked)}
+                  className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
+                />
+              </label>
+            </section>
+          </div>
+        </div>
+      </div>
+    </form>
   );
 }
