@@ -318,6 +318,7 @@ class JobRepo(ABC):
         *,
         status: str | None = None,
         domain_tag: str | None = None,
+        kind: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -326,6 +327,7 @@ class JobRepo(ABC):
         Args:
             status:     選填任務狀態篩選。
             domain_tag: 選填領域標籤篩選。
+            kind:       選填任務來源類型篩選（``recording`` 或 ``raw_asr``）。
             limit:      分頁筆數上限（預設 50）。
             offset:     分頁位移量（預設 0）。
 
@@ -1520,6 +1522,7 @@ class _SqliteJobRepo(JobRepo):
         *,
         status: str | None = None,
         domain_tag: str | None = None,
+        kind: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -1531,6 +1534,9 @@ class _SqliteJobRepo(JobRepo):
         if domain_tag is not None:
             clauses.append("domain_tag=?")
             params.append(domain_tag)
+        if kind is not None:
+            clauses.append("kind=?")
+            params.append(kind)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         total: int = self._conn.execute(
             f"SELECT COUNT(*) FROM transcription_jobs {where}",

@@ -1113,6 +1113,17 @@
             ],
             "title": "Output Stem"
           },
+          "queue_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Position"
+          },
           "raw_asr_path": {
             "anyOf": [
               {
@@ -3589,6 +3600,28 @@
                 }
               ],
               "title": "Domain"
+            }
+          },
+          {
+            "description": "依任務來源類型篩選（recording 或 raw_asr）",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "recording",
+                    "raw_asr"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "依任務來源類型篩選（recording 或 raw_asr）",
+              "title": "Kind"
             }
           },
           {

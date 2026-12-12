@@ -105,32 +105,90 @@ def create_app(
     # ── 背景工作佇列（單一 FIFO daemon thread）──────────────────────────────
     _job_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
-    # ── 佇列狀態追蹤（供 ticket 44 系統狀態端點使用）────────────────────────
+    # ── 佇列狀態追蹤（供 ticket 44 系統狀態端點與 ticket 48 queue_position 使用）──
     _running_job_id: list[str | None] = [None]   # 目前正在執行的任務 ID
-    _queue_pending: list[int] = [0]               # 佇列中等待的任務數
+    _queued_job_ids: list[str] = []              # 佇列中等待的任務 ID（依 FIFO 順序）
     _queue_lock = threading.Lock()
 
-    def _enqueue_job(task: Callable[[], None]) -> None:
-        """將任務放入佇列（或在注入的 executor 中同步執行）。"""
-        if job_executor is not None:
-            job_executor(task)
-        else:
-            with _queue_lock:
-                _queue_pending[0] += 1
-            _job_queue.put(task)
-
     def _make_tracked_task(job_id_str: str, inner: Callable[[], None]) -> Callable[[], None]:
-        """包裝任務以追蹤執行中的 job_id。"""
+        """包裝任務以追蹤執行中的 job_id 與排隊順位。"""
         def _wrapper() -> None:
             with _queue_lock:
                 _running_job_id[0] = job_id_str
-                _queue_pending[0] = max(0, _queue_pending[0] - 1)
+                if job_id_str in _queued_job_ids:
+                    _queued_job_ids.remove(job_id_str)
             try:
                 inner()
             finally:
                 with _queue_lock:
                     _running_job_id[0] = None
         return _wrapper
+
+    def _enqueue_job(job_id_str: str, inner: Callable[[], None]) -> None:
+        """將任務放入佇列（或在注入的 executor 中執行），並記錄佇列順序。"""
+        tracked = _make_tracked_task(job_id_str, inner)
+        with _queue_lock:
+            _queued_job_ids.append(job_id_str)
+        if job_executor is not None:
+            try:
+                job_executor(tracked)
+            except Exception:
+                with _queue_lock:
+                    if job_id_str in _queued_job_ids:
+                        _queued_job_ids.remove(job_id_str)
+                raise
+        else:
+            _job_queue.put(tracked)
+
+    # ── E2E 測試模式（明確 opt-in；未設定時行為完全不變）──────────────────
+    e2e_fake_raw_asr_str = os.environ.get("MEETING_E2E_FAKE_TRANSCRIBE", "").strip()
+    e2e_fake_raw_asr_path: Path | None = (
+        Path(e2e_fake_raw_asr_str) if e2e_fake_raw_asr_str else None
+    )
+    if e2e_fake_raw_asr_path is not None:
+        print(
+            f"[warning] 已啟用 E2E 測試模式（MEETING_E2E_FAKE_TRANSCRIBE={e2e_fake_raw_asr_path}）：錄音將使用假轉錄",
+            file=sys.stderr,
+        )
+
+    def _effective_mac_env_check() -> "tuple[bool, list[str]]":
+        if mac_env_check_fn is not None:
+            return mac_env_check_fn()
+        if e2e_fake_raw_asr_path is not None:
+            return True, []
+        return _default_mac_env_check()
+
+    def _e2e_fake_transcribe(
+        *,
+        audio_path: Path,
+        output_dir: Path,
+        engines: "list[str] | None" = None,
+        diarization: "str | None" = None,
+        language: "str | None" = None,
+        engine_concurrency: int = 3,
+        glossary_url: "str | None" = None,
+        domain: str = "資安",
+        progress: "Callable[..., None] | None" = None,
+    ) -> Path:
+        assert e2e_fake_raw_asr_path is not None
+        if not e2e_fake_raw_asr_path.is_file():
+            raise FileNotFoundError(
+                f"MEETING_E2E_FAKE_TRANSCRIBE 指定的檔案不存在：{e2e_fake_raw_asr_path}"
+            )
+        if progress is not None:
+            progress("transcribing", 1, 1)
+            progress("diarizing", 1, 1)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        dest = output_dir / f"{audio_path.stem}_raw_asr.json"
+        shutil.copyfile(e2e_fake_raw_asr_path, dest)
+        return dest
+
+    def _effective_transcribe() -> "Callable[..., Path]":
+        if transcribe_fn is not None:
+            return transcribe_fn
+        if e2e_fake_raw_asr_path is not None:
+            return _e2e_fake_transcribe
+        return _default_transcribe()
 
     if job_executor is None:
         def _bg_worker() -> None:
@@ -188,6 +246,8 @@ def create_app(
         stage_progress: dict[str, Any] | None = None
         stage_started_at: str | None = None
         llm_loading: bool = False
+        # ticket 48 新增欄位
+        queue_position: int | None = None
 
     class JobListResponse(BaseModel):
         """任務列表回應模型。"""
@@ -855,7 +915,7 @@ def create_app(
         def _task() -> None:
             _run_job_task(job_id, import_request, j_url)
 
-        _enqueue_job(_make_tracked_task(job_id, _task))
+        _enqueue_job(job_id, _task)
 
         return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
 
@@ -1176,7 +1236,7 @@ def create_app(
             _rerun_domain = dom
 
             def _rerun_pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
-                _rerun_import_request.raw_asr_path = (transcribe_fn or _default_transcribe())(
+                _rerun_import_request.raw_asr_path = _effective_transcribe()(
                     audio_path=_rerun_audio,
                     output_dir=new_base_dir,
                     engines=_rerun_engines,
@@ -1193,7 +1253,7 @@ def create_app(
         def _task() -> None:
             _run_job_task(new_job_id, import_request, j_url, pre_import_fn=rerun_pre_fn)
 
-        _enqueue_job(_make_tracked_task(new_job_id, _task))
+        _enqueue_job(new_job_id, _task)
 
         return CreateJobAcceptedResponse(job_id=new_job_id, job_status="queued")
 
@@ -1233,8 +1293,7 @@ def create_app(
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
         # ── macOS / mac extras 環境檢查（同步 503，不留任何副作用）────────
-        _check_fn = mac_env_check_fn if mac_env_check_fn is not None else _default_mac_env_check
-        env_ok, env_missing = _check_fn()
+        env_ok, env_missing = _effective_mac_env_check()
         if not env_ok:
             raise HTTPException(
                 status_code=503,
@@ -1487,7 +1546,7 @@ def create_app(
 
         def _pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
             """錄音 → raw_asr.json（與 CLI meeting transcribe 共用 transcribe_recording）。"""
-            import_request.raw_asr_path = (transcribe_fn or _default_transcribe())(
+            import_request.raw_asr_path = _effective_transcribe()(
                 audio_path=audio_dest,
                 output_dir=job_dir,
                 engines=effective_engines,
@@ -1502,7 +1561,7 @@ def create_app(
         def _task() -> None:
             _run_job_task(job_id, import_request, j_url, pre_import_fn=_pre_transcribe)
 
-        _enqueue_job(_make_tracked_task(job_id, _task))
+        _enqueue_job(job_id, _task)
 
         return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
 
@@ -1560,8 +1619,15 @@ def create_app(
 
     # ── GET /api/v1/jobs ──────────────────────────────────────────────────
 
-    def _with_live_llm_loading(job: dict[str, Any]) -> dict[str, Any]:
-        """即時判斷 llm_loading：任務在校正或總結階段，且所用的常駐 llama-server 正在載入。"""
+    def _with_live_job_fields(job: dict[str, Any]) -> dict[str, Any]:
+        """附加即時執行狀態：llm_loading 與 queue_position（queued 時為 0-based 順位，否則 null）。"""
+        job["queue_position"] = None
+        if job.get("job_status") == "queued":
+            jid = job.get("job_id")
+            with _queue_lock:
+                if jid in _queued_job_ids:
+                    job["queue_position"] = _queued_job_ids.index(jid)
+
         job["llm_loading"] = False
         stage = job.get("stage")
         if llama_manager is None or job.get("job_status") != "running" or stage not in (
@@ -1593,6 +1659,7 @@ def create_app(
     def list_jobs(
         status: str | None = None,
         domain: str | None = None,
+        kind: Literal["recording", "raw_asr"] | None = Query(None, description="依任務來源類型篩選（recording 或 raw_asr）"),
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
         _auth: None = Depends(_check_auth),
@@ -1606,6 +1673,7 @@ def create_app(
             rows, total = j_repo.list_jobs(
                 status=status_filter,
                 domain_tag=domain_filter,
+                kind=kind,
                 limit=limit,
                 offset=offset,
             )
@@ -1613,7 +1681,7 @@ def create_app(
             _close_quietly(j_repo)
 
         return JobListResponse(
-            jobs=[JobOut(**_with_live_llm_loading(_sanitize_job(r))) for r in rows],
+            jobs=[JobOut(**_with_live_job_fields(_sanitize_job(r))) for r in rows],
             total=total,
             limit=limit,
             offset=offset,
@@ -1637,7 +1705,7 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-        return JobOut(**_with_live_llm_loading(_sanitize_job(record)))
+        return JobOut(**_with_live_job_fields(_sanitize_job(record)))
 
     # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
 
@@ -3653,8 +3721,7 @@ def create_app(
         dom = _effective_domain(cfg)
 
         # ── 平台 ──────────────────────────────────────────────────────────
-        _check_fn = mac_env_check_fn if mac_env_check_fn is not None else _default_mac_env_check
-        env_ok, env_missing = _check_fn()
+        env_ok, env_missing = _effective_mac_env_check()
         platform_st = {
             "is_macos": sys.platform == "darwin",
             "mac_extras_ok": env_ok,
@@ -3755,7 +3822,7 @@ def create_app(
 
         # ── 佇列 ──────────────────────────────────────────────────────────
         with _queue_lock:
-            queue_queued = _queue_pending[0]
+            queue_queued = len(_queued_job_ids)
             queue_running = _running_job_id[0]
 
         # ── 磁碟 ──────────────────────────────────────────────────────────
@@ -3778,14 +3845,17 @@ def create_app(
             is_red = True
             reasons.append(f"macOS 環境未就緒：缺少 {', '.join(env_missing)}")
 
-        for eng in engines_out:
-            if not eng["importable"]:
-                is_red = True
-                reasons.append(f"ASR 引擎 {eng['name']} 無法匯入")
+        if e2e_fake_raw_asr_path is None:
+            for eng in engines_out:
+                if not eng["importable"]:
+                    is_red = True
+                    reasons.append(f"ASR 引擎 {eng['name']} 無法匯入")
 
-        if not diarization_out["importable"]:
-            is_red = True
-            reasons.append(f"說話者辨識後端 {diarization_name} 無法匯入")
+            if not diarization_out["importable"]:
+                is_red = True
+                reasons.append(f"說話者辨識後端 {diarization_name} 無法匯入")
+        else:
+            reasons.append("已啟用 E2E 測試模式（錄音將使用假轉錄）")
 
         if g_url and not glossary_out["ok"]:
             is_red = True

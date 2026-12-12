@@ -526,10 +526,10 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | 方法 | 路徑 | 用途 |
 |---|---|---|
 | `GET` | `/health` | 健康檢查（唯一免認證端點） |
-| `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`limit`、`offset`，含 `available_files` 且遮蔽敏感內容） |
+| `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`kind`（`recording` \| `raw_asr`）、`limit`、`offset`，含 `available_files`、`queue_position` 且遮蔽敏感內容） |
 | `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（非同步，回傳 202；支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
 | `POST` | `/api/v1/recordings` | 上傳音訊檔（.m4a/.mp3/.mp4/.wav）建立錄音任務（非同步，回傳 202；僅限 macOS；ffprobe 無法解碼時同步回 400；磁碟不足時回 507） |
-| `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容；含 `result_summary`、`error_message`、`started_at`、`finished_at`、`warnings`、`request_params`、`stage`、`stage_progress`、`llm_loading`） |
+| `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容；含 `result_summary`、`error_message`、`started_at`、`finished_at`、`warnings`、`request_params`、`stage`、`stage_progress`、`llm_loading`、`queue_position`） |
 | `POST` | `/api/v1/jobs/{job_id}/rerun` | 以相同參數重新排隊建立新任務（回傳 202；404 任務不存在，409 仍在等待中或無建單參數） |
 | `DELETE` | `/api/v1/jobs/{job_id}/audio` | 刪除錄音任務所保留的原始音訊（釋放磁碟空間；404 任務不存在，409 任務仍在進行中） |
 | `GET` | `/api/v1/jobs/{job_id}/files/{kind}` | 白名單產物線上預覽（預設 `inline`）或下載（`?download=true`）；`kind` 限 `srt`、`transcript`、`ensemble_report`、`summary`、`raw_asr`、`transcript_docx`、`ensemble_report_docx`、`summary_docx` |
@@ -552,7 +552,7 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `GET` | `/api/v1/settings/pipeline` | 讀取 `[pipeline]` 區段的流程設定（engines、timing_engine、diarization、engine_concurrency、language、domain、correction_llm、summary_llm、no_summary、no_correction、docx） |
 | `PUT` | `/api/v1/settings/pipeline` | 原子寫入流程設定（保留其他設定；local-only 下拒絕雲端 LLM；engine_concurrency ≥ 1） |
 | `PUT` | `/api/v1/jobs/{job_id}/speakers` | 更新說話者顯示名稱並重新匯出逐字稿、SRT（如原有 docx 也一併重新產生）；不重跑 ASR／LLM；未知標籤回 400，任務仍在執行中回 409 |
-| `GET` | `/api/v1/system/status` | 系統狀態總覽（ready: green/yellow/red、平台、各引擎可用性與模型快取狀態、diarization、LLM 設定檔狀態、佇列、磁碟與記憶體）；所有檢查不載入模型，結果快取 5 秒 |
+| `GET` | `/api/v1/system/status` | 系統狀態總覽（ready: green/yellow/red、平台、各引擎可用性與模型快取狀態、diarization、LLM 設定檔狀態、佇列、磁碟與記憶體）；所有檢查不載入模型，結果快取 5 秒。設定 `MEETING_E2E_FAKE_TRANSCRIBE=<raw_asr.json>` 時啟用 E2E 測試模式（跳過 mac／引擎檢查並於 `reasons` 與 stderr 標示） |
 | `POST` | `/api/v1/system/llm/{name}/stop` | 停止指定 llama-server 設定檔的常駐程序（非 llama-server kind 回 400，未啟動 manager 回 503） |
 | `POST` | `/api/v1/system/llm/{name}/warmup` | 在背景預熱指定 llama-server 設定檔（202 立即回傳，不阻塞請求） |
 
