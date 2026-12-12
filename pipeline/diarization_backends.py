@@ -24,6 +24,9 @@ from typing import Protocol, runtime_checkable
 from pipeline.models import SpeakerTurn
 
 
+NEMOTRON3_MODEL_ID = "nvidia/Nemotron-3-Diarization"
+
+
 @runtime_checkable
 class DiarizationBackend(Protocol):
     """說話者辨識後端介面。
@@ -92,9 +95,9 @@ def _nemotron3_mac_diarize(
 
     M0 呼叫片段（docs/notes/2026-12-10-m0-mac-engine-findings.md 附錄）：
     ```python
-    processor = AutoProcessor.from_pretrained("nvidia/Nemotron-3-Diarization")
+    processor = AutoProcessor.from_pretrained(NEMOTRON3_MODEL_ID)
     model = AutoModelForAudioFrameClassification.from_pretrained(
-        "nvidia/Nemotron-3-Diarization", dtype=torch.float32
+        NEMOTRON3_MODEL_ID, dtype=torch.float32
     ).to("mps")
     inputs = processor(audio_arr, sampling_rate=sr, return_tensors="pt").to("mps")
     logits = model(**inputs).logits
@@ -107,7 +110,7 @@ def _nemotron3_mac_diarize(
     import torch  # noqa: PLC0415
     from transformers import AutoModelForAudioFrameClassification, AutoProcessor  # noqa: PLC0415
 
-    model_id = "nvidia/Nemotron-3-Diarization"
+    model_id = NEMOTRON3_MODEL_ID
     processor = None
     model = None
     try:
@@ -276,7 +279,7 @@ class _Nemotron3CudaBackend:
         from pipeline.engines.cuda._gpu_profile import get_gpu_profile  # noqa: PLC0415
 
         profile = get_gpu_profile()
-        model_id = "nvidia/Nemotron-3-Diarization"
+        model_id = NEMOTRON3_MODEL_ID
         processor = None
         model = None
         inputs = None

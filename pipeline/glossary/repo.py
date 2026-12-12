@@ -524,6 +524,15 @@ class JobRepo(ABC):
         """
 
     @abstractmethod
+    def update_request_params(self, job_id: str, request_params_json: str) -> None:
+        """更新 request_params 欄位（例如說話者改名後同步 speakers 字串）。
+
+        Args:
+            job_id:               任務 ID。
+            request_params_json:  新的 request_params JSON 字串。
+        """
+
+    @abstractmethod
     def close(self) -> None:
         """關閉連線。"""
 
@@ -1491,6 +1500,13 @@ class _SqliteJobRepo(JobRepo):
                 """,
                 (stage, progress_json, 1 if llm_loading else 0, job_id),
             )
+        self._conn.commit()
+
+    def update_request_params(self, job_id: str, request_params_json: str) -> None:
+        self._conn.execute(
+            "UPDATE transcription_jobs SET request_params=? WHERE job_id=?",
+            (request_params_json, job_id),
+        )
         self._conn.commit()
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:

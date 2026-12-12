@@ -470,6 +470,68 @@
         "title": "DeleteAliasResponse",
         "type": "object"
       },
+      "DiarizationStatus": {
+        "description": "說話者辨識狀態。",
+        "properties": {
+          "importable": {
+            "title": "Importable",
+            "type": "boolean"
+          },
+          "model_cached": {
+            "title": "Model Cached",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "importable",
+          "model_cached"
+        ],
+        "title": "DiarizationStatus",
+        "type": "object"
+      },
+      "DiskStatusOut": {
+        "description": "磁碟狀態。",
+        "properties": {
+          "free_bytes": {
+            "title": "Free Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "free_bytes"
+        ],
+        "title": "DiskStatusOut",
+        "type": "object"
+      },
+      "EngineStatus": {
+        "description": "ASR 引擎狀態。",
+        "properties": {
+          "importable": {
+            "title": "Importable",
+            "type": "boolean"
+          },
+          "model_cached": {
+            "title": "Model Cached",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "importable",
+          "model_cached"
+        ],
+        "title": "EngineStatus",
+        "type": "object"
+      },
       "EvalStageOut": {
         "description": "評測報告單一階段結果。",
         "properties": {
@@ -609,6 +671,58 @@
           "domains"
         ],
         "title": "GlossaryStatsResponse",
+        "type": "object"
+      },
+      "GlossaryStatus": {
+        "description": "詞庫狀態。",
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "term_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Count"
+          }
+        },
+        "required": [
+          "configured",
+          "ok"
+        ],
+        "title": "GlossaryStatus",
         "type": "object"
       },
       "GlossaryTermOut": {
@@ -1351,6 +1465,133 @@
         "title": "LearnSkippedChangeOut",
         "type": "object"
       },
+      "LlmActionResponse": {
+        "description": "llm stop / warmup 動作回應模型。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "ok"
+        ],
+        "title": "LlmActionResponse",
+        "type": "object"
+      },
+      "LlmProviderStatus": {
+        "description": "LLM Provider 狀態。",
+        "properties": {
+          "idle_remaining_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idle Remaining Sec"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "title": "Locality",
+            "type": "string"
+          },
+          "model_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Path"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "rss_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rss Mb"
+          },
+          "spec": {
+            "title": "Spec",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "required": [
+          "name",
+          "spec",
+          "kind",
+          "locality"
+        ],
+        "title": "LlmProviderStatus",
+        "type": "object"
+      },
+      "MemoryStatusOut": {
+        "description": "記憶體狀態。",
+        "properties": {
+          "total_bytes": {
+            "title": "Total Bytes",
+            "type": "integer"
+          },
+          "used_bytes": {
+            "title": "Used Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_bytes",
+          "used_bytes"
+        ],
+        "title": "MemoryStatusOut",
+        "type": "object"
+      },
       "MissedTermOut": {
         "description": "評測報告漏詞項目。",
         "properties": {
@@ -1554,6 +1795,33 @@
           }
         },
         "title": "PipelineSettingsOut",
+        "type": "object"
+      },
+      "PlatformStatus": {
+        "description": "平台環境狀態。",
+        "properties": {
+          "is_macos": {
+            "title": "Is Macos",
+            "type": "boolean"
+          },
+          "mac_extras_ok": {
+            "title": "Mac Extras Ok",
+            "type": "boolean"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          }
+        },
+        "required": [
+          "is_macos",
+          "mac_extras_ok",
+          "missing"
+        ],
+        "title": "PlatformStatus",
         "type": "object"
       },
       "ProviderOut": {
@@ -2092,6 +2360,61 @@
         "title": "PutSettingsLlmRequest",
         "type": "object"
       },
+      "PutSpeakersResponse": {
+        "description": "PUT /api/v1/jobs/{id}/speakers 回應模型。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "re_exported_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Re Exported Kinds",
+            "type": "array"
+          },
+          "speakers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Speakers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "job_id",
+          "speakers",
+          "re_exported_kinds"
+        ],
+        "title": "PutSpeakersResponse",
+        "type": "object"
+      },
+      "QueueStatusOut": {
+        "description": "任務佇列狀態。",
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "running_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Job Id"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "QueueStatusOut",
+        "type": "object"
+      },
       "RevokeAliasPreviewItem": {
         "description": "批次撤銷試算別名明細模型。",
         "properties": {
@@ -2347,6 +2670,69 @@
           "base_url"
         ],
         "title": "SettingsPresetOut",
+        "type": "object"
+      },
+      "SystemStatusResponse": {
+        "description": "GET /api/v1/system/status 回應模型。",
+        "properties": {
+          "diarization": {
+            "$ref": "#/components/schemas/DiarizationStatus"
+          },
+          "disk": {
+            "$ref": "#/components/schemas/DiskStatusOut"
+          },
+          "engines": {
+            "items": {
+              "$ref": "#/components/schemas/EngineStatus"
+            },
+            "title": "Engines",
+            "type": "array"
+          },
+          "glossary": {
+            "$ref": "#/components/schemas/GlossaryStatus"
+          },
+          "llm": {
+            "items": {
+              "$ref": "#/components/schemas/LlmProviderStatus"
+            },
+            "title": "Llm",
+            "type": "array"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryStatusOut"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/PlatformStatus"
+          },
+          "queue": {
+            "$ref": "#/components/schemas/QueueStatusOut"
+          },
+          "ready": {
+            "description": "green | yellow | red",
+            "title": "Ready",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ready",
+          "reasons",
+          "platform",
+          "engines",
+          "diarization",
+          "llm",
+          "glossary",
+          "queue",
+          "disk",
+          "memory"
+        ],
+        "title": "SystemStatusResponse",
         "type": "object"
       },
       "TestConnectionRequest": {
@@ -3797,6 +4183,77 @@
         "summary": "Get Job Segments"
       }
     },
+    "/api/v1/jobs/{job_id}/speakers": {
+      "put": {
+        "description": "更新說話者顯示名稱並重新匯出逐字稿、字幕與（原本有產出的）docx。\n\n不重跑 ASR 或 LLM，不重新產生會議總結。\n任務狀態為 ``human_reviewed`` 時使用人工定稿文字；否則使用 LLM 校正版。\n會議總結中的說話者名稱**不自動替換**。\n\nReturns:\n    ``{job_id, speakers, re_exported_kinds}``",
+        "operationId": "put_job_speakers_api_v1_jobs__job_id__speakers_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutSpeakersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "說話者標籤不存在於任務中"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "任務仍在等待/執行中"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "description": "路徑安全性驗證失敗或檔案寫入錯誤"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Job Speakers"
+      }
+    },
     "/api/v1/recordings": {
       "post": {
         "description": "上傳音訊錄音建立轉錄任務：串流暫存 → ffprobe 驗證 → 保存 → 排入佇列。\n\nReturns:\n    ``{job_id, job_status: \"queued\"}``",
@@ -4042,6 +4499,138 @@
           }
         ],
         "summary": "Put Settings Pipeline"
+      }
+    },
+    "/api/v1/system/llm/{name}/stop": {
+      "post": {
+        "description": "立即停止指定 llama-server 設定檔的常駐程序。",
+        "operationId": "stop_llm_api_v1_system_llm__name__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Provider 不是 llama-server kind"
+          },
+          "404": {
+            "description": "找不到 LLM 設定檔"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "僅在 meeting serve 模式下支援"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stop Llm"
+      }
+    },
+    "/api/v1/system/llm/{name}/warmup": {
+      "post": {
+        "description": "在背景啟動 llama-server（非阻塞），立即回傳 202 與目前狀態。",
+        "operationId": "warmup_llm_api_v1_system_llm__name__warmup_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Provider 不是 llama-server kind"
+          },
+          "404": {
+            "description": "找不到 LLM 設定檔"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "僅在 meeting serve 模式下支援"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Warmup Llm"
+      }
+    },
+    "/api/v1/system/status": {
+      "get": {
+        "description": "查詢系統狀態（平台、引擎、LLM、詞庫、佇列、磁碟、記憶體）；結果快取 5 秒。",
+        "operationId": "get_system_status_api_v1_system_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get System Status"
       }
     },
     "/health": {

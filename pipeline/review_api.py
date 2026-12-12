@@ -70,6 +70,7 @@ def create_app(
     transcribe_fn: Callable[..., Path] | None = None,
     mac_env_check_fn: Callable[[], "tuple[bool, list[str]]"] | None = None,
     ffprobe_fn: "Callable[[Path], float | None] | None" = None,
+    status_clock: "Callable[[], float] | None" = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -104,12 +105,32 @@ def create_app(
     # ── 背景工作佇列（單一 FIFO daemon thread）──────────────────────────────
     _job_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
+    # ── 佇列狀態追蹤（供 ticket 44 系統狀態端點使用）────────────────────────
+    _running_job_id: list[str | None] = [None]   # 目前正在執行的任務 ID
+    _queue_pending: list[int] = [0]               # 佇列中等待的任務數
+    _queue_lock = threading.Lock()
+
     def _enqueue_job(task: Callable[[], None]) -> None:
         """將任務放入佇列（或在注入的 executor 中同步執行）。"""
         if job_executor is not None:
             job_executor(task)
         else:
+            with _queue_lock:
+                _queue_pending[0] += 1
             _job_queue.put(task)
+
+    def _make_tracked_task(job_id_str: str, inner: Callable[[], None]) -> Callable[[], None]:
+        """包裝任務以追蹤執行中的 job_id。"""
+        def _wrapper() -> None:
+            with _queue_lock:
+                _running_job_id[0] = job_id_str
+                _queue_pending[0] = max(0, _queue_pending[0] - 1)
+            try:
+                inner()
+            finally:
+                with _queue_lock:
+                    _running_job_id[0] = None
+        return _wrapper
 
     if job_executor is None:
         def _bg_worker() -> None:
@@ -832,7 +853,7 @@ def create_app(
         def _task() -> None:
             _run_job_task(job_id, import_request, j_url)
 
-        _enqueue_job(_task)
+        _enqueue_job(_make_tracked_task(job_id, _task))
 
         return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
 
@@ -1170,7 +1191,7 @@ def create_app(
         def _task() -> None:
             _run_job_task(new_job_id, import_request, j_url, pre_import_fn=rerun_pre_fn)
 
-        _enqueue_job(_task)
+        _enqueue_job(_make_tracked_task(new_job_id, _task))
 
         return CreateJobAcceptedResponse(job_id=new_job_id, job_status="queued")
 
@@ -1479,7 +1500,7 @@ def create_app(
         def _task() -> None:
             _run_job_task(job_id, import_request, j_url, pre_import_fn=_pre_transcribe)
 
-        _enqueue_job(_task)
+        _enqueue_job(_make_tracked_task(job_id, _task))
 
         return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
 
@@ -3065,6 +3086,701 @@ def create_app(
             error=None,
         )
 
+    # ── Ticket 43：說話者重新命名與重新匯出 ───────────────────────────────
+
+    class PutSpeakersResponse(BaseModel):
+        """PUT /api/v1/jobs/{id}/speakers 回應模型。"""
+
+        job_id: str
+        speakers: dict[str, str]
+        re_exported_kinds: list[str]
+
+    # 只匹配匯出器（pipeline.exporters）寫出的說話者標記位置，內文中的相同字樣不受影響
+    _TS = r"\d{2}:\d{2}:\d{2},\d{3}"
+    _TRANSCRIPT_SPEAKER_RE = re.compile(
+        rf"^(\*\*\[{_TS} - {_TS}\] \[)([^\]\n]+)(\]\*\*)$", re.MULTILINE
+    )
+    _SRT_SPEAKER_RE = re.compile(rf"^({_TS} --> {_TS}\n\[)([^\]\n]+)(\] )", re.MULTILINE)
+
+    def _relabel_speakers(text: str, pattern: "re.Pattern[str]", mapping: dict[str, str]) -> str:
+        """單次掃描把標記中的「目前顯示名稱」換成新名稱（對調名稱也安全）。"""
+        return pattern.sub(lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)) + m.group(3), text)
+
+    def _atomic_write_jobs_dir(
+        target_path: Path,
+        content: "str | bytes",
+        *,
+        binary: bool = False,
+    ) -> None:
+        """原子寫入 jobs_base_dir 底下的檔案，覆寫前將舊檔更名為 .prev（只保留一份）。
+
+        安全性：先 resolve() 再驗證路徑在 jobs_base_dir 底下；
+        不在目錄內時拋出 HTTPException 500。
+        """
+        effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+        try:
+            resolved = target_path.resolve()
+            if not resolved.is_relative_to(effective_base):
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"安全性檢查失敗：目標路徑不在 jobs 目錄下：{target_path}",
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"路徑解析失敗：{exc}") from exc
+
+        # 備份現有檔案（只保留一份 .prev）
+        prev_path = target_path.with_name(target_path.name + ".prev")
+        if target_path.is_file():
+            try:
+                os.replace(str(target_path), str(prev_path))
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"備份舊檔案失敗：{exc}") from exc
+
+        # 原子寫入
+        tmp_path = target_path.with_name(target_path.name + ".tmp")
+        try:
+            if binary:
+                tmp_path.write_bytes(content)  # type: ignore[arg-type]
+            else:
+                tmp_path.write_text(content, encoding="utf-8")  # type: ignore[arg-type]
+            os.replace(str(tmp_path), str(target_path))
+        except HTTPException:
+            raise
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"檔案寫入失敗：{exc}") from exc
+
+    @app.put(
+        "/api/v1/jobs/{job_id}/speakers",
+        response_model=PutSpeakersResponse,
+        responses={
+            400: {"description": "說話者標籤不存在於任務中"},
+            404: {"description": "任務不存在"},
+            409: {"description": "任務仍在等待/執行中"},
+            500: {"description": "路徑安全性驗證失敗或檔案寫入錯誤"},
+        },
+    )
+    def put_job_speakers(
+        job_id: str,
+        body: dict[str, str],
+        _auth: None = Depends(_check_auth),
+    ) -> PutSpeakersResponse:
+        """更新說話者顯示名稱並重新匯出逐字稿、字幕與（原本有產出的）docx。
+
+        不重跑 ASR 或 LLM，不重新產生會議總結。
+        任務狀態為 ``human_reviewed`` 時使用人工定稿文字；否則使用 LLM 校正版。
+        會議總結中的說話者名稱**不自動替換**。
+
+        Returns:
+            ``{job_id, speakers, re_exported_kinds}``
+        """
+        from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
+        from pipeline.speakers import parse_display_names  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = None
+        try:
+            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+            j_repo = open_job_repo(j_url)
+            record = j_repo.get_job(job_id)
+        except Exception as exc:
+            if j_repo is not None:
+                _close_quietly(j_repo)
+            raise HTTPException(status_code=500, detail=f"任務 DB 讀取失敗：{exc}") from exc
+
+        if record is None:
+            _close_quietly(j_repo)
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        job_status = record.get("job_status", "")
+        if job_status in ("queued", "running"):
+            _close_quietly(j_repo)
+            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法重新匯出")
+
+        # 1. 讀取 raw_asr 取得有效說話者標籤
+        raw_asr_path_str = record.get("raw_asr_path")
+        valid_labels: set[str] = set()
+        if raw_asr_path_str and Path(raw_asr_path_str).is_file():
+            try:
+                raw_data = read_raw_asr(Path(raw_asr_path_str))
+                valid_labels = {seg.speaker for seg in raw_data.segments if seg.speaker}
+            except (RawAsrValidationError, Exception):
+                pass
+
+        # 若 raw_asr 不可用，接受所有傳入標籤（寬鬆模式）
+        if valid_labels:
+            unknown = [lbl for lbl in body if lbl not in valid_labels]
+            if unknown:
+                _close_quietly(j_repo)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"說話者標籤不存在於任務中：{unknown}；有效標籤：{sorted(valid_labels)}",
+                )
+
+        # 2. 讀取現有 display_names（供正確替換連續重新命名）
+        old_display_names: dict[str, str] = {}
+        req_params_raw = record.get("request_params")
+        if req_params_raw:
+            try:
+                rp = json.loads(req_params_raw) if isinstance(req_params_raw, str) else req_params_raw
+                old_spk_str = rp.get("speakers") if isinstance(rp, dict) else None
+                if old_spk_str:
+                    old_display_names = parse_display_names(old_spk_str)
+            except Exception:
+                pass
+
+        # 3. 合併：未出現在 body 的說話者保留既有名稱；空字串表示清除
+        merged_names: dict[str, str] = {k: v for k, v in old_display_names.items() if v}
+        for lbl, new_name in body.items():
+            name = (new_name or "").strip()
+            if name:
+                merged_names[lbl] = name
+            else:
+                merged_names.pop(lbl, None)
+
+        # 名稱必須能在檔案中唯一定位：不可重複、不可與其他標籤相同、不可含 ] 或換行
+        all_labels = set(valid_labels) | set(body) | set(old_display_names)
+        shown = {lbl: merged_names.get(lbl, lbl) for lbl in all_labels}
+        bad = [n for n in merged_names.values() if "]" in n or "\n" in n or "\r" in n]
+        dup = sorted({n for n in shown.values() if list(shown.values()).count(n) > 1})
+        if bad or dup:
+            _close_quietly(j_repo)
+            reason = f"名稱含不允許的字元（] 或換行）：{bad}" if bad else f"名稱重複，之後將無法分辨：{dup}"
+            raise HTTPException(status_code=400, detail=f"說話者名稱不合法：{reason}")
+
+        # 目前檔案中顯示的名稱 → 新名稱
+        mapping = {old_display_names.get(lbl) or lbl: shown[lbl] for lbl in all_labels}
+
+        # 4. 決定各檔案路徑
+        resolved_files = _resolve_job_files(record)
+
+        # 5–6. 一律以磁碟上的逐字稿與字幕為來源（只改標記位置）。
+        # 不使用 human_final_text：segments 模式定稿存的是無標頭的串接純文字。
+        transcript_path = resolved_files.get("transcript")
+        transcript_content: str | None = None
+        if transcript_path is not None and transcript_path.is_file():
+            transcript_content = _relabel_speakers(
+                transcript_path.read_text(encoding="utf-8"), _TRANSCRIPT_SPEAKER_RE, mapping
+            )
+
+        srt_path = resolved_files.get("srt")
+        srt_content: str | None = None
+        if srt_path is not None and srt_path.is_file():
+            srt_content = _relabel_speakers(srt_path.read_text(encoding="utf-8"), _SRT_SPEAKER_RE, mapping)
+
+        # 7. 原子寫入（先寫 transcript.md，再生成 docx）
+        re_exported: list[str] = []
+
+        if transcript_content is not None and transcript_path is not None:
+            _atomic_write_jobs_dir(transcript_path, transcript_content)
+            re_exported.append("transcript")
+
+        if srt_content is not None and srt_path is not None:
+            _atomic_write_jobs_dir(srt_path, srt_content)
+            re_exported.append("srt")
+
+        # docx：僅在原本有產出時重新產生
+        if transcript_path is not None and "transcript_docx" in resolved_files:
+            docx_path = resolved_files["transcript_docx"]
+            try:
+                import pypandoc  # type: ignore[import-untyped]  # noqa: PLC0415
+                tmp_docx = docx_path.with_name(docx_path.name + ".tmp")
+                pypandoc.convert_file(str(transcript_path), "docx", outputfile=str(tmp_docx))
+                # 備份舊 docx
+                prev_docx = docx_path.with_name(docx_path.name + ".prev")
+                if docx_path.is_file():
+                    os.replace(str(docx_path), str(prev_docx))
+                os.replace(str(tmp_docx), str(docx_path))
+                re_exported.append("transcript_docx")
+            except ImportError:
+                pass  # pypandoc 未安裝時跳過，不視為錯誤
+            except Exception:
+                pass
+
+        # 8. 更新 request_params.speakers
+        new_speakers_str = (
+            ",".join(f"{lbl}={name}" for lbl, name in sorted(merged_names.items())) or None
+        )
+
+        req_params_new: dict[str, Any] = {}
+        if req_params_raw:
+            try:
+                req_params_new = json.loads(req_params_raw) if isinstance(req_params_raw, str) else dict(req_params_raw)
+            except Exception:
+                pass
+        req_params_new["speakers"] = new_speakers_str
+        new_params_json = json.dumps(req_params_new, ensure_ascii=False)
+
+        try:
+            j_repo.update_request_params(job_id, new_params_json)
+        except Exception as exc:
+            _close_quietly(j_repo)
+            raise HTTPException(status_code=500, detail=f"更新說話者設定失敗：{exc}") from exc
+        finally:
+            _close_quietly(j_repo)
+
+        return PutSpeakersResponse(
+            job_id=job_id,
+            speakers=merged_names,
+            re_exported_kinds=re_exported,
+        )
+
+    # ── Ticket 44：系統狀態端點 ───────────────────────────────────────────
+
+    class PlatformStatus(BaseModel):
+        """平台環境狀態。"""
+
+        is_macos: bool
+        mac_extras_ok: bool
+        missing: list[str]
+
+    class EngineStatus(BaseModel):
+        """ASR 引擎狀態。"""
+
+        name: str
+        importable: bool
+        model_cached: bool
+
+    class DiarizationStatus(BaseModel):
+        """說話者辨識狀態。"""
+
+        name: str
+        importable: bool
+        model_cached: bool
+
+    class LlmProviderStatus(BaseModel):
+        """LLM Provider 狀態。"""
+
+        name: str
+        spec: str
+        kind: str
+        locality: str
+        # llama-server 專用欄位
+        state: str | None = None
+        model_path: str | None = None
+        port: int | None = None
+        rss_mb: float | None = None
+        idle_remaining_sec: float | None = None
+
+    class GlossaryStatus(BaseModel):
+        """詞庫狀態。"""
+
+        configured: bool
+        ok: bool
+        domain: str | None = None
+        term_count: int | None = None
+        error: str | None = None
+
+    class QueueStatusOut(BaseModel):
+        """任務佇列狀態。"""
+
+        queued: int
+        running_job_id: str | None = None
+
+    class DiskStatusOut(BaseModel):
+        """磁碟狀態。"""
+
+        free_bytes: int
+
+    class MemoryStatusOut(BaseModel):
+        """記憶體狀態。"""
+
+        total_bytes: int
+        used_bytes: int
+
+    class SystemStatusResponse(BaseModel):
+        """GET /api/v1/system/status 回應模型。"""
+
+        ready: str = Field(..., description="green | yellow | red")
+        reasons: list[str]
+        platform: PlatformStatus
+        engines: list[EngineStatus]
+        diarization: DiarizationStatus
+        llm: list[LlmProviderStatus]
+        glossary: GlossaryStatus
+        queue: QueueStatusOut
+        disk: DiskStatusOut
+        memory: MemoryStatusOut
+
+    class LlmActionResponse(BaseModel):
+        """llm stop / warmup 動作回應模型。"""
+
+        name: str
+        state: str
+        ok: bool
+
+    # ── 系統狀態快取（5 秒）──────────────────────────────────────────────────
+    import time as _time_mod  # noqa: PLC0415
+
+    _sys_status_cache: list[dict[str, Any] | None] = [None]
+    _sys_status_cache_at: list[float] = [0.0]
+    _SYS_STATUS_TTL = 5.0
+    _status_clock_fn = status_clock or _time_mod.monotonic
+
+    def _hf_model_cached(model_id: str) -> bool:
+        """便宜的 HuggingFace 快取存在性檢查（不載入模型）。"""
+        # 嘗試 huggingface_hub
+        try:
+            from huggingface_hub import scan_cache_dir  # type: ignore[import-untyped]  # noqa: PLC0415
+            info = scan_cache_dir()
+            for repo in info.repos:
+                if repo.repo_id == model_id:
+                    return True
+            return False
+        except Exception:
+            pass
+        # 退回目錄存在性檢查
+        cache_dir = Path.home() / ".cache" / "huggingface" / "hub"
+        safe_id = "models--" + model_id.replace("/", "--")
+        return (cache_dir / safe_id).is_dir()
+
+    def _check_importable(module_name: str) -> bool:
+        """檢查指定模組是否可匯入（不執行匯入）。"""
+        import importlib.util as _ilu  # noqa: PLC0415
+        try:
+            return _ilu.find_spec(module_name) is not None
+        except (ImportError, ValueError):  # 父套件不存在時 find_spec 會拋錯
+            return False
+
+    def _get_memory() -> tuple[int, int]:
+        """回傳 (total_bytes, used_bytes)；無法取得時 used_bytes=0。"""
+        try:
+            total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        except Exception:
+            total = 0
+        used = 0
+        try:
+            import psutil  # type: ignore[import-untyped]  # noqa: PLC0415
+            used = psutil.virtual_memory().used
+        except ImportError:
+            pass
+        except Exception:
+            pass
+        if used == 0 and sys.platform == "darwin":
+            # macOS fallback：vm_stat
+            try:
+                import subprocess as _sp  # noqa: PLC0415
+                out = _sp.check_output(["vm_stat"], text=True, timeout=5)
+                pages_used = 0
+                page_size_local = 4096
+                for line in out.splitlines():
+                    if "page size of" in line.lower():
+                        parts = line.split()
+                        for i, p in enumerate(parts):
+                            if p == "bytes" and i > 0:
+                                try:
+                                    page_size_local = int(parts[i - 1])
+                                except ValueError:
+                                    pass
+                    for key in ("Pages active:", "Pages wired down:", "Pages occupied by compressor:"):
+                        if line.startswith(key):
+                            try:
+                                pages_used += int(line.split(":")[1].strip().rstrip("."))
+                            except (ValueError, IndexError):
+                                pass
+                used = pages_used * page_size_local
+            except Exception:
+                pass
+        return total, used
+
+    # 名稱 → 真正的執行期套件（「可匯入」檢查它，而不是專案自己的模組）
+    _ENGINE_RUNTIME_MODULE: dict[str, str] = {
+        "cohere": "mlx_audio",
+        "breeze": "mlx_whisper",
+        "qwen3": "qwen3_asr_mlx",
+    }
+    _DIARIZATION_RUNTIME_MODULE: dict[str, str] = {"nemotron3": "transformers"}
+
+    def _compute_system_status() -> dict[str, Any]:
+        """計算目前系統狀態（不快取）。"""
+        import importlib.util as _ilu  # noqa: PLC0415
+        import shutil as _shutil  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        pl = getattr(cfg, "pipeline", None)
+        dom = _effective_domain(cfg)
+
+        # ── 平台 ──────────────────────────────────────────────────────────
+        _check_fn = mac_env_check_fn if mac_env_check_fn is not None else _default_mac_env_check
+        env_ok, env_missing = _check_fn()
+        platform_st = {
+            "is_macos": sys.platform == "darwin",
+            "mac_extras_ok": env_ok,
+            "missing": env_missing,
+        }
+
+        # ── ASR 引擎 ──────────────────────────────────────────────────────
+        active_engines: list[str] = (pl.engines if pl and pl.engines else ["cohere", "breeze", "qwen3"])
+        engines_out: list[dict[str, Any]] = []
+        for eng_name in active_engines:
+            mod_name = _ENGINE_RUNTIME_MODULE.get(eng_name)
+            model_id = _status_model_ids().get(eng_name, "")
+            importable = _check_importable(mod_name) if mod_name else False
+            cached = _hf_model_cached(model_id) if model_id else False
+            engines_out.append({"name": eng_name, "importable": importable, "model_cached": cached})
+
+        # ── 說話者辨識 ────────────────────────────────────────────────────
+        diarization_name = (pl.diarization if pl and pl.diarization else "nemotron3")
+        diar_mod = _DIARIZATION_RUNTIME_MODULE.get(diarization_name)
+        diar_model_id = _status_model_ids().get(diarization_name, "")
+        diarization_out = {
+            "name": diarization_name,
+            "importable": _check_importable(diar_mod) if diar_mod else False,
+            "model_cached": _hf_model_cached(diar_model_id) if diar_model_id else False,
+        }
+
+        # ── LLM Providers ─────────────────────────────────────────────────
+        llm_specs: list[tuple[str, str]] = []
+        for field_name in ("correction_llm", "summary_llm"):
+            pl_spec = getattr(pl, field_name, None) if pl else None
+            top_spec = getattr(cfg, field_name, None)
+            default_spec = getattr(cfg, "llm", None)
+            spec = pl_spec or top_spec or default_spec
+            if spec and (field_name, spec) not in llm_specs:
+                llm_specs.append((field_name, spec))
+
+        llm_out: list[dict[str, Any]] = []
+        seen_specs: set[str] = set()
+        for field_name, spec in llm_specs:
+            if spec in seen_specs:
+                continue
+            seen_specs.add(spec)
+            try:
+                from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+                p = parse_provider(spec, profiles=getattr(cfg, "providers", {}))
+                kind = getattr(p, "kind", "openai-compat") if hasattr(p, "kind") else "openai-compat"
+            except Exception:
+                kind = "openai-compat"
+                p = None
+
+            # 嘗試判斷 kind 與 locality
+            locality_val = "local"
+            if p is not None:
+                locality_val = getattr(p, "locality", "local") or "local"
+
+            entry: dict[str, Any] = {
+                "name": field_name,
+                "spec": spec,
+                "kind": "openai-compat",
+                "locality": locality_val,
+            }
+
+            # llama-server Provider
+            if spec.startswith("profile:"):
+                prof_name = spec[len("profile:"):]
+                prof = getattr(cfg, "providers", {}).get(prof_name)
+                if prof is not None and getattr(prof, "kind", "") == "llama-server":
+                    entry["kind"] = "llama-server"
+                    entry["model_path"] = prof.model_path
+                    if llama_manager is not None and prof.model_path:
+                        st = llama_manager.status(prof.model_path)
+                        entry["state"] = st.state
+                        entry["port"] = st.port
+                        entry["rss_mb"] = st.rss_mb
+                        entry["idle_remaining_sec"] = st.idle_remaining_sec
+                    else:
+                        entry["state"] = "stopped"
+
+            llm_out.append(entry)
+
+        # ── 詞庫 ──────────────────────────────────────────────────────────
+        g_url = _effective_glossary_url(cfg)
+        glossary_out: dict[str, Any] = {"configured": bool(g_url), "ok": False, "domain": dom, "term_count": None}
+        if g_url:
+            try:
+                from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+                g_repo_tmp = open_glossary_repo(g_url)
+                try:
+                    stats = g_repo_tmp.stats(domain_tag=dom)
+                    glossary_out["ok"] = True
+                    glossary_out["term_count"] = stats.total_terms
+                except Exception as exc:
+                    glossary_out["error"] = str(exc)
+                finally:
+                    g_repo_tmp.close()
+            except Exception as exc:
+                glossary_out["error"] = str(exc)
+
+        # ── 佇列 ──────────────────────────────────────────────────────────
+        with _queue_lock:
+            queue_queued = _queue_pending[0]
+            queue_running = _running_job_id[0]
+
+        # ── 磁碟 ──────────────────────────────────────────────────────────
+        base_jobs = (jobs_base_dir or _DEFAULT_JOBS_BASE)
+        try:
+            base_jobs.mkdir(parents=True, exist_ok=True)
+            free_bytes = _shutil.disk_usage(base_jobs).free
+        except Exception:
+            free_bytes = 0
+
+        # ── 記憶體 ────────────────────────────────────────────────────────
+        total_mem, used_mem = _get_memory()
+
+        # ── ready 判定 ────────────────────────────────────────────────────
+        reasons: list[str] = []
+        is_red = False
+        is_yellow = False
+
+        if not env_ok:
+            is_red = True
+            reasons.append(f"macOS 環境未就緒：缺少 {', '.join(env_missing)}")
+
+        for eng in engines_out:
+            if not eng["importable"]:
+                is_red = True
+                reasons.append(f"ASR 引擎 {eng['name']} 無法匯入")
+
+        if not diarization_out["importable"]:
+            is_red = True
+            reasons.append(f"說話者辨識後端 {diarization_name} 無法匯入")
+
+        if g_url and not glossary_out["ok"]:
+            is_red = True
+            reasons.append(f"詞庫已設定但無法連線：{glossary_out.get('error', '未知錯誤')}")
+
+        for llm_entry in llm_out:
+            if llm_entry.get("kind") == "llama-server" and llm_entry.get("state") == "loading":
+                is_yellow = True
+                reasons.append(f"LLM {llm_entry['name']} 正在載入模型")
+
+        if queue_queued > 0:
+            is_yellow = True
+            reasons.append(f"佇列中有 {queue_queued} 個任務等待")
+
+        if queue_running:
+            is_yellow = True
+            reasons.append(f"任務 {queue_running} 正在執行中")
+
+        if is_red:
+            ready = "red"
+        elif is_yellow:
+            ready = "yellow"
+        else:
+            ready = "green"
+
+        return {
+            "ready": ready,
+            "reasons": reasons,
+            "platform": platform_st,
+            "engines": engines_out,
+            "diarization": diarization_out,
+            "llm": llm_out,
+            "glossary": glossary_out,
+            "queue": {"queued": queue_queued, "running_job_id": queue_running},
+            "disk": {"free_bytes": free_bytes},
+            "memory": {"total_bytes": total_mem, "used_bytes": used_mem},
+        }
+
+    def _get_or_compute_system_status() -> dict[str, Any]:
+        """回傳系統狀態（快取 5 秒）。"""
+        now = _status_clock_fn()
+        if _sys_status_cache[0] is not None and (now - _sys_status_cache_at[0]) < _SYS_STATUS_TTL:
+            return _sys_status_cache[0]
+        result = _compute_system_status()
+        _sys_status_cache[0] = result
+        _sys_status_cache_at[0] = now
+        return result
+
+    @app.get(
+        "/api/v1/system/status",
+        response_model=SystemStatusResponse,
+    )
+    def get_system_status(
+        _auth: None = Depends(_check_auth),
+    ) -> SystemStatusResponse:
+        """查詢系統狀態（平台、引擎、LLM、詞庫、佇列、磁碟、記憶體）；結果快取 5 秒。"""
+        data = _get_or_compute_system_status()
+        return SystemStatusResponse.model_validate(data)
+
+    @app.post(
+        "/api/v1/system/llm/{name}/stop",
+        response_model=LlmActionResponse,
+        responses={
+            400: {"description": "Provider 不是 llama-server kind"},
+            404: {"description": "找不到 LLM 設定檔"},
+            503: {"description": "僅在 meeting serve 模式下支援"},
+        },
+    )
+    def stop_llm(
+        name: str,
+        _auth: None = Depends(_check_auth),
+    ) -> LlmActionResponse:
+        """立即停止指定 llama-server 設定檔的常駐程序。"""
+        cfg = _resolve_config()
+        profiles = getattr(cfg, "providers", {})
+        if name not in profiles:
+            raise HTTPException(status_code=404, detail=f"找不到 LLM 設定檔：{name!r}")
+        prof = profiles[name]
+        if getattr(prof, "kind", "") != "llama-server":
+            raise HTTPException(status_code=400, detail=f"設定檔 {name!r} 不是 llama-server kind")
+        if llama_manager is None:
+            raise HTTPException(status_code=503, detail="llm stop 僅在 meeting serve 模式下支援（需傳入 llama_manager）")
+        with llama_manager._global_lock:
+            inst = llama_manager._instances.get(prof.model_path)
+        if inst is not None:
+            try:
+                inst.stop()
+            except Exception:
+                pass
+        # 清快取，讓下次查詢立即反映新狀態
+        _sys_status_cache[0] = None
+        state = llama_manager.status(prof.model_path).state
+        return LlmActionResponse(name=name, state=state, ok=True)
+
+    @app.post(
+        "/api/v1/system/llm/{name}/warmup",
+        response_model=LlmActionResponse,
+        status_code=202,
+        responses={
+            400: {"description": "Provider 不是 llama-server kind"},
+            404: {"description": "找不到 LLM 設定檔"},
+            503: {"description": "僅在 meeting serve 模式下支援"},
+        },
+    )
+    def warmup_llm(
+        name: str,
+        _auth: None = Depends(_check_auth),
+    ) -> LlmActionResponse:
+        """在背景啟動 llama-server（非阻塞），立即回傳 202 與目前狀態。"""
+        cfg = _resolve_config()
+        profiles = getattr(cfg, "providers", {})
+        if name not in profiles:
+            raise HTTPException(status_code=404, detail=f"找不到 LLM 設定檔：{name!r}")
+        prof = profiles[name]
+        if getattr(prof, "kind", "") != "llama-server":
+            raise HTTPException(status_code=400, detail=f"設定檔 {name!r} 不是 llama-server kind")
+        if llama_manager is None:
+            raise HTTPException(status_code=503, detail="llm warmup 僅在 meeting serve 模式下支援（需傳入 llama_manager）")
+
+        model_path = prof.model_path
+        idle_min = getattr(prof, "idle_timeout_min", 10) or 10
+        extra_args = list(getattr(prof, "extra_args", []) or [])
+
+        # 在背景執行緒中非阻塞地啟動（觸發 loading 狀態後立即返回）
+        def _bg_warmup() -> None:
+            try:
+                inst = llama_manager._get_or_create_instance(
+                    model_path, idle_timeout_min=idle_min, extra_args=extra_args
+                )
+                with inst._lock:
+                    if inst._state == "stopped":
+                        inst._start_locked()
+                # 不呼叫 ensure_ready()，避免阻塞
+            except Exception:
+                pass
+
+        warmup_thread = threading.Thread(target=_bg_warmup, daemon=True, name="llm-warmup")
+        warmup_thread.start()
+
+        # 清快取，讓下次查詢反映新狀態
+        _sys_status_cache[0] = None
+        state = llama_manager.status(model_path).state
+        return LlmActionResponse(name=name, state=state, ok=True)
+
     if static_dir is not None:
         static_root = Path(static_dir).resolve()
         if static_root.is_dir():
@@ -3090,6 +3806,19 @@ def create_app(
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
 
 
+def _status_model_ids() -> dict[str, str]:
+    """系統狀態使用的模型 ID，直接取自引擎模組與說話者辨識後端（不另行抄寫）。"""
+    from pipeline import diarization_backends  # noqa: PLC0415
+    from pipeline.engines.mac import breeze, cohere, qwen3  # noqa: PLC0415
+
+    return {
+        "cohere": cohere.DEFAULT_MODEL_ID,
+        "breeze": breeze.DEFAULT_MODEL_ID,
+        "qwen3": qwen3.DEFAULT_MODEL_ID,
+        "nemotron3": diarization_backends.NEMOTRON3_MODEL_ID,
+    }
+
+
 def _default_mac_env_check() -> "tuple[bool, list[str]]":
     """檢查 macOS 與 mac extras 是否就緒。
 
@@ -3111,6 +3840,8 @@ def _default_mac_env_check() -> "tuple[bool, list[str]]":
         ("torch", "torch>=2.15"),
         ("torchaudio", "torchaudio>=2.11"),
         ("pyannote.audio", "pyannote.audio>=4.2"),
+        ("qwen3_asr_mlx", "qwen3-asr-mlx"),
+        ("transformers", "transformers>=5.27"),
     ]
     for module_name, pkg_name in required:
         if importlib.util.find_spec(module_name) is None:

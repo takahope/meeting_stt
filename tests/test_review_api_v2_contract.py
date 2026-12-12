@@ -26,6 +26,8 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("PUT", "/api/v1/jobs/{job_id}/final"),
     ("POST", "/api/v1/jobs/{job_id}/eval"),
     ("POST", "/api/v1/jobs/{job_id}/learn-reference"),
+    # Ticket 43：說話者重新命名
+    ("PUT", "/api/v1/jobs/{job_id}/speakers"),
     ("GET", "/api/v1/glossary/terms"),
     ("POST", "/api/v1/glossary/terms"),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases"),
@@ -42,6 +44,10 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     # Ticket 39：pipeline 設定 API
     ("GET", "/api/v1/settings/pipeline"),
     ("PUT", "/api/v1/settings/pipeline"),
+    # Ticket 44：系統狀態
+    ("GET", "/api/v1/system/status"),
+    ("POST", "/api/v1/system/llm/{name}/stop"),
+    ("POST", "/api/v1/system/llm/{name}/warmup"),
 }
 
 
@@ -107,7 +113,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 25 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 29 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -158,11 +164,17 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     # Ticket 39：pipeline 設定 API
     ("GET", "/api/v1/settings/pipeline", "/api/v1/settings/pipeline", {}),
     ("PUT", "/api/v1/settings/pipeline", "/api/v1/settings/pipeline", {"json": {}}),
+    # Ticket 43：說話者重新命名
+    ("PUT", "/api/v1/jobs/{job_id}/speakers", "/api/v1/jobs/test-job-id/speakers", {"json": {}}),
+    # Ticket 44：系統狀態
+    ("GET", "/api/v1/system/status", "/api/v1/system/status", {}),
+    ("POST", "/api/v1/system/llm/{name}/stop", "/api/v1/system/llm/myprofile/stop", {}),
+    ("POST", "/api/v1/system/llm/{name}/warmup", "/api/v1/system/llm/myprofile/warmup", {}),
 ]
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 25 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 29 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -172,7 +184,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 25
+    assert len(tested_v1) == 29
 
 
 @pytest.mark.parametrize(

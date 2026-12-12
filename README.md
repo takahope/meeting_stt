@@ -551,6 +551,10 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `POST` | `/api/v1/settings/llm/test` | 測試連線（已存設定檔 `{name}` 或草稿 `{base_url, model?, api_key?}`），回傳可用模型與延遲；llama-server 設定檔會啟動或沿用常駐程序 |
 | `GET` | `/api/v1/settings/pipeline` | 讀取 `[pipeline]` 區段的流程設定（engines、timing_engine、diarization、engine_concurrency、language、domain、correction_llm、summary_llm、no_summary、no_correction、docx） |
 | `PUT` | `/api/v1/settings/pipeline` | 原子寫入流程設定（保留其他設定；local-only 下拒絕雲端 LLM；engine_concurrency ≥ 1） |
+| `PUT` | `/api/v1/jobs/{job_id}/speakers` | 更新說話者顯示名稱並重新匯出逐字稿、SRT（如原有 docx 也一併重新產生）；不重跑 ASR／LLM；未知標籤回 400，任務仍在執行中回 409 |
+| `GET` | `/api/v1/system/status` | 系統狀態總覽（ready: green/yellow/red、平台、各引擎可用性與模型快取狀態、diarization、LLM 設定檔狀態、佇列、磁碟與記憶體）；所有檢查不載入模型，結果快取 5 秒 |
+| `POST` | `/api/v1/system/llm/{name}/stop` | 停止指定 llama-server 設定檔的常駐程序（非 llama-server kind 回 400，未啟動 manager 回 503） |
+| `POST` | `/api/v1/system/llm/{name}/warmup` | 在背景預熱指定 llama-server 設定檔（202 立即回傳，不阻塞請求） |
 
 ---
 

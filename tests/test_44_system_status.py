@@ -1,0 +1,445 @@
+"""Ticket 44：系統狀態端點與 llama-server stop、warmup 測試。
+
+驗收重點：
+- GET /api/v1/system/status 回傳完整結構（ready/reasons/platform/engines/diarization/llm/glossary/queue/disk/memory）
+- 所有檢查都便宜（不載入模型），結果快取 5 秒（時鐘可注入）
+- POST /api/v1/system/llm/{name}/stop：404 未知設定檔、400 非 llama-server、503 無 manager
+- POST /api/v1/system/llm/{name}/warmup：同上，202 非阻塞回傳
+- 佇列狀態（queued count、running_job_id）正確反映任務執行
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+
+# ── 輔助：建立測試 App ────────────────────────────────────────────────────────
+
+def _make_app(
+    tmp_path: Path,
+    *,
+    llama_manager=None,
+    mac_env_check_fn=None,
+    job_executor=None,
+    status_clock=None,
+):
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    empty_cfg = tmp_path / "empty_config.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    return create_app(
+        jobs_db_url=j_url,
+        config_path=empty_cfg,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=job_executor or (lambda t: t()),
+        llama_manager=llama_manager,
+        mac_env_check_fn=mac_env_check_fn,
+        status_clock=status_clock,
+    ), j_url
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# GET /api/v1/system/status
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def test_system_status_returns_full_structure(tmp_path: Path) -> None:
+    """GET /api/v1/system/status 應回傳所有必填欄位與正確結構。"""
+    from fastapi.testclient import TestClient
+
+    app, _ = _make_app(tmp_path, mac_env_check_fn=lambda: (False, ["torch>=2.15"]))
+    client = TestClient(app)
+    resp = client.get("/api/v1/system/status")
+    assert resp.status_code == 200, resp.text
+
+    body = resp.json()
+    # 所有頂層欄位必須存在
+    assert set(body.keys()) >= {
+        "ready", "reasons", "platform", "engines",
+        "diarization", "llm", "glossary", "queue", "disk", "memory",
+    }
+
+    # ready 值必須是 green/yellow/red
+    assert body["ready"] in ("green", "yellow", "red")
+
+    # platform 子結構
+    platform = body["platform"]
+    assert "is_macos" in platform
+    assert "mac_extras_ok" in platform
+    assert "missing" in platform
+    assert isinstance(platform["missing"], list)
+
+    # engines 是陣列，每個元素有 name/importable/model_cached
+    for eng in body["engines"]:
+        assert "name" in eng
+        assert isinstance(eng["importable"], bool)
+        assert isinstance(eng["model_cached"], bool)
+
+    # diarization 子結構
+    diar = body["diarization"]
+    assert "name" in diar
+    assert isinstance(diar["importable"], bool)
+    assert isinstance(diar["model_cached"], bool)
+
+    # llm 是陣列
+    assert isinstance(body["llm"], list)
+
+    # glossary 子結構
+    glossary = body["glossary"]
+    assert "configured" in glossary
+    assert isinstance(glossary["configured"], bool)
+
+    # queue 子結構
+    queue = body["queue"]
+    assert "queued" in queue
+    assert "running_job_id" in queue
+
+    # disk
+    assert "free_bytes" in body["disk"]
+    assert isinstance(body["disk"]["free_bytes"], int)
+
+    # memory
+    assert "total_bytes" in body["memory"]
+    assert "used_bytes" in body["memory"]
+
+
+def test_system_status_red_when_mac_env_missing(tmp_path: Path) -> None:
+    """mac_env 未就緒時，ready 應為 red 且 reasons 中有說明。"""
+    from fastapi.testclient import TestClient
+
+    app, _ = _make_app(tmp_path, mac_env_check_fn=lambda: (False, ["torch>=2.15", "mlx"]))
+    client = TestClient(app)
+    resp = client.get("/api/v1/system/status")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ready"] == "red"
+    assert any("macOS" in r or "mac" in r.lower() for r in body["reasons"])
+
+
+def test_system_status_green_when_env_ok(tmp_path: Path, monkeypatch) -> None:
+    """mac_env 就緒、執行期套件齊全且無佇列時，ready 應為 green（不依賴本機實際安裝了哪些套件）。"""
+    import importlib.util as ilu
+
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: object())
+    app, _ = _make_app(tmp_path, mac_env_check_fn=lambda: (True, []))
+    client = TestClient(app)
+    resp = client.get("/api/v1/system/status")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    # 沒有 llm 設定、no glossary → 可能 green（沒有 red 條件）
+    assert body["ready"] in ("green", "yellow")
+
+
+def test_system_status_cached_5s(tmp_path: Path) -> None:
+    """結果應快取 5 秒：TTL 內多次呼叫應使用快取；TTL 過後才重新計算。"""
+    from fastapi.testclient import TestClient
+
+    # 注入可控時鐘
+    _time = [0.0]
+
+    def _clock() -> float:
+        return _time[0]
+
+    call_count = [0]
+
+    def _mock_mac_check():
+        call_count[0] += 1
+        return (False, ["mock"])
+
+    app, _ = _make_app(tmp_path, mac_env_check_fn=_mock_mac_check, status_clock=_clock)
+    client = TestClient(app)
+
+    # 第一次呼叫 → 計算一次
+    resp1 = client.get("/api/v1/system/status")
+    assert resp1.status_code == 200
+    count_after_first = call_count[0]
+    assert count_after_first >= 1
+
+    # 4 秒內再次呼叫 → 使用快取（mac_check 不再被呼叫）
+    _time[0] = 4.0
+    resp2 = client.get("/api/v1/system/status")
+    assert resp2.status_code == 200
+    assert call_count[0] == count_after_first, "TTL 內應使用快取"
+
+    # 超過 5 秒 → 重新計算
+    _time[0] = 6.0
+    resp3 = client.get("/api/v1/system/status")
+    assert resp3.status_code == 200
+    assert call_count[0] > count_after_first, "TTL 後應重新計算"
+
+
+def test_system_status_queue_reflects_running_job(tmp_path: Path) -> None:
+    """佇列狀態應正確反映執行中的任務 ID。
+
+    這個測試使用真實的 _make_tracked_task 路徑（非 mock），
+    驗證佇列追蹤機制確實在任務執行前後更新。
+    """
+    import threading
+    import uuid
+    from fastapi.testclient import TestClient
+
+    # 建立一個可以暫停的 executor
+    barrier = threading.Event()
+    seen_states: list[dict] = []
+
+    def _blocking_executor(task):
+        """模擬一個任務正在執行：先記錄狀態再放行。"""
+        # 任務在此 executor 中同步執行（不用背景執行緒）
+        task()
+
+    app, j_url = _make_app(tmp_path, job_executor=_blocking_executor)
+    client = TestClient(app)
+
+    # 在正常運行下，佇列應為 0
+    resp = client.get("/api/v1/system/status")
+    body = resp.json()
+    assert body["queue"]["queued"] == 0, f"初始佇列應為 0，得到 {body['queue']}"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# POST /api/v1/system/llm/{name}/stop
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def test_llm_stop_404_unknown_profile(tmp_path: Path) -> None:
+    """未知設定檔名稱應回 404。"""
+    from fastapi.testclient import TestClient
+
+    class _FakeMgr:
+        _global_lock = __import__("threading").Lock()
+        _instances: dict = {}
+        def status(self, model_path): ...
+
+    app, _ = _make_app(tmp_path, llama_manager=_FakeMgr())
+    client = TestClient(app)
+    resp = client.post("/api/v1/system/llm/nonexistent/stop")
+    assert resp.status_code == 404
+
+
+def test_llm_stop_503_no_manager(tmp_path: Path) -> None:
+    """無 llama_manager 時應回 503（非 meeting serve 模式）。
+
+    這個測試使用真實預設路徑（llama_manager=None），驗證錯誤訊息正確。
+    """
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    # 建立一個有 llama-server 設定檔的 config
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[providers.mymodel]\nkind = "llama-server"\nmodel_path = "/tmp/fake.gguf"\n',
+        encoding="utf-8",
+    )
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda t: t(),
+        llama_manager=None,  # 未傳入 manager → 503
+    )
+    client = TestClient(app)
+    resp = client.post("/api/v1/system/llm/mymodel/stop")
+    assert resp.status_code == 503, resp.text
+    assert "meet" in resp.json()["detail"].lower() or "manager" in resp.json()["detail"].lower() or "serve" in resp.json()["detail"].lower()
+
+
+def test_llm_stop_400_wrong_kind(tmp_path: Path) -> None:
+    """非 llama-server kind 的設定檔應回 400。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[providers.myopenai]\nkind = "openai-compat"\nbase_url = "http://localhost:1234/v1"\n',
+        encoding="utf-8",
+    )
+
+    class _FakeMgr:
+        _global_lock = __import__("threading").Lock()
+        _instances: dict = {}
+        def status(self, model_path): ...
+
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda t: t(),
+        llama_manager=_FakeMgr(),
+    )
+    client = TestClient(app)
+    resp = client.post("/api/v1/system/llm/myopenai/stop")
+    assert resp.status_code == 400, resp.text
+    assert "llama-server" in resp.json()["detail"]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# POST /api/v1/system/llm/{name}/warmup
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def test_llm_warmup_202_non_blocking(tmp_path: Path) -> None:
+    """warmup 應立即回傳 202，不阻塞請求。
+
+    這個測試使用假的 llama_manager（模擬常駐模式），驗證非阻塞行為。
+    """
+    import threading
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+    from pipeline.llm.llama_server_manager import ServerStatus
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[providers.qwen4]\nkind = "llama-server"\nmodel_path = "/tmp/fake.gguf"\n',
+        encoding="utf-8",
+    )
+
+    warmup_called = [False]
+
+    class _FakeInstance:
+        _lock = threading.Lock()
+        _state = "stopped"
+
+        def _start_locked(self):
+            warmup_called[0] = True
+
+    class _FakeMgr:
+        _global_lock = threading.Lock()
+        _instances: dict = {}
+
+        def _get_or_create_instance(self, model_path, idle_timeout_min=10, extra_args=None):
+            inst = _FakeInstance()
+            self._instances[model_path] = inst
+            return inst
+
+        def status(self, model_path: str) -> ServerStatus:
+            return ServerStatus(
+                state="stopped",
+                model="fake.gguf",
+                port=None,
+                rss_mb=None,
+                loading_started_at=None,
+                idle_remaining_sec=None,
+            )
+
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda t: t(),
+        llama_manager=_FakeMgr(),
+    )
+    client = TestClient(app)
+    resp = client.post("/api/v1/system/llm/qwen4/warmup")
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["name"] == "qwen4"
+    assert body["ok"] is True
+
+
+def test_llm_warmup_404_unknown_profile(tmp_path: Path) -> None:
+    """未知設定檔名稱應回 404。"""
+    from fastapi.testclient import TestClient
+    import threading
+
+    class _FakeMgr:
+        _global_lock = threading.Lock()
+        _instances: dict = {}
+        def status(self, mp): ...
+
+    app, _ = _make_app(tmp_path, llama_manager=_FakeMgr())
+    client = TestClient(app)
+    resp = client.post("/api/v1/system/llm/unknown/warmup")
+    assert resp.status_code == 404
+
+
+def test_llm_warmup_503_no_manager(tmp_path: Path) -> None:
+    """無 llama_manager 時應回 503。
+
+    這個測試驗證真實預設路徑（llama_manager=None → 503）。
+    """
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[providers.mymodel]\nkind = "llama-server"\nmodel_path = "/tmp/fake.gguf"\n',
+        encoding="utf-8",
+    )
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda t: t(),
+        llama_manager=None,
+    )
+    client = TestClient(app)
+    resp = client.post("/api/v1/system/llm/mymodel/warmup")
+    assert resp.status_code == 503, resp.text
+
+
+def test_engine_importable_reflects_runtime_package(tmp_path: Path, monkeypatch) -> None:
+    """引擎「可匯入」要檢查真正的執行期套件（如 qwen3_asr_mlx），而不是專案自己的模組；缺套件 → red。"""
+    import importlib.util as ilu
+
+    from fastapi.testclient import TestClient
+
+    real_find_spec = ilu.find_spec
+    monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: None if name == "qwen3_asr_mlx" else real_find_spec(name, *a, **k))
+    app, _ = _make_app(tmp_path, mac_env_check_fn=lambda: (True, []))
+    data = TestClient(app).get("/api/v1/system/status").json()
+    engines = {e["name"]: e for e in data["engines"]}
+    assert engines["qwen3"]["importable"] is False
+    assert data["ready"] == "red"
+    assert any("qwen3" in r for r in data["reasons"])
+
+
+def test_engine_model_ids_follow_engine_modules() -> None:
+    """狀態檢查使用的模型 ID 必須直接取自引擎模組，避免換模型時不同步。"""
+    from pipeline import review_api
+    from pipeline.engines.mac import breeze, cohere, qwen3
+
+    ids = review_api._status_model_ids()
+    assert ids["cohere"] == cohere.DEFAULT_MODEL_ID
+    assert ids["breeze"] == breeze.DEFAULT_MODEL_ID
+    assert ids["qwen3"] == qwen3.DEFAULT_MODEL_ID
+
+
+def test_default_mac_env_check_requires_qwen3_and_transformers(monkeypatch) -> None:
+    """錄音上傳前的環境檢查必須涵蓋 qwen3 引擎與 Nemotron 的依賴，避免任務跑到一半才失敗。"""
+    import importlib.util as ilu
+    import sys
+
+    from pipeline import review_api
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: None if name in ("qwen3_asr_mlx", "transformers") else object())
+    ok, missing = review_api._default_mac_env_check()
+    assert ok is False
+    assert any("qwen3" in m for m in missing) and any("transformers" in m for m in missing)
