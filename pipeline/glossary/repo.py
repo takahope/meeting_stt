@@ -25,6 +25,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 # ── 資料結構 ─────────────────────────────────────────────────────────────
@@ -316,7 +317,7 @@ class JobRepo(ABC):
     def list_jobs(
         self,
         *,
-        status: str | None = None,
+        status: str | Sequence[str] | None = None,
         domain_tag: str | None = None,
         kind: str | None = None,
         q: str | None = None,
@@ -1523,7 +1524,7 @@ class _SqliteJobRepo(JobRepo):
     def list_jobs(
         self,
         *,
-        status: str | None = None,
+        status: str | Sequence[str] | None = None,
         domain_tag: str | None = None,
         kind: str | None = None,
         q: str | None = None,
@@ -1532,7 +1533,11 @@ class _SqliteJobRepo(JobRepo):
     ) -> tuple[list[dict[str, Any]], int]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status is not None:
+        if isinstance(status, (list, tuple, set, frozenset)):
+            statuses = list(status)
+            clauses.append(f"job_status IN ({','.join('?' * len(statuses))})")
+            params.extend(statuses)
+        elif status is not None:
             clauses.append("job_status=?")
             params.append(status)
         if domain_tag is not None:

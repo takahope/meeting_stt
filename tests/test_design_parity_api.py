@@ -141,3 +141,26 @@ def test_job_timestamps_are_utc_iso_with_timezone(tmp_path: Path) -> None:
 
     listed = client.get("/api/v1/jobs").json()["jobs"][0]
     assert listed["created_at"] == job["created_at"]
+
+
+def test_cli_done_and_partial_jobs_are_exposed_as_llm_done(tmp_path: Path) -> None:
+    """CLI（meeting import-raw／transcribe）寫入 done／partial；前端狀態機只認 llm_done，
+    舊任務需視為已完成，才能在工作台審閱與篩選。"""
+    from pipeline.glossary.repo import open_job_repo
+
+    client = _make_app(tmp_path)
+    repo = open_job_repo(f"sqlite:///{tmp_path / 'jobs.db'}")
+    repo.create_job("cli-done", audio_uri="a.json", domain_tag="資安", job_status="queued")
+    repo.update_job_status("cli-done", "done")
+    repo.create_job("cli-partial", audio_uri="b.json", domain_tag="資安", job_status="queued")
+    repo.update_job_status("cli-partial", "partial")
+    repo.create_job("cli-failed", audio_uri="c.json", domain_tag="資安", job_status="queued")
+    repo.update_job_status("cli-failed", "failed")
+    repo.close()
+
+    assert client.get("/api/v1/jobs/cli-done").json()["job_status"] == "llm_done"
+    assert client.get("/api/v1/jobs/cli-partial").json()["job_status"] == "llm_done"
+
+    body = client.get("/api/v1/jobs", params={"status": "llm_done"}).json()
+    assert {j["job_id"] for j in body["jobs"]} == {"cli-done", "cli-partial"}
+    assert body["total"] == 2

@@ -1674,9 +1674,13 @@ def create_app(
         _, j_repo = _open_repos(cfg)
         status_filter = status.strip() or None if status is not None else None
         domain_filter = domain.strip() or None if domain is not None else None
+        # llm_done 一併納入 CLI 寫入的 done／partial（對外統一顯示為 llm_done）
+        status_query: Any = (
+            ("llm_done", *_LEGACY_DONE_STATUSES) if status_filter == "llm_done" else status_filter
+        )
         try:
             rows, total = j_repo.list_jobs(
-                status=status_filter,
+                status=status_query,
                 domain_tag=domain_filter,
                 kind=kind,
                 q=q,
@@ -4301,6 +4305,9 @@ def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
     return resolved
 
 
+# CLI（meeting import-raw／transcribe）寫入的完成狀態；API 對外統一為 llm_done
+_LEGACY_DONE_STATUSES = ("done", "partial")
+
 _JOB_TIMESTAMP_FIELDS = ("created_at", "started_at", "finished_at", "reviewed_at", "stage_started_at")
 
 
@@ -4338,6 +4345,8 @@ def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
         "audio_path",   # 不暴露本機絕對路徑
     }
     sanitized = {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+    if sanitized.get("job_status") in _LEGACY_DONE_STATUSES:
+        sanitized["job_status"] = "llm_done"
     for ts_field in _JOB_TIMESTAMP_FIELDS:
         if ts_field in sanitized:
             sanitized[ts_field] = _utc_iso(sanitized[ts_field])
