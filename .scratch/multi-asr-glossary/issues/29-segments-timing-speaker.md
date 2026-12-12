@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** todo
+**Status:** done
 
 **Blocked by:** 30（需保存 speakers 對應）
 
@@ -10,7 +10,7 @@
 
 ## 驗收重點
 
-- [ ] `JobSegmentOut` 新增 start、end、speaker、display_name（皆可為 null）
-- [ ] display_name 依任務建單時保存的 speakers 對應解析
-- [ ] raw_asr 缺檔或格式錯誤時四欄皆為 null，不報錯
-- [ ] 更新 OpenAPI 契約
+- [x] `JobSegmentOut` 新增 start、end、speaker、display_name（皆可為 null）
+- [x] display_name 依任務建單時保存的 speakers 對應解析
+- [x] raw_asr 缺檔或格式錯誤時四欄皆為 null，不報錯
+- [x] 更新 OpenAPI 契約
