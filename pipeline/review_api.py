@@ -1950,103 +1950,110 @@ def create_app(
             _close_quietly(g_repo, j_repo)
 
         # ── 重新匯出逐字稿、字幕與既有的 docx ────────────────────────────────
-        transcript_raw = latest_record.get("transcript_path") if latest_record else None
-        if transcript_raw:
-            t_path = Path(transcript_raw)
-            effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
-            if not t_path.resolve().is_relative_to(effective_base):
-                re_export_warnings.append(
-                    "任務檔案位於 jobs_base_dir 以外（CLI 輸出），僅學習詞庫未寫檔"
-                )
-            else:
-                resolved_files = _resolve_job_files(latest_record or {})
-                stem = (
-                    t_path.name[: -len("_transcript.md")]
-                    if t_path.name.endswith("_transcript.md")
-                    else t_path.stem
-                )
-                docx_target = resolved_files.get("transcript_docx")
-
-                if body.transcript is not None:
-                    # transcript 模式：只寫入 transcript.md（及既有 docx），不動 .srt
-                    _atomic_write_jobs_dir(t_path, body.transcript)
-                    re_exported_kinds.append("transcript")
-                    if docx_target is not None:
-                        if _reexport_docx_atomic(t_path, docx_target, re_export_warnings):
-                            re_exported_kinds.append("transcript_docx")
+        # 詞庫學習此時已寫入：匯出失敗只能以 warnings 回報，不可回 5xx 讓前端誤判而重送（會重複學習）
+        try:
+            transcript_raw = latest_record.get("transcript_path") if latest_record else None
+            if transcript_raw:
+                t_path = Path(transcript_raw)
+                effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+                if not t_path.resolve().is_relative_to(effective_base):
                     re_export_warnings.append(
-                        "transcript 模式僅更新逐字稿（與既有的 docx），字幕（.srt）未同步更新"
+                        "任務檔案位於 jobs_base_dir 以外（CLI 輸出），僅學習詞庫未寫檔"
                     )
                 else:
-                    # segments 模式：沿用 raw_asr 時間軸與 request_params.speakers 重新匯出
-                    raw_asr_raw = latest_record.get("raw_asr_path") if latest_record else None
-                    if not raw_asr_raw or not Path(raw_asr_raw).is_file():
+                    resolved_files = _resolve_job_files(latest_record or {})
+                    stem = (
+                        t_path.name[: -len("_transcript.md")]
+                        if t_path.name.endswith("_transcript.md")
+                        else t_path.stem
+                    )
+                    docx_target = resolved_files.get("transcript_docx")
+
+                    if body.transcript is not None:
+                        # transcript 模式：只寫入 transcript.md（及既有 docx），不動 .srt
+                        _atomic_write_jobs_dir(t_path, body.transcript)
+                        re_exported_kinds.append("transcript")
+                        if docx_target is not None:
+                            if _reexport_docx_atomic(t_path, docx_target, re_export_warnings):
+                                re_exported_kinds.append("transcript_docx")
                         re_export_warnings.append(
-                            "找不到 raw_asr.json，無法重新投影時間軸與匯出逐字稿／字幕"
+                            "transcript 模式僅更新逐字稿（與既有的 docx），字幕（.srt）未同步更新"
                         )
                     else:
-                        try:
-                            raw_asr = read_raw_asr(Path(raw_asr_raw))
-                        except (RawAsrValidationError, Exception) as exc:
-                            re_export_warnings.append(f"raw_asr.json 讀取失敗，未重新匯出：{exc}")
-                            raw_asr = None
-
-                        if raw_asr is not None:
-                            req_params: dict[str, Any] = {}
-                            req_params_raw = latest_record.get("request_params") if latest_record else None
-                            if req_params_raw:
-                                try:
-                                    req_params = (
-                                        json.loads(req_params_raw)
-                                        if isinstance(req_params_raw, str)
-                                        else dict(req_params_raw)
-                                    )
-                                except Exception:
-                                    req_params = {}
-                            timing_engine = str(req_params.get("timing_engine") or "cohere")
-                            speakers_str = req_params.get("speakers")
-                            display_names = (
-                                parse_display_names(speakers_str) if speakers_str else {}
+                        # segments 模式：沿用 raw_asr 時間軸與 request_params.speakers 重新匯出
+                        raw_asr_raw = latest_record.get("raw_asr_path") if latest_record else None
+                        if not raw_asr_raw or not Path(raw_asr_raw).is_file():
+                            re_export_warnings.append(
+                                "找不到 raw_asr.json，無法重新投影時間軸與匯出逐字稿／字幕"
                             )
+                        else:
+                            try:
+                                raw_asr = read_raw_asr(Path(raw_asr_raw))
+                            except (RawAsrValidationError, Exception) as exc:
+                                re_export_warnings.append(f"raw_asr.json 讀取失敗，未重新匯出：{exc}")
+                                raw_asr = None
 
-                            fused_texts: dict[int, str] = {}
-                            for seg_k, seg_v in merged_segments.items():
-                                if seg_k.lstrip("-").isdigit():
-                                    fused_texts[int(seg_k)] = seg_v
-                            for seg in raw_asr.segments:
-                                if seg.segment_id not in fused_texts:
-                                    fallback_txt, _ = _pick_segment_text(seg, timing_engine)
-                                    if fallback_txt is not None:
-                                        fused_texts[seg.segment_id] = fallback_txt
+                            if raw_asr is not None:
+                                req_params: dict[str, Any] = {}
+                                req_params_raw = latest_record.get("request_params") if latest_record else None
+                                if req_params_raw:
+                                    try:
+                                        req_params = (
+                                            json.loads(req_params_raw)
+                                            if isinstance(req_params_raw, str)
+                                            else dict(req_params_raw)
+                                        )
+                                    except Exception:
+                                        req_params = {}
+                                timing_engine = str(req_params.get("timing_engine") or "cohere")
+                                speakers_str = req_params.get("speakers")
+                                display_names = (
+                                    parse_display_names(speakers_str) if speakers_str else {}
+                                )
 
-                            with tempfile.TemporaryDirectory() as tmpdir:
-                                tmp_dir_path = Path(tmpdir)
-                                tmp_srt = tmp_dir_path / f"{stem}.srt"
-                                tmp_transcript = tmp_dir_path / f"{stem}_transcript.md"
-                                project_and_export_cues(
-                                    raw_asr,
-                                    timing_engine,
-                                    fused_texts,
-                                    display_names=display_names,
-                                    srt_path=tmp_srt,
-                                    transcript_path=tmp_transcript,
-                                    job_id=job_id,
-                                )
-                                srt_target = resolved_files.get("srt") or (
-                                    t_path.parent / f"{stem}.srt"
-                                )
-                                _atomic_write_jobs_dir(
-                                    t_path, tmp_transcript.read_text(encoding="utf-8")
-                                )
-                                re_exported_kinds.append("transcript")
-                                _atomic_write_jobs_dir(
-                                    srt_target, tmp_srt.read_text(encoding="utf-8")
-                                )
-                                re_exported_kinds.append("srt")
+                                fused_texts: dict[int, str] = {}
+                                for seg_k, seg_v in merged_segments.items():
+                                    if seg_k.lstrip("-").isdigit():
+                                        fused_texts[int(seg_k)] = seg_v
+                                for seg in raw_asr.segments:
+                                    if seg.segment_id not in fused_texts:
+                                        fallback_txt, _ = _pick_segment_text(seg, timing_engine)
+                                        if fallback_txt is not None:
+                                            fused_texts[seg.segment_id] = fallback_txt
 
-                            if docx_target is not None:
-                                if _reexport_docx_atomic(t_path, docx_target, re_export_warnings):
-                                    re_exported_kinds.append("transcript_docx")
+                                with tempfile.TemporaryDirectory() as tmpdir:
+                                    tmp_dir_path = Path(tmpdir)
+                                    tmp_srt = tmp_dir_path / f"{stem}.srt"
+                                    tmp_transcript = tmp_dir_path / f"{stem}_transcript.md"
+                                    project_and_export_cues(
+                                        raw_asr,
+                                        timing_engine,
+                                        fused_texts,
+                                        display_names=display_names,
+                                        srt_path=tmp_srt,
+                                        transcript_path=tmp_transcript,
+                                        job_id=job_id,
+                                    )
+                                    srt_target = resolved_files.get("srt") or (
+                                        t_path.parent / f"{stem}.srt"
+                                    )
+                                    _atomic_write_jobs_dir(
+                                        t_path, tmp_transcript.read_text(encoding="utf-8")
+                                    )
+                                    re_exported_kinds.append("transcript")
+                                    _atomic_write_jobs_dir(
+                                        srt_target, tmp_srt.read_text(encoding="utf-8")
+                                    )
+                                    re_exported_kinds.append("srt")
+
+                                if docx_target is not None:
+                                    if _reexport_docx_atomic(t_path, docx_target, re_export_warnings):
+                                        re_exported_kinds.append("transcript_docx")
+
+        except HTTPException as exc:
+            re_export_warnings.append(f"詞庫已學習，但重新匯出失敗：{exc.detail}")
+        except Exception as exc:  # noqa: BLE001
+            re_export_warnings.append(f"詞庫已學習，但重新匯出失敗：{exc}")
 
         payload = report.to_json()
         payload["re_exported_kinds"] = re_exported_kinds

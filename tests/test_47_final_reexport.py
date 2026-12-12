@@ -308,3 +308,31 @@ def test_put_final_outside_jobs_base_dir_learns_only_and_warns(tmp_path: Path) -
     assert cli_transcript.read_text(encoding="utf-8") == orig_transcript
     assert cli_srt.read_text(encoding="utf-8") == orig_srt
     assert not cli_transcript.with_name(cli_transcript.name + ".prev").exists()
+
+
+def test_put_final_reexport_failure_after_learning_returns_200_with_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """詞庫學習已寫入後重新匯出才失敗：不可回 500（前端會誤判而重送、造成重複學習），改以 warnings 回報。"""
+    import pipeline.import_service as import_service
+
+    client, _, _ = _make_app(tmp_path)
+    job_id = _create_job_via_api(client)
+    transcript_path = tmp_path / "jobs" / job_id / "sec_weekly_transcript.md"
+    old_transcript = transcript_path.read_text(encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("投影失敗（測試）")
+
+    monkeypatch.setattr(import_service, "project_and_export_cues", _boom)
+
+    resp = client.put(
+        f"/api/v1/jobs/{job_id}/final",
+        json={"segments": {"1": "我們確認SoIC的流程"}},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert any(a["canonical_term"] == "SoIC" for a in body["added_aliases"])
+    assert body["re_exported_kinds"] == []
+    assert any("重新匯出失敗" in w and "投影失敗（測試）" in w for w in body["warnings"])
+    assert transcript_path.read_text(encoding="utf-8") == old_transcript
