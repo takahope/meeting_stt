@@ -15,3 +15,6 @@
 - [ ] 依 DESIGN.md 實作 design tokens、亮暗色主題、可收合側欄與 9 頁路由骨架
 - [ ] `meeting serve` 未帶 `--static-dir` 時自動託管 `web/dist/`，缺少時提示先 build；`web/dist/` 加入 .gitignore
 - [ ] 設好 Vitest + Testing Library + MSW
+
+## 修訂（一鍵規格 §7.1）
+- [ ] 兩層路由：`/` 與 `/m/:id` 屬於一鍵層，其餘頁面移到 `/studio/…`；兩層使用不同的 layout（一鍵層沒有側欄）

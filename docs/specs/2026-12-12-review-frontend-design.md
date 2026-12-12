@@ -3,6 +3,8 @@
 > Labels: `ready-for-agent`
 >
 > 定案方式：2026-12-11～12 grilling 訪談（Q1–Q23），所有決策皆經使用者確認。
+> **修訂（2026-12-12）**：`docs/specs/2026-12-12-one-click-meeting-design.md` 新增一鍵層；本規格的頁面改為「工作台」，路由移到 `/studio/…`（見該規格 §7.1），首頁 `/` 改為一鍵首頁。音訊上傳已移入範圍（ticket 41）。
+>
 > 前置：`docs/specs/2026-12-11-review-api-v2-spec.md`（審閱 API v2，tickets 22–26 已完成）。
 
 ## Problem Statement
@@ -140,11 +142,11 @@ locality = "local"             # 選填；預設依 base_url 主機判定
 
 ## Out of Scope
 
-- 音訊上傳與播放、從錄音直接轉錄（`meeting transcribe`）的 HTTP 化
+- 逐段音訊播放（音訊上傳與轉錄的 HTTP 化已移入一鍵規格 ticket 41）
 - 任務取消、任務刪除、多 worker 並行
 - 多使用者、登入、操作者切換
 - 手機版、多語系
-- `kind = "openai-compat"` 以外的 Provider 設定檔（agy、claude、codex、local 仍以規格字串指定）
+- `openai-compat` 與 `llama-server`（一鍵規格 ticket 40）以外的 Provider 設定檔（agy、claude、codex 仍以規格字串指定）
 
 ## Tickets
 
