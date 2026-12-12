@@ -992,4 +992,352 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       });
     });
   });
+
+  describe('Ticket 49：工作台任務詳情頁單獨補產會議總結', () => {
+    it('會議總結分頁空狀態可開對話框選模型與 docx，送出後輪詢至完成並顯示預覽與下載按鈕', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+      let phase: 'idle' | 'queued' | 'loading' | 'running' | 'done' = 'idle';
+      let capturedBody: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              summary_llm: 'profile:lmstudio',
+              docx: false,
+              effective_docx: false,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              summary_llm: 'profile:lmstudio',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+                {
+                  name: 'qwen4',
+                  kind: 'llama-server',
+                  base_url: '',
+                  model: 'qwen4.gguf',
+                  locality: 'local',
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: '/models/qwen4.gguf',
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-studio-sum', () => {
+          if (phase === 'idle') {
+            return HttpResponse.json(
+              makeJob({
+                job_id: 'job-studio-sum',
+                title: '無總結任務',
+                job_status: 'llm_done',
+                available_files: ['srt', 'transcript'],
+                can_summarize: true,
+              }),
+            );
+          }
+          if (phase === 'queued') {
+            return HttpResponse.json(
+              makeJob({
+                job_id: 'job-studio-sum',
+                title: '無總結任務',
+                job_status: 'llm_done',
+                available_files: ['srt', 'transcript'],
+                can_summarize: true,
+                summary_status: 'queued',
+                summary_queue_position: 1,
+              }),
+            );
+          }
+          if (phase === 'loading') {
+            return HttpResponse.json(
+              makeJob({
+                job_id: 'job-studio-sum',
+                title: '無總結任務',
+                job_status: 'llm_done',
+                available_files: ['srt', 'transcript'],
+                can_summarize: true,
+                summary_status: 'running',
+                llm_loading: true,
+              }),
+            );
+          }
+          if (phase === 'running') {
+            return HttpResponse.json(
+              makeJob({
+                job_id: 'job-studio-sum',
+                title: '無總結任務',
+                job_status: 'llm_done',
+                available_files: ['srt', 'transcript'],
+                can_summarize: true,
+                summary_status: 'running',
+                llm_loading: false,
+              }),
+            );
+          }
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-studio-sum',
+              title: '無總結任務',
+              job_status: 'llm_done',
+              available_files: ['srt', 'transcript', 'summary', 'summary_docx'],
+              can_summarize: false,
+            }),
+          );
+        }),
+        http.get('/api/v1/jobs/job-studio-sum/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-studio-sum',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-studio-sum/files/:kind', ({ params }) => {
+          if (params.kind === 'srt') {
+            return HttpResponse.text('1\n00:00:00,000 --> 00:00:02,000\n字幕內容');
+          }
+          if (params.kind === 'summary') {
+            return HttpResponse.text('### 補產總結\n\n- 確認進度');
+          }
+          return HttpResponse.text('逐字稿');
+        }),
+        http.post('/api/v1/jobs/job-studio-sum/summarize', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          phase = 'queued';
+          return HttpResponse.json(
+            {
+              job_id: 'job-studio-sum',
+              summary_status: 'queued',
+            } satisfies Schemas['SummarizeJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-studio-sum']);
+
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      const openBtn = await screen.findByRole('button', { name: '產生會議總結' });
+      await user.click(openBtn);
+
+      const dialog = await screen.findByRole('dialog', { name: '產生會議總結' });
+      const select = within(dialog).getByLabelText('總結 LLM 服務') as HTMLSelectElement;
+      expect(select.value).toBe('profile:lmstudio');
+      const docxCheckbox = within(dialog).getByLabelText('同時輸出 Word (.docx)') as HTMLInputElement;
+      expect(docxCheckbox.checked).toBe(false);
+
+      await user.selectOptions(select, 'profile:qwen4');
+      await user.click(docxCheckbox);
+      await user.click(within(dialog).getByRole('button', { name: '開始產生' }));
+
+      await waitFor(() => {
+        expect(capturedBody).toEqual({ summary_llm: 'profile:qwen4', docx: true });
+      });
+
+      expect(await screen.findByText(/排隊中，前面還有 1 個/)).toBeInTheDocument();
+
+      phase = 'loading';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(await screen.findByText(/載入語言模型中/)).toBeInTheDocument();
+
+      phase = 'running';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(await screen.findByText(/正在產生會議總結/)).toBeInTheDocument();
+
+      phase = 'done';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('補產總結');
+      expect(screen.getByRole('button', { name: '複製內容' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '下載 summary' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '下載 會議總結 (.docx)' })).toBeEnabled();
+      expect(await screen.findByText('會議總結已產生')).toBeInTheDocument();
+    });
+
+    it('原任務 local_only=true 時對話框停用雲端選項並阻擋送出空值，外部 CLI 任務停用產生按鈕', async () => {
+      const user = userEvent.setup();
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              summary_llm: null,
+              docx: true,
+              effective_docx: true,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              summary_llm: null,
+              llm: null,
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+                {
+                  name: 'cloud_openai',
+                  kind: 'openai-compat',
+                  base_url: 'https://api.openai.com/v1',
+                  model: 'gpt-4o',
+                  locality: 'cloud',
+                  effective_locality: 'cloud',
+                  api_key_set: true,
+                  api_key_masked: 'sk-***',
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: false,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-local-only', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-local-only',
+              title: '機密會議',
+              job_status: 'llm_done',
+              available_files: ['srt', 'transcript'],
+              can_summarize: true,
+              request_params: { local_only: true },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-local-only/segments', () =>
+          HttpResponse.json({ job_id: 'job-local-only', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-local-only/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      const view1 = renderAppAt(['/studio/jobs/job-local-only']);
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      await user.click(await screen.findByRole('button', { name: '產生會議總結' }));
+
+      const dialog = await screen.findByRole('dialog', { name: '產生會議總結' });
+      const select = within(dialog).getByLabelText('總結 LLM 服務') as HTMLSelectElement;
+      const cloudOpt = within(select).getByRole('option', {
+        name: /cloud_openai/,
+      }) as HTMLOptionElement;
+      const agyOpt = within(select).getByRole('option', { name: /agy/ }) as HTMLOptionElement;
+      expect(cloudOpt.disabled).toBe(true);
+      expect(agyOpt.disabled).toBe(true);
+
+      // 未選擇本機模型時應停用開始產生
+      const submitBtn = within(dialog).getByRole('button', { name: '開始產生' });
+      expect(submitBtn).toBeDisabled();
+      expect(within(dialog).getByText(/請選擇本機 LLM 服務/)).toBeInTheDocument();
+
+      // 改選本機模型後解除停用
+      await user.selectOptions(select, 'profile:lmstudio');
+      expect(submitBtn).toBeEnabled();
+      view1.unmount();
+
+      // 外部 CLI 任務停用按鈕並顯示原因
+      server.use(
+        http.get('/api/v1/jobs/job-cli-studio', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-cli-studio',
+              title: '外部 CLI 任務',
+              job_status: 'llm_done',
+              available_files: ['srt', 'transcript'],
+              can_summarize: false,
+              summarize_disabled_reason: '外部 CLI 任務不支援透過網頁寫入檔案',
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-cli-studio/segments', () =>
+          HttpResponse.json({ job_id: 'job-cli-studio', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-cli-studio/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-cli-studio']);
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      expect(await screen.findByText('外部 CLI 任務不支援透過網頁寫入檔案')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '產生會議總結' })).toBeDisabled();
+    });
+
+    it('工作台補產失敗時顯示錯誤與「重新設定並重試」按鈕，點擊可重開對話框', async () => {
+      const user = userEvent.setup();
+
+      server.use(
+        http.get('/api/v1/jobs/job-studio-fail', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-studio-fail',
+              title: '總結失敗任務',
+              job_status: 'human_reviewed',
+              available_files: ['srt', 'transcript'],
+              can_summarize: true,
+              summary_status: 'failed',
+              summary_error: '提示詞超過上限',
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-studio-fail/segments', () =>
+          HttpResponse.json({ job_id: 'job-studio-fail', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-studio-fail/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-studio-fail']);
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      expect(await screen.findByText('提示詞超過上限')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '重新設定並重試' }));
+      expect(await screen.findByRole('dialog', { name: '產生會議總結' })).toBeInTheDocument();
+    });
+  });
 });

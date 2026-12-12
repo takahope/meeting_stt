@@ -25,12 +25,60 @@ export function ResultView({ job }: ResultViewProps) {
   const [speakerDrafts, setSpeakerDrafts] = useState<Record<string, string>>({});
   const [speakerError, setSpeakerError] = useState<string | null>(null);
   const [speakerSavedMessage, setSpeakerSavedMessage] = useState<string | null>(null);
+  const [summarizeRequestError, setSummarizeRequestError] = useState<string | null>(null);
   const initializedJobRef = useRef<string | null>(null);
 
   const availableSet = useMemo(() => new Set(job.available_files ?? []), [job.available_files]);
   const hasSummary = availableSet.has('summary');
   const hasTranscript = availableSet.has('transcript');
   const hasSrt = availableSet.has('srt');
+
+  const pipelineQuery = useQuery({
+    queryKey: ['settings', 'pipeline'],
+    queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
+    enabled: !hasSummary,
+  });
+
+  const llmSettingsQuery = useQuery({
+    queryKey: ['settings', 'llm'],
+    queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
+    enabled: !hasSummary,
+  });
+
+  const summarizeMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<Schemas['SummarizeJobAcceptedResponse']>(
+        `/api/v1/jobs/${encodeURIComponent(job.job_id)}/summarize`,
+        {
+          method: 'POST',
+          body: {},
+        },
+      ),
+    onSuccess: async () => {
+      setSummarizeRequestError(null);
+      await queryClient.invalidateQueries({ queryKey: ['job', job.job_id] });
+    },
+    onError: (err) => {
+      setSummarizeRequestError(err instanceof ApiError ? err.detail : '無法啟動會議總結');
+    },
+  });
+
+  useEffect(() => {
+    setSummarizeRequestError(null);
+  }, [job.job_id]);
+
+  const settingsLoaded = Boolean(pipelineQuery.data && llmSettingsQuery.data);
+  const effectiveLocalOnly =
+    llmSettingsQuery.data?.privacy === 'local-only' || Boolean(job.request_params?.local_only);
+  const hasConfiguredSummaryModel = Boolean(
+    pipelineQuery.data?.summary_llm ||
+      llmSettingsQuery.data?.summary_llm ||
+      llmSettingsQuery.data?.llm,
+  );
+  const missingLocalSummaryModel =
+    settingsLoaded && effectiveLocalOnly && !hasConfiguredSummaryModel;
+  const summarizeDisabled =
+    !job.can_summarize || missingLocalSummaryModel || summarizeMutation.isPending;
 
   const summaryQuery = useQuery({
     queryKey: ['job-file', job.job_id, 'summary'],
@@ -213,9 +261,78 @@ export function ResultView({ job }: ResultViewProps) {
           </div>
 
           {!hasSummary ? (
-            <p className="text-ui-sm text-text-muted">
-              此會議未產生總結（可能未設定總結模型或停用了自動總結）。
-            </p>
+            job.summary_status === 'queued' ? (
+              <Spinner
+                label={
+                  job.summary_queue_position != null && job.summary_queue_position > 0
+                    ? `排隊中，前面還有 ${job.summary_queue_position} 個…`
+                    : '排隊中，即將開始產生會議總結…'
+                }
+              />
+            ) : job.summary_status === 'running' ? (
+              <Spinner
+                label={
+                  job.llm_loading
+                    ? '載入語言模型中（首次約 2–3 分鐘）…'
+                    : '正在產生會議總結…'
+                }
+              />
+            ) : job.summary_status === 'failed' ? (
+              <div className="flex flex-col gap-3 items-start">
+                <p role="alert" className="text-ui-sm text-danger break-words">
+                  {job.summary_error || '產生會議總結失敗'}
+                </p>
+                {summarizeRequestError ? (
+                  <p role="alert" className="text-ui-xs text-danger break-words">
+                    {summarizeRequestError}
+                  </p>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={summarizeDisabled}
+                  onClick={() => summarizeMutation.mutate()}
+                >
+                  {summarizeMutation.isPending ? '送出中…' : '重試'}
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3 items-start">
+                <p className="text-ui-sm text-text-muted">
+                  此會議未產生總結（可能未設定總結模型或停用了自動總結）。
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    disabled={summarizeDisabled}
+                    onClick={() => summarizeMutation.mutate()}
+                  >
+                    {summarizeMutation.isPending ? '送出中…' : '產生會議總結'}
+                  </Button>
+                  {!job.can_summarize ? (
+                    <span className="text-ui-xs text-text-muted">
+                      {job.summarize_disabled_reason || '目前無法產生會議總結'}
+                    </span>
+                  ) : missingLocalSummaryModel ? (
+                    <span className="text-ui-xs text-text-muted">
+                      請先至工作台設定總結模型{' '}
+                      <Link
+                        to="/studio/settings/llm"
+                        className="text-primary-accent hover:underline font-medium"
+                      >
+                        前往設定
+                      </Link>
+                    </span>
+                  ) : null}
+                </div>
+                {summarizeRequestError ? (
+                  <p role="alert" className="text-ui-xs text-danger break-words">
+                    {summarizeRequestError}
+                  </p>
+                ) : null}
+              </div>
+            )
           ) : summaryQuery.isLoading ? (
             <Spinner label="載入會議總結中…" />
           ) : summaryQuery.isError ? (

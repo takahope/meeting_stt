@@ -1,0 +1,614 @@
+"""HTTP 審閱 API v2：已完成任務單獨補產會議總結（ticket 49）測試。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+
+@pytest.fixture
+def _db_urls(tmp_path: Path) -> tuple[str, str]:
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+    return g_url, j_url
+
+
+def _create_done_job(
+    j_url: str,
+    jobs_base_dir: Path,
+    job_id: str,
+    *,
+    stem: str = "meeting",
+    job_status: str = "done",
+    with_transcript: bool = True,
+    with_summary: bool = False,
+    request_params: dict[str, Any] | None = None,
+    transcript_dir: Path | None = None,
+) -> Path:
+    from pipeline.glossary.repo import open_job_repo
+
+    out_dir = transcript_dir if transcript_dir is not None else (jobs_base_dir / job_id)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    transcript_path = out_dir / f"{stem}_transcript.md"
+    if with_transcript:
+        transcript_path.write_text("# 會議逐字稿\n\n**[00:00:00,000 - 00:00:05,000] [SPEAKER_00]**\n大家好\n", encoding="utf-8")
+    if with_summary:
+        (out_dir / f"{stem}_summary.md").write_text("# 既有總結\n", encoding="utf-8")
+
+    j_repo = open_job_repo(j_url)
+    j_repo.create_job(
+        job_id,
+        audio_uri=f"{stem}.m4a",
+        domain_tag="資安",
+        transcript_path=str(transcript_path),
+        job_status=job_status,
+        request_params=json.dumps(request_params or {}, ensure_ascii=False),
+        output_stem=stem,
+    )
+    j_repo.close()
+    return transcript_path
+
+
+def test_summarize_without_body_uses_pipeline_settings_and_writes_summary(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """不帶 body 呼叫 POST /summarize 應沿用 [pipeline].summary_llm、回 202 並產出 _summary.md。"""
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "local-only"\n'
+        "[pipeline]\n"
+        'summary_llm = "profile:local_qwen"\n'
+        "docx = false\n\n"
+        "[providers.local_qwen]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1234/v1"\n'
+        'model = "qwen3-14b"\n',
+        encoding="utf-8",
+    )
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    transcript_path = _create_done_job(j_url, jobs_base, "job-ok-1", job_status="done")
+
+    captured: dict[str, Any] = {}
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        captured["t_path"] = t_path
+        captured["s_path"] = s_path
+        captured["agy_model"] = agy_model
+        captured["provider"] = provider
+        s_path.write_text("# 自動補產會議總結\n\n- 待辦事項\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    before = client.get("/api/v1/jobs/job-ok-1").json()
+    assert before["can_summarize"] is True
+    assert before["summarize_disabled_reason"] is None
+    assert before["summary_status"] is None
+
+    resp = client.post("/api/v1/jobs/job-ok-1/summarize")
+    assert resp.status_code == 202, resp.text
+    assert resp.json() == {"job_id": "job-ok-1", "summary_status": "queued"}
+
+    assert captured["t_path"] == transcript_path
+    assert captured["s_path"] == transcript_path.with_name("meeting_summary.md")
+    assert captured["agy_model"] is None
+    assert captured["provider"] is not None
+    assert getattr(captured["provider"], "_model", None) == "qwen3-14b"
+
+    after = client.get("/api/v1/jobs/job-ok-1").json()
+    assert after["job_status"] == "llm_done"
+    assert "summary" in after["available_files"]
+    assert after["can_summarize"] is False
+    assert after["summary_status"] is None
+    assert after["summary_error"] is None
+    assert after["summary_queue_position"] is None
+
+
+def test_summarize_overrides_llm_and_docx_preserves_human_reviewed(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """工作台指定 summary_llm 與 docx=true 時應覆寫系統預設、產出 .md 與 .docx 且保留 human_reviewed。"""
+    import sys
+    import types
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "allow-cloud"\n'
+        "[pipeline]\n"
+        'summary_llm = "profile:local_a"\n'
+        "docx = false\n\n"
+        "[providers.local_a]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1234/v1"\n'
+        'model = "model-a"\n\n'
+        "[providers.local_b]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1235/v1"\n'
+        'model = "model-b"\n',
+        encoding="utf-8",
+    )
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    transcript_path = _create_done_job(j_url, jobs_base, "job-rev-1", job_status="human_reviewed")
+
+    captured: dict[str, Any] = {}
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        captured["provider"] = provider
+        s_path.write_text("# 審閱後補產總結\n", encoding="utf-8")
+        return True
+
+    def _fake_convert_file(src: str, fmt: str, outputfile: str) -> None:
+        assert fmt == "docx"
+        Path(outputfile).write_bytes(b"FAKE_DOCX")
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+    monkeypatch.setitem(sys.modules, "pypandoc", types.SimpleNamespace(convert_file=_fake_convert_file))
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/v1/jobs/job-rev-1/summarize",
+        json={"summary_llm": "profile:local_b", "docx": True},
+    )
+    assert resp.status_code == 202, resp.text
+    assert getattr(captured["provider"], "_model", None) == "model-b"
+
+    summary_md = transcript_path.with_name("meeting_summary.md")
+    summary_docx = transcript_path.with_name("meeting_summary.docx")
+    assert summary_md.is_file()
+    assert summary_docx.is_file()
+
+    after = client.get("/api/v1/jobs/job-rev-1").json()
+    assert after["job_status"] == "human_reviewed"
+    assert "summary" in after["available_files"]
+    assert "summary_docx" in after["available_files"]
+    assert after["can_summarize"] is False
+
+
+def test_summarize_docx_failure_still_succeeds_with_markdown(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Word (.docx) 轉換失敗時應保留 _summary.md 且不將補產標記為 failed。"""
+    import sys
+    import types
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "allow-cloud"\n'
+        "[pipeline]\n"
+        "docx = true\n",
+        encoding="utf-8",
+    )
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    transcript_path = _create_done_job(j_url, jobs_base, "job-docx-warn", job_status="done")
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        s_path.write_text("# 雲端 agy 總結\n", encoding="utf-8")
+        return True
+
+    def _failing_convert(src: str, fmt: str, outputfile: str) -> None:
+        raise RuntimeError("pandoc error")
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+    monkeypatch.setitem(sys.modules, "pypandoc", types.SimpleNamespace(convert_file=_failing_convert))
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    resp = client.post("/api/v1/jobs/job-docx-warn/summarize", json={})
+    assert resp.status_code == 202
+    assert transcript_path.with_name("meeting_summary.md").is_file()
+    assert not transcript_path.with_name("meeting_summary.docx").exists()
+
+    after = client.get("/api/v1/jobs/job-docx-warn").json()
+    assert after["summary_status"] is None
+    assert "summary" in after["available_files"]
+
+
+def test_summarize_allow_cloud_without_llm_falls_back_to_agy(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """allow-cloud 未設定模型時應退回預設 agy（provider=None, agy_model=cfg.agy_model）。"""
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('privacy = "allow-cloud"\nagy_model = "gemini-2.5-pro"\n', encoding="utf-8")
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    _create_done_job(j_url, jobs_base, "job-agy-1", job_status="done")
+
+    captured: dict[str, Any] = {}
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        captured["agy_model"] = agy_model
+        captured["provider"] = provider
+        s_path.write_text("# agy 總結\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+    resp = client.post("/api/v1/jobs/job-agy-1/summarize")
+    assert resp.status_code == 202
+    assert captured["provider"] is None
+    assert captured["agy_model"] == "gemini-2.5-pro"
+
+
+def test_summarize_queue_position_duplicate_409_and_running_llm_loading(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """佇列等待應反映 summary_queue_position 與系統狀態、重複送出回 409、執行中應反映 llm_loading。"""
+    import threading
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.llm.llama_server_manager import ServerStatus
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "local-only"\n'
+        "[pipeline]\n"
+        'summary_llm = "profile:qwen4"\n\n'
+        "[providers.qwen4]\n"
+        'kind = "llama-server"\n'
+        'model_path = "/models/qwen4.gguf"\n',
+        encoding="utf-8",
+    )
+
+    class _FakeLlamaMgr:
+        state = "loading"
+
+        def status(self, model_path: str) -> ServerStatus:
+            assert model_path == "/models/qwen4.gguf"
+            return ServerStatus(
+                state=self.state,
+                model="qwen4.gguf",
+                port=None,
+                rss_mb=None,
+                loading_started_at=0.0,
+                idle_remaining_sec=None,
+            )
+
+    mgr = _FakeLlamaMgr()
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    _create_done_job(j_url, jobs_base, "job-q-1", job_status="done")
+    _create_done_job(j_url, jobs_base, "job-q-2", job_status="done")
+
+    tasks: list[Any] = []
+    entered = threading.Event()
+    release = threading.Event()
+    now = {"t": 100.0}
+
+    def _blocking_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        entered.set()
+        release.wait(timeout=5)
+        s_path.write_text("# 完成\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _blocking_summary)
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=tasks.append,
+        llama_manager=mgr,
+        status_clock=lambda: now["t"],
+    )
+    client = TestClient(app)
+
+    r1 = client.post("/api/v1/jobs/job-q-1/summarize")
+    r2 = client.post("/api/v1/jobs/job-q-2/summarize")
+    assert r1.status_code == 202
+    assert r2.status_code == 202
+    assert len(tasks) == 2
+
+    # 重複送出回 409
+    dup = client.post("/api/v1/jobs/job-q-1/summarize")
+    assert dup.status_code == 409
+
+    # 檢查排隊順位與不混淆 queue_position
+    j1 = client.get("/api/v1/jobs/job-q-1").json()
+    j2 = client.get("/api/v1/jobs/job-q-2").json()
+    assert j1["summary_status"] == "queued"
+    assert j1["summary_queue_position"] == 0
+    assert j1["queue_position"] is None
+    assert j2["summary_status"] == "queued"
+    assert j2["summary_queue_position"] == 1
+    assert j2["queue_position"] is None
+
+    # system/status 應反映排隊數量
+    sys_st = client.get("/api/v1/system/status").json()
+    assert sys_st["queue"]["queued"] == 2
+
+    # 啟動第一個任務並卡在 generate_meeting_summary 中
+    t = threading.Thread(target=tasks[0])
+    t.start()
+    assert entered.wait(timeout=2)
+
+    running_j1 = client.get("/api/v1/jobs/job-q-1").json()
+    assert running_j1["summary_status"] == "running"
+    assert running_j1["summary_queue_position"] is None
+    assert running_j1["llm_loading"] is True
+
+    # 執行中也不可重複送出
+    dup_running = client.post("/api/v1/jobs/job-q-1/summarize")
+    assert dup_running.status_code == 409
+
+    # 模型就緒後 llm_loading 轉為 False
+    mgr.state = "ready"
+    running_j1_ready = client.get("/api/v1/jobs/job-q-1").json()
+    assert running_j1_ready["llm_loading"] is False
+
+    # system/status 應計入執行中任務（推進時鐘跨過 5 秒快取）
+    now["t"] += 10.0
+    sys_running = client.get("/api/v1/system/status").json()
+    assert sys_running["queue"]["queued"] == 1
+    assert sys_running["queue"]["running_job_id"] == "summarize:job-q-1"
+
+    release.set()
+    t.join(timeout=2)
+
+    done_j1 = client.get("/api/v1/jobs/job-q-1").json()
+    assert done_j1["summary_status"] is None
+    assert "summary" in done_j1["available_files"]
+
+
+def test_summarize_failure_records_error_preserves_job_and_allows_retry(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """總結失敗（回傳 False 或拋例外）應標記 failed 與 summary_error、保留原狀態與逐字稿，且重試可成功。"""
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('privacy = "allow-cloud"\n', encoding="utf-8")
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    transcript_path = _create_done_job(j_url, jobs_base, "job-fail-1", job_status="human_reviewed")
+    orig_transcript = transcript_path.read_text(encoding="utf-8")
+
+    mode = {"step": "return_false"}
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        if mode["step"] == "return_false":
+            return False
+        if mode["step"] == "raise":
+            raise RuntimeError("LLM 連線逾時")
+        s_path.write_text("# 重試後成功總結\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    # 1. 回傳 False
+    assert client.post("/api/v1/jobs/job-fail-1/summarize").status_code == 202
+    j_fail1 = client.get("/api/v1/jobs/job-fail-1").json()
+    assert j_fail1["summary_status"] == "failed"
+    assert j_fail1["summary_error"]
+    assert j_fail1["job_status"] == "human_reviewed"
+    assert j_fail1["error_message"] is None
+    assert j_fail1["can_summarize"] is True
+    assert transcript_path.read_text(encoding="utf-8") == orig_transcript
+
+    # 2. 拋出例外
+    mode["step"] = "raise"
+    assert client.post("/api/v1/jobs/job-fail-1/summarize").status_code == 202
+    j_fail2 = client.get("/api/v1/jobs/job-fail-1").json()
+    assert j_fail2["summary_status"] == "failed"
+    assert "LLM 連線逾時" in (j_fail2["summary_error"] or "")
+
+    # 3. 重試成功
+    mode["step"] = "succeed"
+    assert client.post("/api/v1/jobs/job-fail-1/summarize").status_code == 202
+    j_ok = client.get("/api/v1/jobs/job-fail-1").json()
+    assert j_ok["summary_status"] is None
+    assert j_ok["summary_error"] is None
+    assert "summary" in j_ok["available_files"]
+    assert j_ok["can_summarize"] is False
+
+
+def test_summarize_guards_404_409_and_privacy_400(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+) -> None:
+    """驗證 404、外部 CLI／缺逐字稿／已有總結／非完成狀態的 409，以及 local-only／無效模型的 400。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "allow-cloud"\n'
+        "[providers.cloud_gpt]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "https://api.example.com/v1"\n'
+        'model = "gpt-4o"\n'
+        "[providers.local_ok]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1234/v1"\n'
+        'model = "qwen3"\n',
+        encoding="utf-8",
+    )
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+
+    # 1. 外部 CLI 任務（位於 jobs_base 之外）
+    cli_dir = tmp_path / "cli_out"
+    _create_done_job(j_url, jobs_base, "job-cli", job_status="done", transcript_dir=cli_dir)
+    # 2. 已有總結
+    _create_done_job(j_url, jobs_base, "job-has-sum", job_status="llm_done", with_summary=True)
+    # 3. 缺逐字稿檔案
+    _create_done_job(j_url, jobs_base, "job-no-tr", job_status="llm_done", with_transcript=False)
+    # 4. 非完成狀態（running / failed / queued）
+    _create_done_job(j_url, jobs_base, "job-running", job_status="running")
+    _create_done_job(j_url, jobs_base, "job-failed", job_status="failed")
+    # 5. 原任務建單時勾選 local_only=true（即使全域 allow-cloud 也不得用雲端）
+    _create_done_job(
+        j_url,
+        jobs_base,
+        "job-priv-local",
+        job_status="llm_done",
+        request_params={"local_only": True},
+    )
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    # 404
+    assert client.post("/api/v1/jobs/non-existent/summarize").status_code == 404
+
+    # 外部 CLI 任務
+    cli_job = client.get("/api/v1/jobs/job-cli").json()
+    assert cli_job["can_summarize"] is False
+    assert cli_job["summarize_disabled_reason"] == "外部 CLI 任務不支援透過網頁寫入檔案"
+    assert client.post("/api/v1/jobs/job-cli/summarize").status_code == 409
+
+    # 已有總結
+    has_sum_job = client.get("/api/v1/jobs/job-has-sum").json()
+    assert has_sum_job["can_summarize"] is False
+    assert has_sum_job["summarize_disabled_reason"] is None
+    assert client.post("/api/v1/jobs/job-has-sum/summarize").status_code == 409
+
+    # 缺逐字稿
+    no_tr_job = client.get("/api/v1/jobs/job-no-tr").json()
+    assert no_tr_job["can_summarize"] is False
+    assert "找不到逐字稿" in (no_tr_job["summarize_disabled_reason"] or "")
+    assert client.post("/api/v1/jobs/job-no-tr/summarize").status_code == 409
+
+    # 非完成狀態
+    for jid in ("job-running", "job-failed"):
+        j = client.get(f"/api/v1/jobs/{jid}").json()
+        assert j["can_summarize"] is False
+        assert j["summarize_disabled_reason"] is None
+        assert client.post(f"/api/v1/jobs/{jid}/summarize").status_code == 409
+
+    # 原任務 local_only=true：即使全域 allow-cloud，不設模型（會落 agy）或選雲端模型皆回 400
+    assert client.post("/api/v1/jobs/job-priv-local/summarize").status_code == 400
+    assert (
+        client.post(
+            "/api/v1/jobs/job-priv-local/summarize",
+            json={"summary_llm": "profile:cloud_gpt"},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/v1/jobs/job-priv-local/summarize",
+            json={"summary_llm": "agy"},
+        ).status_code
+        == 400
+    )
+    # 無效 spec 回 400
+    assert (
+        client.post(
+            "/api/v1/jobs/job-priv-local/summarize",
+            json={"summary_llm": "profile:not_exist"},
+        ).status_code
+        == 400
+    )
+
+    # 全域設定切為 local-only 時，無 local_only 標記的任務同樣被阻擋雲端與空值
+    cfg_path.write_text('privacy = "local-only"\n', encoding="utf-8")
+    _create_done_job(j_url, jobs_base, "job-global-local", job_status="llm_done")
+    assert client.post("/api/v1/jobs/job-global-local/summarize").status_code == 400
+    assert (
+        client.post(
+            "/api/v1/jobs/job-global-local/summarize",
+            json={"summary_llm": "claude"},
+        ).status_code
+        == 400
+    )
+

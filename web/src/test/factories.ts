@@ -1,6 +1,11 @@
 import type { Schemas } from '../api/client';
 
 export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['JobOut'] {
+  const availableFiles = overrides.available_files ?? ['transcript', 'srt', 'summary'];
+  const jobStatus = overrides.job_status ?? 'llm_done';
+  const defaultCanSummarize =
+    (jobStatus === 'llm_done' || jobStatus === 'human_reviewed') &&
+    !availableFiles.includes('summary');
   return {
     job_id: 'job-demo-001',
     audio_uri: 'sec_weekly.m4a',
@@ -8,10 +13,10 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     raw_asr_path: null,
     output_stem: 'sec_weekly',
     transcript_path: null,
-    job_status: 'llm_done',
+    job_status: jobStatus,
     created_at: '2026-12-12T10:00:00+08:00',
     reviewed_at: null,
-    available_files: ['transcript', 'srt', 'summary'],
+    available_files: availableFiles,
     error_message: null,
     started_at: '2026-12-12T10:00:02+08:00',
     finished_at: '2026-12-12T10:05:10+08:00',
@@ -31,6 +36,11 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     stage_started_at: null,
     llm_loading: false,
     queue_position: null,
+    summary_status: null,
+    summary_error: null,
+    summary_queue_position: null,
+    can_summarize: defaultCanSummarize,
+    summarize_disabled_reason: null,
     ...overrides,
   };
 }

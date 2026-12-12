@@ -13,7 +13,7 @@ import {
   ScrollText,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
 import {
@@ -31,11 +31,14 @@ import {
   parseStageProgress,
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
+import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
+import { resolveSpecLocality } from '../../components/settings/llmHelpers';
 import { Badge } from '../../components/ui/Badge';
 import { MarkdownContent } from '../../components/ui/MarkdownContent';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { Modal } from '../../components/ui/Modal';
 import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
@@ -83,6 +86,11 @@ export function JobDetailPage() {
   const [deleteAudioOpen, setDeleteAudioOpen] = useState(false);
   const [downloadingKind, setDownloadingKind] = useState<string | null>(null);
   const [pollingActive, setPollingActive] = useState(false);
+  const [summarizeModalOpen, setSummarizeModalOpen] = useState(false);
+  const [draftSummaryLlm, setDraftSummaryLlm] = useState('');
+  const [draftDocx, setDraftDocx] = useState(false);
+  const [summarizeModalError, setSummarizeModalError] = useState<string | null>(null);
+  const wasSummarizingRef = useRef(false);
 
   const refetchInterval = useSmartPollInterval(pollingActive);
 
@@ -91,7 +99,11 @@ export function JobDetailPage() {
     enabled: Boolean(id),
     queryFn: async () => {
       const data = await apiRequest<Schemas['JobOut']>(`/api/v1/jobs/${encodeURIComponent(id!)}`);
-      setPollingActive(isJobActive(data.job_status));
+      setPollingActive(
+        isJobActive(data.job_status) ||
+          data.summary_status === 'queued' ||
+          data.summary_status === 'running',
+      );
       return data;
     },
     refetchInterval,
@@ -99,6 +111,8 @@ export function JobDetailPage() {
 
   const job = jobQuery.data;
   const active = job ? isJobActive(job.job_status) : false;
+  const isSummarizing =
+    job?.summary_status === 'queued' || job?.summary_status === 'running';
   const availableFiles = useMemo(() => job?.available_files ?? [], [job?.available_files]);
   const availableSet = useMemo(() => new Set(availableFiles), [availableFiles]);
 
@@ -112,11 +126,30 @@ export function JobDetailPage() {
     }
   }, [userPickedTab, availableFiles, availableSet, activeTab]);
 
-  // 切換任務 ID 時重置手動選擇狀態
+  // 切換任務 ID 時重置手動選擇與補產狀態
   useEffect(() => {
     setUserPickedTab(false);
     setActiveTab('srt');
+    wasSummarizingRef.current = false;
+    setSummarizeModalOpen(false);
+    setSummarizeModalError(null);
   }, [id]);
+
+  // 偵測補產會議總結完成後刷新檔案預覽並通知使用者
+  useEffect(() => {
+    if (!job) return;
+    if (isSummarizing) {
+      wasSummarizingRef.current = true;
+      return;
+    }
+    if (wasSummarizingRef.current) {
+      wasSummarizingRef.current = false;
+      if (availableSet.has('summary')) {
+        void queryClient.invalidateQueries({ queryKey: ['job-file', id] });
+        pushToast({ variant: 'success', title: '會議總結已產生' });
+      }
+    }
+  }, [job, isSummarizing, availableSet, id, queryClient, pushToast]);
 
   const canPreviewCurrentTab = Boolean(id && job && availableSet.has(activeTab));
 
@@ -153,6 +186,31 @@ export function JobDetailPage() {
   const llmSettingsQuery = useQuery({
     queryKey: ['settings', 'llm'],
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
+  });
+
+  const pipelineSettingsQuery = useQuery({
+    queryKey: ['settings', 'pipeline'],
+    queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
+  });
+
+  const summarizeMutation = useMutation({
+    mutationFn: (payload: Schemas['SummarizeJobRequest']) =>
+      apiRequest<Schemas['SummarizeJobAcceptedResponse']>(
+        `/api/v1/jobs/${encodeURIComponent(id!)}/summarize`,
+        {
+          method: 'POST',
+          body: payload,
+          silentStatuses: [400, 409],
+        },
+      ),
+    onSuccess: async () => {
+      setSummarizeModalError(null);
+      setSummarizeModalOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['job', id] });
+    },
+    onError: (err) => {
+      setSummarizeModalError(err instanceof ApiError ? err.detail : '無法啟動會議總結任務');
+    },
   });
 
   const rerunMutation = useMutation({
@@ -255,6 +313,27 @@ export function JobDetailPage() {
   const displayLlmInfo = corrLlmInfo || sumLlmInfo;
 
   const hasWarnings = job.warnings && job.warnings.length > 0;
+  const effectivePrivacy = reqParams.local_only
+    ? 'local-only'
+    : llmSettingsQuery.data?.privacy;
+  const isLocalOnlyMode = effectivePrivacy === 'local-only';
+  const draftLocality = resolveSpecLocality(draftSummaryLlm, providers);
+  const missingOrBlockedLocalModel =
+    isLocalOnlyMode && (!draftSummaryLlm || draftLocality === 'cloud');
+
+  const openSummarizeModal = () => {
+    const pipeline = pipelineSettingsQuery.data;
+    const llmCfg = llmSettingsQuery.data;
+    const defaultSpec =
+      pipeline?.summary_llm || llmCfg?.summary_llm || llmCfg?.llm || '';
+    const defaultDocx = Boolean(
+      pipeline?.docx ?? pipeline?.effective_docx ?? false,
+    );
+    setDraftSummaryLlm(defaultSpec);
+    setDraftDocx(defaultDocx);
+    setSummarizeModalError(null);
+    setSummarizeModalOpen(true);
+  };
 
   return (
     <div className="flex flex-col min-h-full">
@@ -566,14 +645,70 @@ export function JobDetailPage() {
 
           <div className="flex-1 p-5 bg-canvas min-h-[280px]">
             {!availableSet.has(activeTab) ? (
-              <EmptyState
-                title="此產物尚未產出或未啟用"
-                description={
-                  active
-                    ? '任務仍在處理中，完成後將自動更新可預覽產物'
-                    : '此任務目前沒有產生這項產物'
-                }
-              />
+              activeTab === 'summary' && !active && job.job_status !== 'failed' ? (
+                job.summary_status === 'queued' ? (
+                  <div className="py-10 flex justify-center">
+                    <Spinner
+                      label={
+                        job.summary_queue_position != null && job.summary_queue_position > 0
+                          ? `排隊中，前面還有 ${job.summary_queue_position} 個…`
+                          : '排隊中，即將開始產生會議總結…'
+                      }
+                    />
+                  </div>
+                ) : job.summary_status === 'running' ? (
+                  <div className="py-10 flex justify-center">
+                    <Spinner
+                      label={
+                        job.llm_loading
+                          ? '載入語言模型中（首次約 2–3 分鐘）…'
+                          : '正在產生會議總結…'
+                      }
+                    />
+                  </div>
+                ) : job.summary_status === 'failed' ? (
+                  <EmptyState
+                    title="會議總結產生失敗"
+                    description={job.summary_error || '產生會議總結時發生錯誤'}
+                    action={
+                      <Button
+                        variant="primary"
+                        disabled={!job.can_summarize}
+                        onClick={openSummarizeModal}
+                      >
+                        重新設定並重試
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    title="尚未產生會議總結"
+                    description={
+                      !job.can_summarize
+                        ? job.summarize_disabled_reason || '目前無法產生會議總結'
+                        : '可直接根據現有逐字稿補產會議總結，無須重跑語音辨識。'
+                    }
+                    action={
+                      <Button
+                        variant="primary"
+                        disabled={!job.can_summarize}
+                        onClick={openSummarizeModal}
+                      >
+                        產生會議總結
+                      </Button>
+                    }
+                  />
+                )
+              ) : (
+                <EmptyState
+                  title="此產物尚未產出或未啟用"
+                  description={
+                    active
+                      ? '任務仍在處理中，完成後將自動更新可預覽產物'
+                      : '此任務目前沒有產生這項產物'
+                  }
+                />
+              )
             ) : fileQuery.isLoading ? (
               <div className="py-10 flex justify-center">
                 <Spinner label="載入產物內容…" />
@@ -611,6 +746,82 @@ export function JobDetailPage() {
           </div>
         </section>
       </div>
+
+      <Modal
+        open={summarizeModalOpen}
+        onClose={() => {
+          if (!summarizeMutation.isPending) {
+            setSummarizeModalOpen(false);
+          }
+        }}
+        title="產生會議總結"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={summarizeMutation.isPending}
+              onClick={() => setSummarizeModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={missingOrBlockedLocalModel || summarizeMutation.isPending}
+              onClick={() =>
+                summarizeMutation.mutate({
+                  summary_llm: draftSummaryLlm || null,
+                  docx: draftDocx,
+                })
+              }
+            >
+              {summarizeMutation.isPending ? '送出中…' : '開始產生'}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          <LlmSpecSelect
+            label="總結 LLM 服務"
+            value={draftSummaryLlm}
+            onChange={(val) => {
+              setDraftSummaryLlm(val);
+              setSummarizeModalError(null);
+            }}
+            providers={providers}
+            privacy={effectivePrivacy}
+            emptyOptionLabel={isLocalOnlyMode ? '（請選擇本機模型）' : '（未指定／沿用系統預設）'}
+            hint={
+              isLocalOnlyMode
+                ? '此任務受僅限本機模式保護，僅可選擇本機模型。'
+                : '未指定且系統未設總結模型時，將退回雲端 agy 服務。'
+            }
+          />
+
+          {isLocalOnlyMode && !draftSummaryLlm ? (
+            <p className="text-ui-xs text-danger">
+              此任務為僅限本機模式，請選擇本機 LLM 服務後再開始產生。
+            </p>
+          ) : null}
+
+          <label className="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draftDocx}
+              onChange={(e) => setDraftDocx(e.target.checked)}
+              className="rounded border-border text-primary focus:ring-primary/30"
+            />
+            <span>同時輸出 Word (.docx)</span>
+          </label>
+
+          {summarizeModalError ? (
+            <p role="alert" className="text-ui-xs text-danger break-words">
+              {summarizeModalError}
+            </p>
+          ) : null}
+        </div>
+      </Modal>
 
       <ConfirmDialog
         open={deleteAudioOpen}

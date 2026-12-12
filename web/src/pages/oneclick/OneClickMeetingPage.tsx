@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Download, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -134,18 +134,21 @@ function ResultPageHeader({
 export function OneClickMeetingPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const { setPageHeader } = useOneClickHeaderCtx();
   const originalTitleRef = useRef<string>(
     typeof document !== 'undefined' ? document.title : '會議轉錄 — Meeting STT',
   );
   const wasInProgressRef = useRef(false);
+  const wasSummarizingRef = useRef(false);
   const notifiedJobIdRef = useRef<string | null>(null);
   const [active, setActive] = useState(false);
   const [downloadingKind, setDownloadingKind] = useState<DownloadKind | null>(null);
 
   useEffect(() => {
     wasInProgressRef.current = false;
+    wasSummarizingRef.current = false;
     notifiedJobIdRef.current = null;
     setActive(false);
   }, [id]);
@@ -169,16 +172,35 @@ export function OneClickMeetingPage() {
   });
 
   const currentJob = jobQuery.data;
+  const isSummarizing =
+    currentJob?.summary_status === 'queued' || currentJob?.summary_status === 'running';
 
   useEffect(() => {
-    setActive(isJobInProgress(currentJob?.job_status));
-  }, [currentJob?.job_status]);
+    setActive(isJobInProgress(currentJob?.job_status) || isSummarizing);
+  }, [currentJob?.job_status, isSummarizing]);
 
   // ── Page header ──────────────────────────────────────────────────────────
   const availableSet = useMemo(
     () => new Set(currentJob?.available_files ?? []),
     [currentJob?.available_files],
   );
+
+  useEffect(() => {
+    if (!currentJob) return;
+    if (isSummarizing) {
+      wasSummarizingRef.current = true;
+      return;
+    }
+    if (wasSummarizingRef.current) {
+      wasSummarizingRef.current = false;
+      if (availableSet.has('summary')) {
+        void queryClient.invalidateQueries({
+          queryKey: ['job-file', currentJob.job_id, 'summary'],
+        });
+        pushToast({ variant: 'success', title: '會議總結已產生' });
+      }
+    }
+  }, [currentJob, isSummarizing, availableSet, queryClient, pushToast]);
 
   const handleDownload = async (kind: DownloadKind, suffix: string) => {
     if (downloadingKind || !currentJob) return;

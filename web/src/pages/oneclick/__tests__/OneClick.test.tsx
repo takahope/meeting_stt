@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
-import { makeJob, makeSystemStatus } from '../../../test/factories';
+import { makeJob, makePipelineSettings, makeSettingsLlm, makeSystemStatus } from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
 
@@ -587,5 +587,276 @@ describe('Ticket 45 一鍵層前端', () => {
     expect(await screen.findByText('審閱定稿內容。')).toBeInTheDocument();
     const speakerSection = screen.getByRole('region', { name: '說話者命名' });
     expect(await within(speakerSection).findByLabelText('SPEAKER_00')).toBeInTheDocument();
+  });
+});
+
+describe('Ticket 49 一鍵結果頁單獨補產會議總結', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('無總結時顯示「產生會議總結」按鈕（不顯示模型名稱），點擊送出 {} 並輪詢至完成自動顯示總結', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    let phase: 'idle' | 'queued' | 'loading' | 'running' | 'done' = 'idle';
+    let postBody: unknown = 'UNSET';
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            summary_llm: 'profile:secret-model-name',
+            docx: true,
+          }),
+        ),
+      ),
+      http.get('/api/v1/settings/llm', () =>
+        HttpResponse.json(
+          makeSettingsLlm({
+            privacy: 'local-only',
+            summary_llm: 'profile:secret-model-name',
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-on-1', () => {
+        if (phase === 'idle') {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-on-1',
+              job_status: 'llm_done',
+              available_files: ['transcript', 'srt'],
+              can_summarize: true,
+            }),
+          );
+        }
+        if (phase === 'queued') {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-on-1',
+              job_status: 'llm_done',
+              available_files: ['transcript', 'srt'],
+              can_summarize: true,
+              summary_status: 'queued',
+              summary_queue_position: 2,
+            }),
+          );
+        }
+        if (phase === 'loading') {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-on-1',
+              job_status: 'llm_done',
+              available_files: ['transcript', 'srt'],
+              can_summarize: true,
+              summary_status: 'running',
+              llm_loading: true,
+            }),
+          );
+        }
+        if (phase === 'running') {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-on-1',
+              job_status: 'llm_done',
+              available_files: ['transcript', 'srt'],
+              can_summarize: true,
+              summary_status: 'running',
+              llm_loading: false,
+            }),
+          );
+        }
+        return HttpResponse.json(
+          makeJob({
+            job_id: 'job-on-1',
+            job_status: 'llm_done',
+            available_files: ['transcript', 'srt', 'summary'],
+            can_summarize: false,
+          }),
+        );
+      }),
+      http.post('/api/v1/jobs/job-on-1/summarize', async ({ request }) => {
+        postBody = await request.json();
+        phase = 'queued';
+        return HttpResponse.json(
+          { job_id: 'job-on-1', summary_status: 'queued' } satisfies Schemas['SummarizeJobAcceptedResponse'],
+          { status: 202 },
+        );
+      }),
+      http.get('/api/v1/jobs/job-on-1/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n逐字稿保持顯示。'),
+      ),
+      http.get('/api/v1/jobs/job-on-1/files/summary', () =>
+        HttpResponse.text('### 會議決議\n\n- 完成單獨補產功能'),
+      ),
+      http.get('/api/v1/jobs/job-on-1/segments', () =>
+        HttpResponse.json(makeSegmentsResponse('job-on-1', [{ speaker: 'SPEAKER_00' }])),
+      ),
+    );
+
+    renderAppAt(['/m/job-on-1']);
+
+    const summaryCard = await screen.findByRole('region', { name: '會議總結' });
+    const genBtn = await within(summaryCard).findByRole('button', { name: '產生會議總結' });
+    expect(genBtn).toBeEnabled();
+    // 一鍵頁面絕不顯示模型名稱
+    expect(summaryCard).not.toHaveTextContent('secret-model-name');
+    expect(summaryCard).not.toHaveTextContent('lmstudio');
+
+    await user.click(genBtn);
+    await waitFor(() => {
+      expect(postBody).toEqual({});
+    });
+
+    expect(await within(summaryCard).findByText(/排隊中，前面還有 2 個/)).toBeInTheDocument();
+    // 等待期間仍可繼續閱讀逐字稿
+    expect(screen.getByText('逐字稿保持顯示。')).toBeInTheDocument();
+
+    phase = 'loading';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(await within(summaryCard).findByText(/載入語言模型中/)).toBeInTheDocument();
+
+    phase = 'running';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(await within(summaryCard).findByText(/正在產生會議總結/)).toBeInTheDocument();
+
+    phase = 'done';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(await within(summaryCard).findByText('會議決議')).toBeInTheDocument();
+    expect(within(summaryCard).getByText('完成單獨補產功能')).toBeInTheDocument();
+    expect(within(summaryCard).queryByRole('button', { name: '產生會議總結' })).not.toBeInTheDocument();
+    expect(await screen.findByText('會議總結已產生')).toBeInTheDocument();
+  });
+
+  it('外部 CLI 任務與 local-only 未設模型時停用按鈕並顯示對應原因／引導連結', async () => {
+    // 1. 外部 CLI 任務（can_summarize = false）
+    server.use(
+      http.get('/api/v1/jobs/job-cli-1', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-cli-1',
+            available_files: ['transcript', 'srt'],
+            can_summarize: false,
+            summarize_disabled_reason: '外部 CLI 任務不支援透過網頁寫入檔案',
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-cli-1/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n外部內容'),
+      ),
+      http.get('/api/v1/jobs/job-cli-1/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+    );
+
+    const view1 = renderAppAt(['/m/job-cli-1']);
+    const card1 = await screen.findByRole('region', { name: '會議總結' });
+    const btn1 = await within(card1).findByRole('button', { name: '產生會議總結' });
+    expect(btn1).toBeDisabled();
+    expect(within(card1).getByText('外部 CLI 任務不支援透過網頁寫入檔案')).toBeInTheDocument();
+    view1.unmount();
+
+    // 2. local-only 且未設定任何總結模型
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(makePipelineSettings({ summary_llm: null })),
+      ),
+      http.get('/api/v1/settings/llm', () =>
+        HttpResponse.json(
+          makeSettingsLlm({
+            privacy: 'local-only',
+            summary_llm: null,
+            llm: null,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-no-llm', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-no-llm',
+            available_files: ['transcript', 'srt'],
+            can_summarize: true,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-no-llm/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n本機內容'),
+      ),
+      http.get('/api/v1/jobs/job-no-llm/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+    );
+
+    renderAppAt(['/m/job-no-llm']);
+    const card2 = await screen.findByRole('region', { name: '會議總結' });
+    expect(await within(card2).findByText(/請先至工作台設定總結模型/)).toBeInTheDocument();
+    expect(within(card2).getByRole('button', { name: '產生會議總結' })).toBeDisabled();
+    const settingsLink = within(card2).getByRole('link', { name: '前往設定' });
+    expect(settingsLink).toHaveAttribute('href', '/studio/settings/llm');
+  });
+
+  it('補產失敗時僅在總結卡片內顯示錯誤與重試按鈕，保留已審閱徽章與逐字稿，重試可成功', async () => {
+    const user = userEvent.setup();
+    let retried = false;
+
+    server.use(
+      http.get('/api/v1/jobs/job-fail-sum', () => {
+        if (!retried) {
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-fail-sum',
+              job_status: 'human_reviewed',
+              available_files: ['transcript', 'srt'],
+              can_summarize: true,
+              summary_status: 'failed',
+              summary_error: '本機 LLM 服務無法連線',
+            }),
+          );
+        }
+        return HttpResponse.json(
+          makeJob({
+            job_id: 'job-fail-sum',
+            job_status: 'human_reviewed',
+            available_files: ['transcript', 'srt', 'summary'],
+            can_summarize: false,
+          }),
+        );
+      }),
+      http.post('/api/v1/jobs/job-fail-sum/summarize', () => {
+        retried = true;
+        return HttpResponse.json(
+          { job_id: 'job-fail-sum', summary_status: 'queued' } satisfies Schemas['SummarizeJobAcceptedResponse'],
+          { status: 202 },
+        );
+      }),
+      http.get('/api/v1/jobs/job-fail-sum/files/transcript', () =>
+        HttpResponse.text('**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n已審閱逐字稿內容。'),
+      ),
+      http.get('/api/v1/jobs/job-fail-sum/files/summary', () =>
+        HttpResponse.text('### 重試成功總結\n\n- 正常完成'),
+      ),
+      http.get('/api/v1/jobs/job-fail-sum/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+    );
+
+    renderAppAt(['/m/job-fail-sum']);
+
+    const card = await screen.findByRole('region', { name: '會議總結' });
+    expect(await within(card).findByText('本機 LLM 服務無法連線')).toBeInTheDocument();
+    // 保留已審閱狀態與逐字稿
+    expect(screen.getByText('已審閱')).toBeInTheDocument();
+    expect(await screen.findByText('已審閱逐字稿內容。')).toBeInTheDocument();
+
+    await user.click(within(card).getByRole('button', { name: '重試' }));
+    expect(await within(card).findByText('重試成功總結')).toBeInTheDocument();
+    expect(within(card).getByText('正常完成')).toBeInTheDocument();
   });
 });
