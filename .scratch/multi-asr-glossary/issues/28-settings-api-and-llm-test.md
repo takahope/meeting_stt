@@ -1,0 +1,16 @@
+# 28: 設定 API 與測試連線
+
+**Labels:** `ready-for-agent`
+
+**Status:** todo
+
+**Blocked by:** 27
+
+**Spec:** `docs/specs/2026-12-12-review-frontend-design.md` §A2
+
+## 驗收重點
+
+- [ ] `GET /api/v1/settings/llm`：回傳隱私模式、預設 LLM、設定檔清單（附 locality、api_key_set、遮罩金鑰）、config_path、presets（LM Studio、vLLM、LiteLLM、Ollama）；從不回傳明文金鑰
+- [ ] `PUT /api/v1/settings/llm`：原子寫入、保留未知鍵；api_key 省略＝不變、空字串＝刪除、有值＝更新；`local-only` 時若預設 LLM 指向雲端連線，回 400
+- [ ] `POST /api/v1/settings/llm/test`：接受已存的設定檔或草稿 → `{ok, models, latency_ms, locality, error}`，逾時 15 s
+- [ ] 用本機假的 OpenAI 相容 server 或注入 transport 測試；更新 OpenAPI 契約與認證回歸測試

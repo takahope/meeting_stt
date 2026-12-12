@@ -1,0 +1,16 @@
+# 31: Stitch Canvas 設計與 DESIGN.md
+
+**Labels:** `ready-for-agent`
+
+**Status:** todo
+
+**Blocked by:** —（需 `stitch login --api-key`；可與 27–30 並行）
+
+**Spec:** `docs/specs/2026-12-12-review-frontend-design.md` §B2、B3、B4、C
+
+## 驗收重點
+
+- [ ] 建 Canvas 專案「Meeting STT Review UI」（綁定專案前先詢問使用者）
+- [ ] 以 B2 為種子存入 DESIGN.md；請 Stitch agent 提出 2–3 個視覺變體，由使用者挑選
+- [ ] 依 B3 產出 9 個桌面畫面（亮暗兩色），先做逐段審閱；只用虛構會議與虛構資安詞
+- [ ] 經使用者留言迭代後，拉回定稿的 DESIGN.md 與畫面 HTML 存到 `web/design/`
