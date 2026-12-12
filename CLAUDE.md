@@ -36,7 +36,15 @@ meeting eval raw_asr.json --reference gold.txt [--transcript X_transcript.md | -
 meeting serve [--host 127.0.0.1] [--port 8765] [--glossary-url URL] [--jobs-db sqlite:///path] [--config TOML] [--domain 資安] [--jobs-base-dir DIR]  # HTTP 審閱 API（ticket 15；需 pip install -e ".[serve]"）
 meeting glossary import seeds/資安.csv        # delegates to pipeline.glossary.cli
 meeting glossary --url URL --domain 資安 apply-review X_alias_review.md  # 套用 learn --reference 產生的審查檔勾選（ticket 22）
+
+# 網頁前端（web/：React + Vite + Tailwind + TanStack Query；未帶 --static-dir 時 meeting serve 自動託管 web/dist/）
+cd web && npm ci && npm run gen:api && npm run build   # 從 docs/api/openapi.json 產生 schema.d.ts 並打包 web/dist/
+cd web && npm run dev                                  # 開發模式（Vite 代理 /api 與 /health 至 127.0.0.1:8765）
+cd web && npm test                                     # Vitest + Testing Library + MSW 單元測試（含 schema 同步檢查）
+cd web && npm run test:e2e                             # Playwright E2E（打真實 meeting serve + MEETING_E2E_FAKE_TRANSCRIBE）
 ```
+
+Web routes: one-click layer `/` & `/m/:id` (upload recordings, stage progress, summary/transcript/speaker rename); studio `/studio/...` (dashboard, jobs, segment review, eval/learn, glossary, maintenance, `/studio/settings/pipeline`, `/studio/settings/llm` with `openai-compat` & `llama-server` kinds + `effective_locality` vs `locality` override semantics, and `/studio/system` with `llama-server` warmup/stop).
 
 On the Mac use Homebrew `python3.12` (system Python is 3.9). **Ticket 16 (2026-12-10)** updated `mac` extras to the M0 §6.2 set — all old version caps (`torch<2.6`, `torchaudio<2.6`, `huggingface_hub<1.0`, `speechbrain<1.1`, `pyannote.audio<4`) have been **removed**; the new required set is `mlx`, `mlx-whisper`, `mlx-audio`, `qwen3-asr-mlx`, `torch>=2.15`, `torchaudio>=2.11`, `transformers>=5.27`, `huggingface_hub>=2.6`, `pyannote.audio>=4.2`, `accelerate`, `soundfile`. pyannote 4.x uses `token=` (not deprecated `use_auth_token=`) and defaults to `pyannote/speaker-diarization-community-1`; users must accept its HuggingFace terms. The legacy path (`meeting_pipeline.py` / `pipeline/diarization.py`) also updated to community-1 model and pyannote 4 API. For the new multi-engine path, diarization defaults to `nemotron3` (Nemotron-3-Diarization, MPS, no HF_TOKEN needed). See `docs/notes/2026-12-10-m0-mac-engine-findings.md` for version details.
 

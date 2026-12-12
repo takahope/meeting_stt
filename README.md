@@ -516,7 +516,10 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 ### 啟動選項與安全設定
 
 - **跨來源資源共享（CORS）**：預設自動放行本機回環來源（`http`/`https` 的 `localhost`、`127.0.0.1`、`[::1]` 任意埠號）；需要放行區網或特定前端網域時，可用 `--cors-origins https://review.lan:8443` 或環境變數 `MEETING_CORS_ORIGINS`（逗號分隔）擴充，絕不預設開放萬用字元 `*`。
-- **靜態前端託管（`--static-dir`）**：指定打包後的前端目錄（例如 `--static-dir ./dist`）即可由同一服務同時提供 API 與網頁，非 `/api/...` 找不到實體檔時自動回退至 `index.html`（支援單頁應用路由）。若目錄不存在，服務會在啟動前以結束碼 `2` 拒絕啟動。
+- **靜態前端託管（自動與 `--static-dir`）**：完成前端 build（`cd web && npm ci && npm run build`）後，直接執行 `meeting serve` 即會自動託管 `web/dist/`；如需指定其他目錄可用 `--static-dir ./dist`。非 `/api/...` 找不到實體檔時會自動回退至 `index.html`（支援單頁應用路由）。若找不到 `web/dist/`，服務會提示先執行 build 並僅提供 API。
+- **網頁兩層介面**：
+  - **一鍵層（`/`、`/m/:id`）**：首頁拖入一個或多個錄音檔並可選填會議名稱，查看系統狀態燈、處理階段進度、會議總結 Markdown、逐字稿／字幕分頁、下載（`.docx` / `.md` / `.srt`）與說話者命名。
+  - **工作台（`/studio/...`）**：儀表板、任務列表／新建／詳情、逐段三欄審閱與定稿、正確稿 CER 量測與學習、詞庫／待審別名與維護、**流程設定**（編輯 `[pipeline]`，支援 `local-only` 防護）、**LLM 設定**（`openai-compat` 與常駐 `llama-server` kind，含思考開關／閒置逾時／金鑰遮罩與連線測試），以及**系統狀態**（各引擎快取、記憶體與 `llama-server` 預熱／立即關閉控制）。
 - **Bearer 認證（`SERVICE_API_KEY`）**：對區網開放（例如 `--host 0.0.0.0`）時必須設定 `SERVICE_API_KEY`（未設定將以結束碼 `2` 拒絕啟動）；啟用後除 `/health` 外，所有 `/api/v1/...` 端點均強制驗證 `Authorization: Bearer <key>`。
 - **操作者歸屬（`X-Meeting-User`）**：所有寫入類端點（建立任務、送出人工定稿、參考稿學習、手動新增標準詞與別名）皆接受選填請求標頭 `X-Meeting-User`（會自動修剪空白、過濾控制字元並限制長度 ≤ 64 字元），解析優先序為 `X-Meeting-User` → 設定檔 `user` → `"system"`。
 - **靜態 OpenAPI 契約**：鎖定版控的 OpenAPI 3.1 規格位於 [`docs/api/openapi.json`](docs/api/openapi.json)，受自動化測試保護與程式即時產生的契約完全同步，可供前端型別產生與介面設計直接對齊。
@@ -598,4 +601,14 @@ pytest                                                        # 單元測試（�
 MEETING_SMOKE_AUDIO=/path/to/short.m4a pytest -m mac          # Mac 真實模型冒煙測試
 MEETING_TEST_PG_URL="postgresql://meeting:devpassword@localhost:5432/glossary" \
   pytest tests/test_glossary.py                               # PostgreSQL 整合測試
+
+# 網頁前端開發與測試（web/）
+cd web
+npm ci
+npm run gen:api                                               # 依 docs/api/openapi.json 產生 TS 型別
+npm run dev                                                   # 本機開發伺服器（代理 /api 至 127.0.0.1:8765）
+npm test                                                      # Vitest + MSW 單元測試
+npm run build                                                 # 產出 web/dist/（供 meeting serve 自動託管）
+npx playwright install chromium                               # 首次執行 E2E 需安裝瀏覽器
+npm run test:e2e                                              # Playwright E2E（打真實 meeting serve）
 ```
