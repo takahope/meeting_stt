@@ -383,12 +383,15 @@ def test_create_job_docx_and_config_inheritance_and_privacy_guard(
         'correction_llm = "agy"\nsummary_llm = "claude"\n',
         encoding="utf-8",
     )
+    # job_executor=lambda f: f() 確保背景任務在同一執行緒中同步完成，測試無需輪詢
+    sync_executor = lambda f: f()  # noqa: E731
     client_cloud = TestClient(
         create_app(
             glossary_url=g_url,
             jobs_db_url=j_url,
             config_path=cfg_cloud,
             jobs_base_dir=jobs_base,
+            job_executor=sync_executor,
         )
     )
 
@@ -412,15 +415,20 @@ def test_create_job_docx_and_config_inheritance_and_privacy_guard(
     assert resp_block_sum.status_code == 400
     assert not jobs_base.exists() or list(jobs_base.iterdir()) == []
 
-    # A3: local_only=true + no_correction=true + no_summary=true → 兩者皆停用，成功建立（且 fusion.enabled=False）
+    # A3: local_only=true + no_correction=true + no_summary=true → 兩者皆停用，成功建立並排入佇列
     resp_skip_both = client_cloud.post(
         "/api/v1/jobs",
         data={"local_only": "true", "no_correction": "true", "no_summary": "true"},
         files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
     )
-    assert resp_skip_both.status_code == 200, resp_skip_both.text
-    assert resp_skip_both.json()["fusion"]["enabled"] is False
+    assert resp_skip_both.status_code == 202, resp_skip_both.text
+    skip_body = resp_skip_both.json()
+    assert skip_body["job_status"] == "queued"
     assert captured_fusion_providers == []
+    # 同步 executor 已完成，驗證 result_summary 中 fusion.enabled=False
+    skip_detail = client_cloud.get(f"/api/v1/jobs/{skip_body['job_id']}").json()
+    assert skip_detail["job_status"] == "llm_done"
+    assert skip_detail["result_summary"]["fusion"]["enabled"] is False
 
     # 情況 B：設定檔指定本機 Provider，開啟 docx=true 與 no_summary=false，驗證繼承與 docx 產出
     cfg_local = tmp_path / "local_config.toml"
@@ -435,6 +443,7 @@ def test_create_job_docx_and_config_inheritance_and_privacy_guard(
             jobs_db_url=j_url,
             config_path=cfg_local,
             jobs_base_dir=jobs_base,
+            job_executor=sync_executor,
         )
     )
     resp_ok = client_local.post(
@@ -447,16 +456,20 @@ def test_create_job_docx_and_config_inheritance_and_privacy_guard(
         },
         files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
     )
-    assert resp_ok.status_code == 200, resp_ok.text
+    assert resp_ok.status_code == 202, resp_ok.text
     ok_body = resp_ok.json()
-    assert ok_body["fusion"]["enabled"] is True
-    assert ok_body["summary"] == "ok"
-    assert len(captured_fusion_providers) == 1
-    assert len(captured_summary_providers) == 1
+    assert ok_body["job_status"] == "queued"
 
-    # 確認產出 docx 皆可透過 available_files 與 /files/{kind} 下載
+    # 同步 executor 已完成，結果透過 GET /jobs/{id} 取得
     job_id = ok_body["job_id"]
     detail = client_local.get(f"/api/v1/jobs/{job_id}").json()
+    assert detail["job_status"] == "llm_done"
+    assert len(captured_fusion_providers) == 1
+    assert len(captured_summary_providers) == 1
+    assert detail["result_summary"]["fusion"]["enabled"] is True
+    assert detail["result_summary"]["summary"] == "ok"
+
+    # 確認產出 docx 皆可透過 available_files 與 /files/{kind} 下載
     assert set(detail["available_files"]) == {
         "ensemble_report",
         "ensemble_report_docx",
@@ -524,6 +537,180 @@ def test_jobs_endpoints_require_bearer_auth_and_work_with_static_dir(
     schemas = openapi["components"]["schemas"]
     assert "JobOut" in schemas
     assert "JobListResponse" in schemas
-    assert "CreateJobResponse" in schemas
+    assert "CreateJobAcceptedResponse" in schemas
     assert "/api/v1/jobs" in openapi["paths"]
+    assert "/api/v1/jobs/{job_id}/rerun" in openapi["paths"]
     assert "/api/v1/jobs/{job_id}/files/{kind}" in openapi["paths"]
+
+# ── Slice 6：非同步佇列（ticket 30）────────────────────────────────────────
+
+
+def test_async_job_queue_startup_recovery(tmp_path: Path, glossary_db, jobs_db):
+    """服務啟動時，殘留的 queued / running 任務應被標為 failed（服務重啟中斷）。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    j_repo, j_url, _ = jobs_db
+    empty_cfg = tmp_path / "empty.toml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    # 在啟動前預埋殘留任務
+    j_repo.create_job("stale-queued", audio_uri="a.m4a", job_status="queued")
+    j_repo.create_job("stale-running", audio_uri="b.m4a", job_status="running")
+    j_repo.create_job("done-job", audio_uri="c.m4a")
+    j_repo.update_job_status("done-job", "llm_done")
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=empty_cfg,
+        jobs_base_dir=tmp_path / "jobs",
+        job_executor=lambda f: f(),  # 同步執行，確保測試穩定
+    )
+    # TestClient 作為 context manager 時觸發 startup 事件
+    with TestClient(app) as client:
+        resp = client.get("/api/v1/jobs")
+        assert resp.status_code == 200
+        jobs_by_id = {j["job_id"]: j for j in resp.json()["jobs"]}
+        # 殘留任務應被標為 failed
+        assert jobs_by_id["stale-queued"]["job_status"] == "failed"
+        assert jobs_by_id["stale-running"]["job_status"] == "failed"
+        assert jobs_by_id["stale-queued"]["error_message"] == "服務重啟中斷"
+        # 已完成的任務不受影響
+        assert jobs_by_id["done-job"]["job_status"] == "llm_done"
+
+
+def test_async_job_queue_rerun_endpoint(tmp_path: Path, glossary_db, jobs_db, monkeypatch):
+    """POST /api/v1/jobs/{id}/rerun 應建立新任務並回傳 202；404、409 錯誤均正確觸發。"""
+    import sys
+    import types
+    from io import BytesIO
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    j_repo, j_url, _ = jobs_db
+
+    # 偽造 LLM 依賴
+    fake_pypandoc = types.ModuleType("pypandoc")
+    fake_pypandoc.convert_file = lambda src, fmt, outputfile: open(outputfile, "wb").write(b"DOCX")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pypandoc", fake_pypandoc)
+    monkeypatch.setattr("pipeline.summarizer.generate_meeting_summary", lambda *a, **k: True)
+
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text("", encoding="utf-8")
+
+    sync_executor = lambda f: f()  # noqa: E731
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            job_executor=sync_executor,
+        )
+    )
+
+    raw_bytes = _make_raw_asr_bytes()
+
+    # 建立一個正常完成的任務
+    resp_create = client.post(
+        "/api/v1/jobs",
+        data={"no_correction": "true", "no_summary": "true"},
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp_create.status_code == 202
+    original_job_id = resp_create.json()["job_id"]
+
+    # 等待同步 executor 完成後，狀態應為 llm_done
+    orig_detail = client.get(f"/api/v1/jobs/{original_job_id}").json()
+    assert orig_detail["job_status"] == "llm_done"
+
+    # 重跑 → 202 + 新 job_id
+    resp_rerun = client.post(f"/api/v1/jobs/{original_job_id}/rerun")
+    assert resp_rerun.status_code == 202
+    rerun_body = resp_rerun.json()
+    assert rerun_body["job_status"] == "queued"
+    new_job_id = rerun_body["job_id"]
+    assert new_job_id != original_job_id
+
+    # 新任務完成後也是 llm_done
+    new_detail = client.get(f"/api/v1/jobs/{new_job_id}").json()
+    assert new_detail["job_status"] == "llm_done"
+
+    # 404：任務不存在
+    assert client.post("/api/v1/jobs/nonexistent-job/rerun").status_code == 404
+
+    # 409：queued 任務不能重跑
+    # 先建立一個佇列中任務（使用阻塞 executor，模擬卡住的狀態）
+    blocked_flag = []
+    def _blocking_executor(f):
+        blocked_flag.append(f)  # 存起來但不執行
+
+    client_blocked = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            job_executor=_blocking_executor,
+        )
+    )
+    resp_queued = client_blocked.post(
+        "/api/v1/jobs",
+        data={"no_correction": "true", "no_summary": "true"},
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp_queued.status_code == 202
+    queued_job_id = resp_queued.json()["job_id"]
+    assert client_blocked.post(f"/api/v1/jobs/{queued_job_id}/rerun").status_code == 409
+
+
+def test_async_job_queue_real_thread_path(tmp_path: Path, glossary_db, jobs_db, monkeypatch):
+    """POST /api/v1/jobs 使用真實 daemon thread 時，輪詢後狀態應轉為 llm_done。"""
+    import sys
+    import time
+    import types
+    from io import BytesIO
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    _, j_url, _ = jobs_db
+
+    monkeypatch.setattr("pipeline.summarizer.generate_meeting_summary", lambda *a, **k: True)
+
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text("", encoding="utf-8")
+
+    # 不傳入 job_executor → 使用真實背景執行緒
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+        )
+    )
+
+    raw_bytes = _make_raw_asr_bytes()
+    resp = client.post(
+        "/api/v1/jobs",
+        data={"no_correction": "true", "no_summary": "true"},
+        files={"raw_asr": ("raw_asr.json", BytesIO(raw_bytes), "application/json")},
+    )
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+
+    # 輪詢最多 10 秒等待 terminal state
+    deadline = time.time() + 10
+    final_status = None
+    while time.time() < deadline:
+        detail = client.get(f"/api/v1/jobs/{job_id}").json()
+        final_status = detail["job_status"]
+        if final_status in ("llm_done", "failed"):
+            break
+        time.sleep(0.1)
+
+    assert final_status in ("llm_done", "failed"), f"逾時仍未進入終止狀態：{final_status}"

@@ -168,6 +168,7 @@ LLM 有兩個用途，可以各自指定 Provider：
 |---|---|---|
 | `local:/path/model.gguf` | 本機 | 自動啟動 llama-server（Metal），用完自動關閉。分片模型指向 `-00001-of-0000N.gguf` ；融合校正預設關閉思考模式、會議總結預設開啟（見下方） |
 | `openai-compat:http://localhost:8080/v1` | 視網址而定 | 任何 OpenAI 相容 API（自架的 llama-server、vLLM 等） |
+| `profile:<name>` | 依設定 | 具名 Provider 設定檔（見下方） |
 | `agy`、`agy:<model>` | 雲端 | Antigravity CLI |
 | `claude` | 雲端 | Claude Code CLI（`claude -p`） |
 | `codex` | 雲端 | Codex CLI（`codex exec`） |
@@ -180,6 +181,38 @@ meeting transcribe meeting.m4a \
   --correction-llm local:$HOME/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
   --summary-llm agy
 ```
+
+### 具名 Provider 設定檔（`profile:<name>`）
+
+在 `meeting_stt.toml`（或 `~/.config/meeting-stt/config.toml`）中定義具名 Provider：
+
+```toml
+llm = "profile:lmstudio"
+correction_llm = "profile:lmstudio"
+summary_llm = "agy"
+
+[providers.lmstudio]
+kind = "openai-compat"
+base_url = "http://localhost:1234/v1"
+model = "qwen3-14b"
+api_key_env = "LMSTUDIO_KEY"   # 選填：指定存放金鑰的環境變數名稱
+locality = "local"             # 選填：覆寫位置判定（local 或 cloud）
+```
+
+CLI 與 HTTP API 均可使用 `profile:lmstudio` 規格字串。名稱限 `[a-z0-9_-]{1,32}`；引用不存在的設定檔時 CLI 以結束碼 2 回報、HTTP 回 400。
+
+**API 金鑰管理（`~/.config/meeting-stt/secrets.toml`）**
+
+API 金鑰建議存在獨立的 secrets 檔（0600 權限），格式如下：
+
+```toml
+[providers.lmstudio]
+api_key = "sk-abc123"
+```
+
+金鑰優先序：`api_key_env` 環境變數 → secrets 檔 → `MEETING_LLM_API_KEY`。
+
+secrets 檔路徑可由環境變數 `MEETING_SECRETS_PATH` 覆寫（測試或多環境部署時使用）。
 
 - **沒指定校正 LLM，或加了 `--no-correction`**：只做規則式別名替換，逐字稿取 Timing Engine 的文字。
 - **聽不清楚的地方**：LLM 會標成 `[?]`，數量會列在比對報告裡，方便你回頭聽。
@@ -454,8 +487,9 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 |---|---|---|
 | `GET` | `/health` | 健康檢查（唯一免認證端點） |
 | `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`limit`、`offset`，含 `available_files` 且遮蔽敏感內容） |
-| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
-| `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容） |
+| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（非同步，回傳 202；支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
+| `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容；含 `result_summary`、`error_message`、`started_at`、`finished_at`、`warnings`、`request_params`） |
+| `POST` | `/api/v1/jobs/{job_id}/rerun` | 以相同參數重新排隊建立新任務（回傳 202；404 任務不存在，409 仍在等待中或無建單參數） |
 | `GET` | `/api/v1/jobs/{job_id}/files/{kind}` | 白名單產物線上預覽（預設 `inline`）或下載（`?download=true`）；`kind` 限 `srt`、`transcript`、`ensemble_report`、`summary`、`raw_asr`、`transcript_docx`、`ensemble_report_docx`、`summary_docx` |
 | `GET` | `/api/v1/jobs/{job_id}/segments` | 逐段檢視各引擎原文（轉繁體）、LLM 校正稿與套用修正 |
 | `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習 |

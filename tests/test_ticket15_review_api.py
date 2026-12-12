@@ -63,6 +63,7 @@ def api_client(tmp_path: Path, glossary_db, jobs_db):
         jobs_db_url=j_url,
         config_path=empty_config,
         jobs_base_dir=tmp_path / "jobs",
+        job_executor=lambda f: f(),  # 測試用：同步執行，確保狀態轉換可預期
     )
     return TestClient(app)
 
@@ -141,27 +142,36 @@ def test_health(api_client):
 
 
 def test_create_job_happy_path(api_client, tmp_path: Path):
-    """上傳有效 raw_asr.json → 200 並含 job_id 與 outputs。"""
+    """上傳有效 raw_asr.json → 202 並含 job_id；完成後可從 GET /jobs/{id} 取得輸出。"""
     resp = _post_job(api_client)
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 202, resp.text
     body = resp.json()
     assert "job_id" in body
     assert body["job_id"]
-    assert "outputs" in body
-    outputs = body["outputs"]
+    assert body["job_status"] == "queued"
+
+    # 同步 executor 已完成，透過 GET 取得結果
+    job_id = body["job_id"]
+    detail = api_client.get(f"/api/v1/jobs/{job_id}").json()
+    assert detail["job_status"] == "llm_done"
+    result_summary = detail["result_summary"]
+    assert result_summary is not None
+    outputs = result_summary["outputs"]
     # 輸出檔案應建立
     assert outputs["srt"] and Path(outputs["srt"]).exists()
     assert outputs["transcript"] and Path(outputs["transcript"]).exists()
     # 預設 no_summary=true，總結 skipped
-    assert body["summary"] == "skipped"
+    assert result_summary["summary"] == "skipped"
 
 
 def test_create_job_bad_json(api_client):
-    """上傳非法 JSON → 400。"""
-    files = {"raw_asr": ("raw_asr.json", BytesIO(b"not json"), "application/json")}
-    data = {"no_summary": "true"}
-    resp = api_client.post("/api/v1/jobs", data=data, files=files)
-    assert resp.status_code == 400
+    """上傳非法 raw_asr → 排入佇列前同步回 400，不建立任務記錄（規格 A4）。"""
+    for payload in (b"not json", b'{"segments": "wrong"}'):
+        files = {"raw_asr": ("raw_asr.json", BytesIO(payload), "application/json")}
+        resp = api_client.post("/api/v1/jobs", data={"no_summary": "true"}, files=files)
+        assert resp.status_code == 400, payload
+        assert "raw_asr" in resp.json()["detail"]
+    assert api_client.get("/api/v1/jobs").json()["total"] == 0
 
 
 def test_create_job_local_only_with_cloud_llm(api_client):
@@ -184,7 +194,7 @@ def test_create_job_local_only_with_cloud_llm(api_client):
 def test_get_job_exists(api_client):
     """GET /jobs/{id} 回傳任務狀態；不含 llm_corrected_text（隱私）。"""
     resp = _post_job(api_client)
-    assert resp.status_code == 200
+    assert resp.status_code == 202
     job_id = resp.json()["job_id"]
 
     resp2 = api_client.get(f"/api/v1/jobs/{job_id}")
@@ -208,7 +218,7 @@ def test_get_job_not_found(api_client):
 def test_get_job_segments_structure(api_client):
     """GET /jobs/{id}/segments 回傳正確的結構。"""
     resp = _post_job(api_client)
-    assert resp.status_code == 200
+    assert resp.status_code == 202
     job_id = resp.json()["job_id"]
 
     resp2 = api_client.get(f"/api/v1/jobs/{job_id}/segments")

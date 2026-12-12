@@ -17,6 +17,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("POST", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/{job_id}"),
+    ("POST", "/api/v1/jobs/{job_id}/rerun"),
     ("GET", "/api/v1/jobs/{job_id}/files/{kind}"),
     ("GET", "/api/v1/jobs/{job_id}/segments"),
     ("PUT", "/api/v1/jobs/{job_id}/final"),
@@ -95,7 +96,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 17 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 18 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -121,6 +122,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("POST", "/api/v1/jobs", "/api/v1/jobs", {"files": {"raw_asr": ("raw.json", b"{}", "application/json")}}),
     ("GET", "/api/v1/jobs", "/api/v1/jobs", {}),
     ("GET", "/api/v1/jobs/{job_id}", "/api/v1/jobs/test-job-id", {}),
+    ("POST", "/api/v1/jobs/{job_id}/rerun", "/api/v1/jobs/test-job-id/rerun", {}),
     ("GET", "/api/v1/jobs/{job_id}/files/{kind}", "/api/v1/jobs/test-job-id/files/transcript", {}),
     ("GET", "/api/v1/jobs/{job_id}/segments", "/api/v1/jobs/test-job-id/segments", {}),
     ("PUT", "/api/v1/jobs/{job_id}/final", "/api/v1/jobs/test-job-id/final", {"json": {"transcript": "測試文字"}}),
@@ -149,7 +151,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 17
+    assert len(tested_v1) == 18
 
 
 @pytest.mark.parametrize(

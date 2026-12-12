@@ -1,10 +1,11 @@
-"""HTTP 審閱 API（Ticket 15 + Review API v2）。
+"""HTTP 審閱 API（Ticket 15 + Review API v2 + Ticket 30 非同步佇列）。
 
-提供以下 18 個端點（17 個 ``/api/v1`` 端點 + ``/health``）：
+提供以下 19 個端點（18 個 ``/api/v1`` 端點 + ``/health``）：
 - ``GET    /health``                                      健康檢查（免認證）
-- ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務
+- ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務（非同步，回傳 202）
 - ``GET    /api/v1/jobs``                                 查詢歷史轉錄任務列表
 - ``GET    /api/v1/jobs/{job_id}``                        查詢單筆任務狀態與產物清單
+- ``POST   /api/v1/jobs/{job_id}/rerun``                  以相同參數重新排隊建立新任務（回傳 202）
 - ``GET    /api/v1/jobs/{job_id}/files/{kind}``           預覽或下載任務白名單產物
 - ``GET    /api/v1/jobs/{job_id}/segments``               逐段原文、校正稿與套用修正
 - ``PUT    /api/v1/jobs/{job_id}/final``                  送出人工定稿，觸發軌道 B 學習
@@ -28,14 +29,19 @@ FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 creat
 區域名稱；字串化註記會讓 pydantic 找不到它們。
 """
 
+import json
 import os
+import queue
 import re
+import shutil
 import sys
 import tempfile
+import threading
 import unicodedata
+import uuid as _uuid_module
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import quote
 
 # ── 預設值 ────────────────────────────────────────────────────────────────
@@ -51,6 +57,7 @@ def create_app(
     jobs_base_dir: Path | None = None,
     cors_origins: list[str] | None = None,
     static_dir: Path | None = None,
+    job_executor: Callable[[Callable[[], None]], None] | None = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -64,6 +71,8 @@ def create_app(
         jobs_base_dir: API 任務輸出根目錄（預設 ``~/.local/share/meeting-stt/jobs/``）。
         cors_origins:  額外允許跨來源存取的來源清單（與 ``MEETING_CORS_ORIGINS`` 合併）。
         static_dir:    選填打包後的前端靜態資源目錄（支援單頁應用路由回退）。
+        job_executor:  選填任務執行器，主要供測試注入同步執行；``None`` 時使用背景 worker 執行緒。
+                       介面：``executor(task: Callable[[], None]) -> None``。
 
     Returns:
         FastAPI 應用實例。
@@ -71,6 +80,29 @@ def create_app(
     Raises:
         ImportError: fastapi 未安裝時。
     """
+    # ── 背景工作佇列（單一 FIFO daemon thread）──────────────────────────────
+    _job_queue: queue.Queue[Callable[[], None]] = queue.Queue()
+
+    def _enqueue_job(task: Callable[[], None]) -> None:
+        """將任務放入佇列（或在注入的 executor 中同步執行）。"""
+        if job_executor is not None:
+            job_executor(task)
+        else:
+            _job_queue.put(task)
+
+    if job_executor is None:
+        def _bg_worker() -> None:
+            while True:
+                task = _job_queue.get()
+                try:
+                    task()
+                except Exception:
+                    pass
+                finally:
+                    _job_queue.task_done()
+
+        _bg_thread = threading.Thread(target=_bg_worker, daemon=True, name="job-worker")
+        _bg_thread.start()
     from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
     from fastapi.responses import FileResponse  # noqa: PLC0415
@@ -97,6 +129,13 @@ def create_app(
         created_at: str | None = None
         reviewed_at: str | None = None
         available_files: list[str] = Field(default_factory=list)
+        # 非同步佇列新增欄位（ticket 30）
+        error_message: str | None = None
+        started_at: str | None = None
+        finished_at: str | None = None
+        warnings: list[str] = Field(default_factory=list)
+        result_summary: dict[str, Any] | None = None
+        request_params: dict[str, Any] | None = None
 
     class JobListResponse(BaseModel):
         """任務列表回應模型。"""
@@ -106,18 +145,11 @@ def create_app(
         limit: int
         offset: int
 
-    class CreateJobResponse(BaseModel):
-        """建立任務回應模型。"""
+    class CreateJobAcceptedResponse(BaseModel):
+        """建立任務非同步回應模型（202 Accepted）。"""
 
-        job_id: str | None
-        outputs: dict[str, str | None]
-        engines: dict[str, Any]
-        segments: dict[str, Any]
-        timing: dict[str, int]
-        fusion: dict[str, Any]
-        summary: str
-        warnings: list[str]
-        exit_code: int
+        job_id: str
+        job_status: Literal["queued"]
 
     class GlossaryAliasOut(BaseModel):
         """誤聽別名輸出模型。"""
@@ -430,6 +462,33 @@ def create_app(
         version="1.0.0",
     )
 
+    @app.on_event("startup")
+    def _startup_cleanup() -> None:
+        """服務啟動時清除殘留的 queued / running 任務（標為 failed）。"""
+        from pipeline.config import Config, load_config  # noqa: PLC0415
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        try:
+            cfg = load_config(config_path)
+        except Exception:
+            cfg = Config()
+        url = jobs_db_url or getattr(cfg, "jobs_db", None)
+        if not url:
+            default = Path.home() / ".local" / "share" / "meeting-stt" / "jobs.db"
+            try:
+                default.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            url = f"sqlite:///{default}"
+        try:
+            j_repo = open_job_repo(url)
+            count = j_repo.mark_stale_jobs_failed("服務重啟中斷")
+            j_repo.close()
+            if count:
+                print(f"[startup] 已將 {count} 筆殘留任務標為 failed（服務重啟中斷）", file=sys.stderr)
+        except Exception:
+            pass
+
     env_origins_raw = os.environ.get("MEETING_CORS_ORIGINS", "")
     raw_origins = list(cors_origins or ()) + env_origins_raw.split(",")
     allowed_origins: list[str] = []
@@ -554,7 +613,11 @@ def create_app(
 
     # ── POST /api/v1/jobs ─────────────────────────────────────────────────
 
-    @app.post("/api/v1/jobs", response_model=CreateJobResponse)
+    @app.post(
+        "/api/v1/jobs",
+        response_model=CreateJobAcceptedResponse,
+        status_code=202,
+    )
     def create_job(
         raw_asr: UploadFile = File(..., description="raw_asr.json 檔案"),
         speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
@@ -569,15 +632,17 @@ def create_app(
         domain_override: str | None = Form(None, alias="domain"),
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
-    ) -> CreateJobResponse:
-        """上傳 raw_asr.json 建立任務，執行融合校正並匯出輸出。
+    ) -> CreateJobAcceptedResponse:
+        """上傳 raw_asr.json 建立任務，驗證後立即回傳 202 並排入背景佇列。
 
         刻意用同步 ``def``：FastAPI 放到 threadpool，不阻塞事件迴圈。
 
+        狀態流程：``queued → running → llm_done | failed``
+        前端每 2 秒輪詢 ``GET /api/v1/jobs/{job_id}`` 直到進入終止狀態。
+
         Returns:
-            ``{job_id, outputs, engines, segments, timing, fusion, summary, warnings, exit_code}``
+            ``{job_id, job_status: "queued"}``
         """
-        import uuid as _uuid  # noqa: PLC0415
         from pipeline.import_service import ImportRawError, ImportRawRequest, run_import_raw  # noqa: PLC0415
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
@@ -613,13 +678,14 @@ def create_app(
 
         # 隱私檢查（exit 2 鏡像，HTTP 400，必須在建立輸出目錄前執行）
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        _providers = getattr(cfg, "providers", {})
         for label, spec in [
             ("correction_llm", effective_correction_llm),
             ("summary_llm", effective_summary_llm),
         ]:
             if spec:
                 try:
-                    p = parse_provider(spec)
+                    p = parse_provider(spec, profiles=_providers)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
                 if privacy == "local-only" and p.locality == "cloud":
@@ -628,19 +694,58 @@ def create_app(
                         detail=f"local_only=true 下不能使用雲端 Provider（{label}={spec}）",
                     )
 
-        job_id = str(_uuid.uuid4())
+        # 格式驗證（同步 400，必須在建立輸出目錄與任務記錄前執行）
+        raw_bytes = raw_asr.file.read()
+        invalid_reason = _raw_asr_invalid_reason(raw_bytes)
+        if invalid_reason is not None:
+            raise HTTPException(status_code=400, detail=f"raw_asr 格式不合法：{invalid_reason}")
+
+        job_id = str(_uuid_module.uuid4())
         base_dir = (jobs_base_dir or _DEFAULT_JOBS_BASE) / job_id
         base_dir.mkdir(parents=True, exist_ok=True)
 
         # 儲存上傳的 raw_asr.json
-        raw_asr_path = base_dir / "raw_asr.json"
+        raw_asr_save_path = base_dir / "raw_asr.json"
         try:
-            raw_asr_path.write_bytes(raw_asr.file.read())
+            raw_asr_save_path.write_bytes(raw_bytes)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"檔案儲存失敗：{exc}") from exc
 
-        request = ImportRawRequest(
-            raw_asr_path=raw_asr_path,
+        # 建立 request_params（不含金鑰）
+        req_params_dict = {
+            "timing_engine": timing_engine,
+            "speakers": speakers,
+            "language": language,
+            "no_summary": no_summary,
+            "no_correction": no_correction,
+            "docx": docx,
+            "correction_llm": correction_llm,
+            "summary_llm": summary_llm,
+            "local_only": local_only,
+            "domain": dom,
+            "created_by": created_by,
+        }
+        req_params_json = json.dumps(req_params_dict, ensure_ascii=False)
+
+        # 預先建立任務記錄（狀態：queued）
+        j_url = _effective_jobs_db_url(cfg)
+        try:
+            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+            j_repo_init = open_job_repo(j_url)
+            j_repo_init.create_job(
+                job_id,
+                audio_uri=raw_asr_save_path.name,
+                domain_tag=dom,
+                raw_asr_path=str(raw_asr_save_path),
+                job_status="queued",
+                request_params=req_params_json,
+            )
+            j_repo_init.close()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"任務記錄建立失敗：{exc}") from exc
+
+        import_request = ImportRawRequest(
+            raw_asr_path=raw_asr_save_path,
             output_dir=base_dir,
             timing_engine=timing_engine,
             speakers=speakers,
@@ -651,33 +756,229 @@ def create_app(
             no_correction=no_correction or (effective_correction_llm is None),
             domain=dom,
             glossary_url=_effective_glossary_url(cfg),
-            jobs_db_url=_effective_jobs_db_url(cfg),
+            jobs_db_url=j_url,
             created_by=created_by,
             privacy=privacy,
             agy_model=getattr(cfg, "agy_model", None) if not effective_summary_llm else None,
             docx=docx,
             json_output=True,
             job_id=job_id,
+            skip_job_creation=True,
         )
+
+        def _task() -> None:
+            _run_job_task(job_id, import_request, j_url)
+
+        _enqueue_job(_task)
+
+        return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
+
+    def _run_job_task(
+        job_id: str,
+        import_request: Any,
+        jobs_db_url_local: str,
+    ) -> None:
+        """背景 worker：執行 import_raw 並更新任務狀態。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.import_service import run_import_raw  # noqa: PLC0415
+
+        # queued → running
+        try:
+            j_repo = open_job_repo(jobs_db_url_local)
+            j_repo.update_job_started(job_id)
+            j_repo.close()
+        except Exception:
+            pass
+
+        # 執行核心業務
+        result = None
+        error_msg: str | None = None
+        try:
+            result = run_import_raw(import_request)
+        except Exception as exc:
+            error_msg = str(exc)
+
+        # running → llm_done | failed
+        final_status = "failed" if error_msg is not None else "llm_done"
+        result_summary: dict[str, Any] | None = None
+        final_warnings: list[str] = []
+        if result is not None:
+            result_summary = {
+                "engines": result.engines,
+                "segments": result.segments,
+                "timing": result.timing,
+                "fusion": result.fusion,
+                "summary": result.summary,
+                "outputs": result.outputs,
+                "exit_code": result.exit_code,
+            }
+            final_warnings = result.warnings
+        try:
+            j_repo2 = open_job_repo(jobs_db_url_local)
+            j_repo2.update_job_finished(
+                job_id,
+                final_status,
+                result_summary=result_summary,
+                warnings=final_warnings,
+                error_message=error_msg,
+            )
+            j_repo2.close()
+        except Exception:
+            pass
+
+    # ── POST /api/v1/jobs/{id}/rerun ─────────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/rerun",
+        response_model=CreateJobAcceptedResponse,
+        status_code=202,
+        responses={
+            404: {"description": "任務不存在"},
+            409: {"description": "任務仍在等待/執行中，或缺少建單參數"},
+        },
+    )
+    def rerun_job(
+        job_id: str,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> CreateJobAcceptedResponse:
+        """以相同參數重新排隊建立新任務（建立新 job_id，沿用同一份 raw_asr）。
+
+        Returns:
+            ``{job_id: <新 job_id>, job_status: "queued"}``
+        """
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.import_service import ImportRawRequest  # noqa: PLC0415
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+
+        j_repo = open_job_repo(j_url)
+        try:
+            original = j_repo.get_job(job_id)
+        finally:
+            j_repo.close()
+
+        if original is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        orig_status = original.get("job_status", "")
+        if orig_status in ("queued", "running"):
+            raise HTTPException(status_code=409, detail="原任務仍在等待或執行中，無法重跑")
+
+        raw_params_str = original.get("request_params")
+        if not raw_params_str:
+            raise HTTPException(status_code=409, detail="原任務缺少建單參數（request_params），無法重跑")
 
         try:
-            result = run_import_raw(request)
-        except ImportRawError as exc:
-            raise HTTPException(status_code=400, detail=exc.message) from exc
+            params = json.loads(raw_params_str)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"任務執行失敗：{exc}") from exc
+            raise HTTPException(status_code=409, detail=f"建單參數解析失敗：{exc}") from exc
 
-        return CreateJobResponse(
-            job_id=result.job_id,
-            outputs=result.outputs,
-            engines=result.engines,
-            segments=result.segments,
-            timing=result.timing,
-            fusion=result.fusion,
-            summary=result.summary,
-            warnings=result.warnings,
-            exit_code=result.exit_code,
+        # 確認原始 raw_asr 仍存在
+        orig_raw_asr = original.get("raw_asr_path")
+        if not orig_raw_asr or not Path(orig_raw_asr).is_file():
+            raise HTTPException(status_code=409, detail="原任務的 raw_asr.json 不存在，無法重跑")
+
+        # 建立新任務目錄並複製 raw_asr
+        new_job_id = str(_uuid_module.uuid4())
+        new_base_dir = (jobs_base_dir or _DEFAULT_JOBS_BASE) / new_job_id
+        new_base_dir.mkdir(parents=True, exist_ok=True)
+        new_raw_asr_path = new_base_dir / "raw_asr.json"
+        try:
+            shutil.copy2(orig_raw_asr, new_raw_asr_path)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"raw_asr 複製失敗：{exc}") from exc
+
+        # 解析建單參數
+        created_by: str = _resolve_actor(x_meeting_user, cfg) or params.get("created_by", "system")
+        dom: str = params.get("domain") or _effective_domain(cfg)
+        timing_engine: str = params.get("timing_engine", "cohere")
+        speakers: str | None = params.get("speakers")
+        language: str | None = params.get("language")
+        no_summary: bool = bool(params.get("no_summary", True))
+        no_correction: bool = bool(params.get("no_correction", False))
+        docx_flag: bool = bool(params.get("docx", False))
+        correction_llm_spec: str | None = params.get("correction_llm")
+        summary_llm_spec: str | None = params.get("summary_llm")
+        local_only: bool = bool(params.get("local_only", False))
+        privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+
+        effective_correction_llm: str | None = (
+            None if no_correction else (
+                (correction_llm_spec.strip() if correction_llm_spec else None)
+                or getattr(cfg, "correction_llm", None)
+                or getattr(cfg, "llm", None)
+            )
         )
+        effective_summary_llm: str | None = (
+            None if no_summary else (
+                (summary_llm_spec.strip() if summary_llm_spec else None)
+                or getattr(cfg, "summary_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+
+        # 保存建單參數到新任務
+        new_req_params_dict = {
+            "timing_engine": timing_engine,
+            "speakers": speakers,
+            "language": language,
+            "no_summary": no_summary,
+            "no_correction": no_correction,
+            "docx": docx_flag,
+            "correction_llm": correction_llm_spec,
+            "summary_llm": summary_llm_spec,
+            "local_only": local_only,
+            "domain": dom,
+            "created_by": created_by,
+        }
+        new_req_params_json = json.dumps(new_req_params_dict, ensure_ascii=False)
+
+        # 預先建立新任務記錄（狀態：queued）
+        try:
+            j_repo2 = open_job_repo(j_url)
+            j_repo2.create_job(
+                new_job_id,
+                audio_uri=new_raw_asr_path.name,
+                domain_tag=dom,
+                raw_asr_path=str(new_raw_asr_path),
+                job_status="queued",
+                request_params=new_req_params_json,
+            )
+            j_repo2.close()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"新任務記錄建立失敗：{exc}") from exc
+
+        import_request = ImportRawRequest(
+            raw_asr_path=new_raw_asr_path,
+            output_dir=new_base_dir,
+            timing_engine=timing_engine,
+            speakers=speakers,
+            language=language,
+            no_summary=no_summary,
+            effective_summary_llm=effective_summary_llm,
+            effective_correction_llm=effective_correction_llm,
+            no_correction=no_correction or (effective_correction_llm is None),
+            domain=dom,
+            glossary_url=_effective_glossary_url(cfg),
+            jobs_db_url=j_url,
+            created_by=created_by,
+            privacy=privacy,
+            agy_model=getattr(cfg, "agy_model", None) if not effective_summary_llm else None,
+            docx=docx_flag,
+            json_output=True,
+            job_id=new_job_id,
+            skip_job_creation=True,
+        )
+
+        def _task() -> None:
+            _run_job_task(new_job_id, import_request, j_url)
+
+        _enqueue_job(_task)
+
+        return CreateJobAcceptedResponse(job_id=new_job_id, job_status="queued")
 
     # ── GET /api/v1/jobs ──────────────────────────────────────────────────
 
@@ -1475,6 +1776,23 @@ def create_app(
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
 
 
+def _raw_asr_invalid_reason(raw_bytes: bytes) -> str | None:
+    """以 ``read_raw_asr`` 驗證上傳內容；合法回傳 ``None``，否則回傳原因。
+
+    寫入暫存檔再解析，確保與背景執行時使用同一套驗證規則。
+    """
+    from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory(prefix="meeting-raw-asr-") as tmp:
+        tmp_path = Path(tmp) / "raw_asr.json"
+        tmp_path.write_bytes(raw_bytes)
+        try:
+            read_raw_asr(tmp_path)
+        except (RawAsrValidationError, ValueError, UnicodeDecodeError) as exc:
+            return str(exc)
+    return None
+
+
 def _close_quietly(*repos: Any) -> None:
     """安全關閉一個或多個 Repository，忽略 None 與關閉時的例外。"""
     for repo in repos:
@@ -1649,10 +1967,25 @@ def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
 
 
 def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
-    """移除含會議內容的欄位並附加目前存在的可存取產物清單。"""
-    _PRIVATE_FIELDS = {"llm_corrected_text", "human_final_text"}
+    """移除含會議內容的欄位並附加目前存在的可存取產物清單。
+
+    同時解析 JSON 型別欄位（``warnings``、``result_summary``、``request_params``）。
+    """
+    _PRIVATE_FIELDS = {"llm_corrected_text", "human_final_text", "llm_fusion_applied"}
     sanitized = {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
     sanitized["available_files"] = sorted(_resolve_job_files(record).keys())
+    # 將 DB 中儲存的 JSON 字串解析為 Python 物件
+    for json_field in ("warnings", "result_summary", "request_params"):
+        raw = sanitized.get(json_field)
+        if raw is None:
+            if json_field == "warnings":
+                sanitized[json_field] = []
+            # result_summary / request_params 保持 None
+        elif isinstance(raw, str):
+            try:
+                sanitized[json_field] = json.loads(raw)
+            except (json.JSONDecodeError, ValueError):
+                sanitized[json_field] = [] if json_field == "warnings" else None
     return sanitized
 
 

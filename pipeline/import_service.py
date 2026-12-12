@@ -54,6 +54,8 @@ class ImportRawRequest:
     json_output: bool = False
     # HTTP API 用：預先產生 job_id（None 時由服務層自行產生）
     job_id: str | None = None
+    # HTTP 非同步路徑：job 已由 API 預先建立，服務層只需開啟 repo 而不再呼叫 create_job
+    skip_job_creation: bool = False
 
 
 @dataclass
@@ -180,12 +182,13 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
     try:
         from pipeline.glossary.repo import open_job_repo
         job_repo = open_job_repo(effective_jobs_url)
-        job_repo.create_job(
-            job_id,
-            audio_uri=raw_asr.recording,
-            domain_tag=request.domain,
-            raw_asr_path=str(request.raw_asr_path),
-        )
+        if not request.skip_job_creation:
+            job_repo.create_job(
+                job_id,
+                audio_uri=raw_asr.recording,
+                domain_tag=request.domain,
+                raw_asr_path=str(request.raw_asr_path),
+            )
     except Exception as exc:
         w = f"警告：任務 Repository 開啟失敗：{exc}，跳過任務持久化"
         warnings.append(w)

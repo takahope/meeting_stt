@@ -283,8 +283,21 @@ class JobRepo(ABC):
         raw_asr_path: str | None = None,
         output_stem: str | None = None,
         transcript_path: str | None = None,
+        job_status: str = "pending",
+        request_params: str | None = None,
     ) -> None:
-        """建立新任務記錄。"""
+        """建立新任務記錄。
+
+        Args:
+            job_id:         任務 UUID。
+            audio_uri:      錄音檔路徑或 URI。
+            domain_tag:     領域標籤（預設 ``'general'``）。
+            raw_asr_path:   raw_asr.json 路徑。
+            output_stem:    輸出檔案主幹名稱。
+            transcript_path: _transcript.md 路徑。
+            job_status:     初始狀態（預設 ``'pending'``；非同步路徑傳 ``'queued'``）。
+            request_params: 建單表單參數的 JSON 字串（不含金鑰）。
+        """
 
     @abstractmethod
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -375,6 +388,47 @@ class JobRepo(ABC):
         Args:
             job_id:     任務 ID。
             final_text: 人工定稿文字（逐字稿全文）。
+        """
+
+    @abstractmethod
+    def mark_stale_jobs_failed(self, error_message: str = "服務重啟中斷") -> int:
+        """將殘留的 queued / running 任務標為 failed。
+
+        服務啟動時呼叫，確保前次異常結束留下的任務不會永遠卡在等待狀態。
+
+        Args:
+            error_message: 寫入 error_message 欄位的原因說明。
+
+        Returns:
+            受影響的任務筆數。
+        """
+
+    @abstractmethod
+    def update_job_started(self, job_id: str) -> None:
+        """將任務狀態更新為 running，並記錄 started_at 時間戳記。
+
+        Args:
+            job_id: 任務 ID。
+        """
+
+    @abstractmethod
+    def update_job_finished(
+        self,
+        job_id: str,
+        status: str,
+        *,
+        result_summary: dict[str, Any] | None = None,
+        warnings: list[str] | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """將任務狀態更新為終止狀態（llm_done 或 failed），並寫入結果摘要。
+
+        Args:
+            job_id:         任務 ID。
+            status:         目標狀態（``'llm_done'`` 或 ``'failed'``）。
+            result_summary: 原同步回應摘要（JSON 可序列化 dict）。
+            warnings:       執行過程非致命警告清單。
+            error_message:  失敗時的錯誤訊息。
         """
 
     @abstractmethod
@@ -1280,14 +1334,73 @@ class _SqliteJobRepo(JobRepo):
         raw_asr_path: str | None = None,
         output_stem: str | None = None,
         transcript_path: str | None = None,
+        job_status: str = "pending",
+        request_params: str | None = None,
     ) -> None:
         self._conn.execute(
             """
             INSERT INTO transcription_jobs
-                (job_id, audio_uri, domain_tag, raw_asr_path, output_stem, transcript_path)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (job_id, audio_uri, domain_tag, raw_asr_path, output_stem, transcript_path,
+                 job_status, request_params)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (job_id, audio_uri, domain_tag, raw_asr_path, output_stem, transcript_path),
+            (job_id, audio_uri, domain_tag, raw_asr_path, output_stem, transcript_path,
+             job_status, request_params),
+        )
+        self._conn.commit()
+
+    def mark_stale_jobs_failed(self, error_message: str = "服務重啟中斷") -> int:
+        result = self._conn.execute(
+            """
+            UPDATE transcription_jobs
+               SET job_status='failed',
+                   finished_at=CURRENT_TIMESTAMP,
+                   error_message=?
+             WHERE job_status IN ('queued', 'running')
+            """,
+            (error_message,),
+        )
+        self._conn.commit()
+        return result.rowcount
+
+    def update_job_started(self, job_id: str) -> None:
+        self._conn.execute(
+            """
+            UPDATE transcription_jobs
+               SET job_status='running',
+                   started_at=CURRENT_TIMESTAMP
+             WHERE job_id=?
+            """,
+            (job_id,),
+        )
+        self._conn.commit()
+
+    def update_job_finished(
+        self,
+        job_id: str,
+        status: str,
+        *,
+        result_summary: dict[str, Any] | None = None,
+        warnings: list[str] | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        self._conn.execute(
+            """
+            UPDATE transcription_jobs
+               SET job_status=?,
+                   finished_at=CURRENT_TIMESTAMP,
+                   result_summary=?,
+                   warnings=?,
+                   error_message=?
+             WHERE job_id=?
+            """,
+            (
+                status,
+                json.dumps(result_summary, ensure_ascii=False) if result_summary is not None else None,
+                json.dumps(warnings or [], ensure_ascii=False),
+                error_message,
+                job_id,
+            ),
         )
         self._conn.commit()
 

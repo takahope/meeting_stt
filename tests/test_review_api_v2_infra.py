@@ -501,12 +501,15 @@ def test_create_job_resolves_actor_into_track_a_writeback(
         def complete(self, system: str, user: str, json_schema=None) -> str:
             return llm_payload
 
+    # job_executor=lambda f: f() 確保背景任務在同一執行緒內同步完成
+    # （patch 的範圍在同一 with 區塊內，不會提早失效）
     client = TestClient(
         create_app(
             glossary_url=g_url,
             jobs_db_url=j_url,
             config_path=cfg_path,
             jobs_base_dir=tmp_path / "jobs",
+            job_executor=lambda f: f(),
         )
     )
 
@@ -520,7 +523,7 @@ def test_create_job_resolves_actor_into_track_a_writeback(
             headers=headers,
         )
 
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 202, resp.text
 
     g_repo_check = open_glossary_repo(g_url)
     try:
