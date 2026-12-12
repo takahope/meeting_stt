@@ -1,0 +1,890 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
+import { makeGlossaryStats, makeJob, makeSettingsLlm } from '../../../test/factories';
+import { server } from '../../../test/msw';
+import { renderAppAt } from '../../../test/render';
+
+function makePendingTermsResponse(
+  overrides: Partial<Schemas['GlossaryTermsResponse']> = {},
+): Schemas['GlossaryTermsResponse'] {
+  return {
+    total: 2,
+    terms: [
+      {
+        id: 1,
+        canonical_term: '零信任架構',
+        description: 'Zero Trust Architecture',
+        domain_tag: '資安',
+        language: 'zh',
+        status: 'active',
+        priority_weight: 1,
+        hit_count: 5,
+        aliases: [
+          {
+            id: 101,
+            alias_text: '零新任架構',
+            source: 'llm_auto',
+            confidence_score: 0.91,
+            occurrence_count: 2,
+            is_verified: false,
+            created_by: 'system',
+            last_seen_at: '2026-12-12T09:00:00Z',
+          },
+          {
+            id: 102,
+            alias_text: '靈信任架構',
+            source: 'llm_auto',
+            confidence_score: 0.85,
+            occurrence_count: 1,
+            is_verified: false,
+            created_by: 'system',
+            last_seen_at: '2026-12-12T09:10:00Z',
+          },
+        ],
+      },
+      {
+        id: 2,
+        canonical_term: 'SOC 告警分流',
+        description: '',
+        domain_tag: '資安',
+        language: 'zh',
+        status: 'candidate',
+        priority_weight: 1,
+        hit_count: 1,
+        aliases: [
+          {
+            id: 103,
+            alias_text: 'SOC 高進分流',
+            source: 'manual',
+            confidence_score: 0.88,
+            occurrence_count: 1,
+            is_verified: false,
+            created_by: 'system',
+            last_seen_at: '2026-12-12T09:20:00Z',
+          },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeJobListResponse(
+  jobs: Schemas['JobOut'][],
+  overrides: Partial<Schemas['JobListResponse']> = {},
+): Schemas['JobListResponse'] {
+  return {
+    jobs,
+    total: jobs.length,
+    limit: 20,
+    offset: 0,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    get: () => false,
+  });
+});
+
+describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', () => {
+  describe('1. 儀表板 (/studio)', () => {
+    it('顯示詞庫統計、待審別名數量與連結、近期 5 筆任務、privacy 與健康狀態並可導向任務詳情與新建任務', async () => {
+      const user = userEvent.setup();
+      let jobsLimitParam: string | null = null;
+      const recentJobs = [
+        makeJob({
+          job_id: 'job-1',
+          title: '資安週會第48週',
+          domain_tag: '資安',
+          job_status: 'llm_done',
+          available_files: [],
+        }),
+        makeJob({
+          job_id: 'job-2',
+          title: 'SOC 交接會議',
+          domain_tag: '網路維運',
+          job_status: 'running',
+          available_files: [],
+        }),
+      ];
+
+      server.use(
+        http.get('/health', () =>
+          HttpResponse.json({ status: 'ok' } satisfies Schemas['HealthResponse']),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: false,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/glossary/stats', () =>
+          HttpResponse.json(
+            makeGlossaryStats({
+              total_terms: 150,
+              active_terms: 130,
+              candidate_terms: 20,
+              total_aliases: 420,
+              verified_aliases: 380,
+              domains: ['資安', '半導體'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/glossary/terms', ({ request }) => {
+          const url = new URL(request.url);
+          expect(url.searchParams.get('pending')).toBe('true');
+          return HttpResponse.json(makePendingTermsResponse());
+        }),
+        http.get('/api/v1/jobs', ({ request }) => {
+          const url = new URL(request.url);
+          jobsLimitParam = url.searchParams.get('limit');
+          return HttpResponse.json(makeJobListResponse(recentJobs, { limit: 5 }));
+        }),
+        http.get('/api/v1/jobs/job-1', () => HttpResponse.json(recentJobs[0])),
+      );
+
+      renderAppAt(['/studio']);
+
+      expect(await screen.findByTestId('stat-total-terms')).toHaveTextContent('150');
+      expect(screen.getByTestId('stat-active-terms')).toHaveTextContent('130');
+      expect(screen.getByTestId('stat-candidate-terms')).toHaveTextContent('20');
+      expect(screen.getByTestId('stat-total-aliases')).toHaveTextContent('420');
+      expect(screen.getByTestId('stat-verified-aliases')).toHaveTextContent('380');
+
+      expect(screen.getByTestId('pending-alias-count')).toHaveTextContent('3 筆');
+      expect(screen.getByRole('link', { name: /待審別名 \(3\)/ })).toHaveAttribute(
+        'href',
+        '/studio/glossary?tab=pending',
+      );
+      expect(screen.getByRole('link', { name: '查看全部任務' })).toHaveAttribute(
+        'href',
+        '/studio/jobs',
+      );
+
+      expect(screen.getByText('僅限本機模式')).toBeInTheDocument();
+      expect(screen.getByText('服務正常')).toBeInTheDocument();
+      expect(jobsLimitParam).toBe('5');
+
+      // 點擊任務列導向詳情
+      await user.click(screen.getByText('資安週會第48週'));
+      expect(await screen.findByRole('heading', { name: '資安週會第48週' })).toBeInTheDocument();
+    });
+
+    it('右上角「新建任務」按鈕導向 /studio/jobs/new', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.get('/api/v1/glossary/terms', () =>
+          HttpResponse.json(makePendingTermsResponse({ terms: [], total: 0 })),
+        ),
+      );
+
+      renderAppAt(['/studio']);
+      const newBtn = await screen.findByRole('button', { name: '新建任務' });
+      await user.click(newBtn);
+
+      expect(await screen.findByRole('heading', { name: '新建任務' })).toBeInTheDocument();
+    });
+  });
+
+  describe('2. 任務列表 (/studio/jobs)', () => {
+    it('支援狀態與領域篩選、分頁、顯示來源與可用產物圖示與階段摘要', async () => {
+      const user = userEvent.setup();
+      const recordedQueries: Array<{
+        status: string | null;
+        domain: string | null;
+        limit: string | null;
+        offset: string | null;
+      }> = [];
+
+      const page1Jobs = Array.from({ length: 20 }, (_, i) =>
+        makeJob({
+          job_id: `job-${i + 1}`,
+          title: `任務項目 ${i + 1}`,
+          kind: i === 0 ? 'raw_asr' : 'recording',
+          domain_tag: i % 2 === 0 ? '資安' : '半導體',
+          job_status: i === 0 ? 'human_reviewed' : 'llm_done',
+          available_files:
+            i === 0 ? ['srt', 'transcript', 'summary', 'ensemble_report'] : ['srt', 'transcript'],
+          result_summary: {
+            segments: { used: 12, skipped: 0 },
+            fusion: { enabled: true, fallbacks: 0 },
+            summary: 'ok',
+          },
+        }),
+      );
+      const page2Jobs = [
+        makeJob({
+          job_id: 'job-21',
+          title: '第21筆任務',
+          domain_tag: '資安',
+          job_status: 'failed',
+          error_message: '模型連線逾時',
+          available_files: [],
+        }),
+      ];
+
+      server.use(
+        http.get('/api/v1/jobs', ({ request }) => {
+          const url = new URL(request.url);
+          const q = {
+            status: url.searchParams.get('status'),
+            domain: url.searchParams.get('domain'),
+            limit: url.searchParams.get('limit'),
+            offset: url.searchParams.get('offset'),
+          };
+          recordedQueries.push(q);
+
+          if (q.status === 'failed') {
+            return HttpResponse.json(makeJobListResponse([page2Jobs[0]], { total: 1 }));
+          }
+          if (q.domain === '半導體') {
+            return HttpResponse.json(makeJobListResponse([page1Jobs[1]], { total: 1 }));
+          }
+          if (q.offset === '20') {
+            return HttpResponse.json(
+              makeJobListResponse(page2Jobs, { total: 21, limit: 20, offset: 20 }),
+            );
+          }
+          return HttpResponse.json(
+            makeJobListResponse(page1Jobs, { total: 21, limit: 20, offset: 0 }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      expect(await screen.findByText('任務項目 1')).toBeInTheDocument();
+      expect(screen.getByText('顯示第 1–20 筆，共 21 筆')).toBeInTheDocument();
+      expect(screen.getByText('raw_asr')).toBeInTheDocument();
+      expect(screen.getAllByText('12 段 · 融合校正 · 總結已完成').length).toBeGreaterThan(0);
+
+      const firstRow = screen.getByText('任務項目 1').closest('tr');
+      expect(firstRow).not.toBeNull();
+      expect(firstRow!.querySelector('[data-artifact="ensemble_report"]')).toHaveAttribute(
+        'data-available',
+        'true',
+      );
+
+      // 分頁：下一頁
+      await user.click(screen.getByRole('button', { name: '下一頁' }));
+      expect(await screen.findByText('第21筆任務')).toBeInTheDocument();
+      expect(screen.getByText('顯示第 21–21 筆，共 21 筆')).toBeInTheDocument();
+
+      // 狀態篩選
+      await user.selectOptions(screen.getByLabelText('篩選狀態'), 'failed');
+      await waitFor(() => {
+        expect(recordedQueries.some((q) => q.status === 'failed' && q.offset === '0')).toBe(true);
+      });
+      expect(await screen.findByText('模型連線逾時')).toBeInTheDocument();
+
+      // 領域篩選
+      await user.selectOptions(screen.getByLabelText('篩選狀態'), '');
+      await user.selectOptions(screen.getByLabelText('篩選領域'), '半導體');
+      await waitFor(() => {
+        expect(recordedQueries.some((q) => q.domain === '半導體')).toBe(true);
+      });
+      expect(await screen.findByText('任務項目 2')).toBeInTheDocument();
+    });
+
+    it('列表中有 queued/running 任務時使用 useSmartPollInterval 輪詢，全部終止後停止', async () => {
+      vi.useFakeTimers();
+      let fetchCount = 0;
+
+      server.use(
+        http.get('/api/v1/jobs', () => {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            return HttpResponse.json(
+              makeJobListResponse([
+                makeJob({
+                  job_id: 'job-poll',
+                  title: '進行中會議',
+                  job_status: 'running',
+                  stage: 'correcting',
+                  stage_progress: { done: 3, total: 10 },
+                }),
+              ]),
+            );
+          }
+          return HttpResponse.json(
+            makeJobListResponse([
+              makeJob({
+                job_id: 'job-poll',
+                title: '進行中會議',
+                job_status: 'llm_done',
+                stage: null,
+                stage_progress: null,
+              }),
+            ]),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(screen.getByText('LLM 融合校正 (3/10)')).toBeInTheDocument();
+      expect(fetchCount).toBe(1);
+
+      // 推進 2 秒觸發輪詢，轉為終止狀態 llm_done
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(screen.getByText('已完成')).toBeInTheDocument();
+      expect(fetchCount).toBe(2);
+
+      // 進入終止狀態後不再輪詢
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(fetchCount).toBe(2);
+    });
+  });
+
+  describe('3. 新建任務 (/studio/jobs/new)', () => {
+    it('local_only 勾選或服務為 local-only 時雲端模型不可選，送出 FormData 後導向詳情並防止連點重複送出', async () => {
+      const user = userEvent.setup();
+      let postCount = 0;
+      let capturedFields: Record<string, string> = {};
+      let capturedFileName = '';
+
+      const createdJob = makeJob({
+        job_id: 'job-created-999',
+        title: '新建測試會議',
+        job_status: 'queued',
+        queue_position: 0,
+        available_files: [],
+      });
+
+      const originalFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input) === '/api/v1/jobs' && init?.method === 'POST' && init.body instanceof FormData) {
+          capturedFields = {};
+          for (const [k, v] of init.body.entries()) {
+            if (v instanceof File) {
+              capturedFileName = v.name;
+            } else {
+              capturedFields[k] = String(v);
+            }
+          }
+        }
+        return originalFetch(input, init);
+      });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: false,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+                {
+                  name: 'openai-cloud',
+                  kind: 'openai-compat',
+                  base_url: 'https://api.openai.com/v1',
+                  model: 'gpt-4o',
+                  locality: 'cloud',
+                  effective_locality: 'cloud',
+                  api_key_set: true,
+                  api_key_masked: 'sk-…123',
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: false,
+                  idle_timeout_min: null,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.post('/api/v1/jobs', async () => {
+          postCount += 1;
+          // 稍微延遲回傳以測試防連點
+          await new Promise((r) => setTimeout(r, 30));
+          return HttpResponse.json(
+            { job_id: 'job-created-999', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+        http.get('/api/v1/jobs/job-created-999', () => HttpResponse.json(createdJob)),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      const corrSelect = await screen.findByLabelText('融合校正 LLM');
+      const cloudOpt = (await within(corrSelect).findByRole('option', {
+        name: /\[雲端\] openai-cloud/,
+      })) as HTMLOptionElement;
+      const localOpt = within(corrSelect).getByRole('option', {
+        name: /\[本機\] lmstudio/,
+      }) as HTMLOptionElement;
+
+      // 初始為 allow-cloud，雲端可選
+      expect(cloudOpt.disabled).toBe(false);
+      expect(localOpt.disabled).toBe(false);
+
+      // 勾選 local_only 後，雲端不可選
+      await user.click(screen.getByLabelText(/僅限本機/));
+      expect(cloudOpt.disabled).toBe(true);
+      expect(localOpt.disabled).toBe(false);
+
+      // 拖放 raw_asr.json 檔案
+      const dropzone = screen.getByTestId('raw-asr-dropzone');
+      const file = new File(
+        [
+          JSON.stringify({
+            segments: [{ speaker: 'SPEAKER_00', results: { cohere: { text: '測試' } } }],
+          }),
+        ],
+        'meeting_raw_asr.json',
+        { type: 'application/json' },
+      );
+      fireEvent.drop(dropzone, { dataTransfer: { files: [file] } });
+
+      expect(await screen.findByText('meeting_raw_asr.json')).toBeInTheDocument();
+
+      // 填寫建單欄位
+      await user.type(screen.getByRole('textbox', { name: /說話者對應/ }), 'SPEAKER_00=王經理');
+      await user.selectOptions(screen.getByLabelText('計時引擎'), 'qwen3');
+      await user.selectOptions(screen.getByLabelText('語言'), 'zh');
+      await user.type(screen.getByLabelText('詞庫領域'), '資安');
+      await user.selectOptions(corrSelect, 'profile:lmstudio');
+      await user.click(screen.getByLabelText(/輸出 Word 文件/));
+
+      // 連點送出
+      const submitBtn = screen.getByRole('button', { name: '建立任務' });
+      await user.dblClick(submitBtn);
+
+      expect(await screen.findByRole('heading', { name: '新建測試會議' })).toBeInTheDocument();
+      fetchSpy.mockRestore();
+      expect(postCount).toBe(1);
+      expect(capturedFileName).toBe('meeting_raw_asr.json');
+      expect(capturedFields).toMatchObject({
+        speakers: 'SPEAKER_00=王經理',
+        timing_engine: 'qwen3',
+        language: 'zh',
+        domain: '資安',
+        correction_llm: 'profile:lmstudio',
+        docx: 'true',
+        local_only: 'true',
+      });
+    });
+
+    it('服務全域為 local-only 時雲端模型預設不可選', async () => {
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [
+                {
+                  name: 'cloud-gpt',
+                  kind: 'openai-compat',
+                  base_url: 'https://api.openai.com/v1',
+                  model: 'gpt-4o',
+                  locality: 'cloud',
+                  effective_locality: 'cloud',
+                  api_key_set: true,
+                  api_key_masked: 'sk-…',
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: false,
+                  idle_timeout_min: null,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+      const sumSelect = await screen.findByLabelText('會議總結 LLM');
+      const cloudOpt = (await within(sumSelect).findByRole('option', {
+        name: /\[雲端\] cloud-gpt/,
+      })) as HTMLOptionElement;
+      expect(cloudOpt.disabled).toBe(true);
+    });
+
+    it('支援選檔輸入與勾選 no_correction / no_summary 停用對應模型選單並送出', async () => {
+      const user = userEvent.setup();
+      let capturedFields: Record<string, string> = {};
+
+      const originalFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input) === '/api/v1/jobs' && init?.method === 'POST' && init.body instanceof FormData) {
+          for (const [k, v] of init.body.entries()) {
+            if (!(v instanceof File)) {
+              capturedFields[k] = String(v);
+            }
+          }
+        }
+        return originalFetch(input, init);
+      });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.post('/api/v1/jobs', () =>
+          HttpResponse.json(
+            { job_id: 'job-nocorr-1', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          ),
+        ),
+        http.get('/api/v1/jobs/job-nocorr-1', () =>
+          HttpResponse.json(
+            makeJob({ job_id: 'job-nocorr-1', title: '無校正無總結', job_status: 'queued', available_files: [] }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      const fileInput = screen.getByLabelText('選擇 raw_asr.json 檔案') as HTMLInputElement;
+      const file = new File(['{"segments":[]}'], 'selected_raw_asr.json', {
+        type: 'application/json',
+      });
+      await user.upload(fileInput, file);
+      expect(await screen.findByText('selected_raw_asr.json')).toBeInTheDocument();
+
+      await user.click(screen.getByLabelText(/略過 LLM 校正/));
+      await user.click(screen.getByLabelText(/不產出會議總結/));
+      expect(screen.getByLabelText('融合校正 LLM')).toBeDisabled();
+      expect(screen.getByLabelText('會議總結 LLM')).toBeDisabled();
+
+      await user.click(screen.getByRole('button', { name: '建立任務' }));
+      expect(await screen.findByRole('heading', { name: '無校正無總結' })).toBeInTheDocument();
+      fetchSpy.mockRestore();
+      expect(capturedFields.no_correction).toBe('true');
+      expect(capturedFields.no_summary).toBe('true');
+      expect(capturedFields.correction_llm).toBeUndefined();
+      expect(capturedFields.summary_llm).toBeUndefined();
+    });
+  });
+
+  describe('4. 任務詳情 (/studio/jobs/:id)', () => {
+    it('進行中時每 2 秒（隱藏 10 秒）輪詢直到終止狀態並顯示進度與警告', async () => {
+      vi.useFakeTimers();
+      let hiddenFlag = false;
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => hiddenFlag,
+      });
+
+      let pollCount = 0;
+      server.use(
+        http.get('/api/v1/jobs/job-live', () => {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return HttpResponse.json(
+              makeJob({
+                job_id: 'job-live',
+                title: '即時輪詢任務',
+                job_status: 'queued',
+                queue_position: 1,
+                available_files: [],
+              }),
+            );
+          }
+          if (pollCount === 2) {
+            return HttpResponse.json(
+              makeJob({
+                job_id: 'job-live',
+                title: '即時輪詢任務',
+                job_status: 'running',
+                stage: 'correcting',
+                stage_progress: { done: 4, total: 8 },
+                llm_loading: true,
+                warnings: ['第 2 段背景雜訊偏高'],
+                available_files: [],
+              }),
+            );
+          }
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-live',
+              title: '即時輪詢任務',
+              job_status: 'llm_done',
+              warnings: ['第 2 段背景雜訊偏高'],
+              available_files: ['srt'],
+            }),
+          );
+        }),
+        http.get('/api/v1/jobs/job-live/files/srt', () =>
+          HttpResponse.text('1\n00:00:00,000 --> 00:00:02,000\n測試字幕'),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-live']);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(screen.getByText('佇列順位：第 2 位')).toBeInTheDocument();
+      expect(pollCount).toBe(1);
+
+      // 2 秒後輪詢 → running
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(screen.getByText('正在執行：LLM 融合校正')).toBeInTheDocument();
+      expect(screen.getByText('4 / 8 (50%)')).toBeInTheDocument();
+      expect(screen.getByText('LLM 模型載入中')).toBeInTheDocument();
+      expect(screen.getByText('第 2 段背景雜訊偏高')).toBeInTheDocument();
+      expect(pollCount).toBe(2);
+
+      // 切換為分頁隱藏（10 秒輪詢）：前進 2 秒不應請求，前進到 10 秒才請求
+      await act(async () => {
+        hiddenFlag = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(pollCount).toBe(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7500);
+      });
+      expect(pollCount).toBe(3);
+      expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('測試字幕');
+
+      // 進入終止狀態 llm_done 後停止輪詢
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(pollCount).toBe(3);
+    });
+
+    it('失敗時顯示 error_message 與重跑按鈕，點擊後建立新任務並導向新詳情頁', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-fail', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-fail',
+              title: '失敗任務',
+              job_status: 'failed',
+              error_message: 'LLM 伺服器連線被拒絕',
+              available_files: [],
+            }),
+          ),
+        ),
+        http.post('/api/v1/jobs/job-fail/rerun', () =>
+          HttpResponse.json(
+            { job_id: 'job-rerun-002', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          ),
+        ),
+        http.get('/api/v1/jobs/job-rerun-002', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-rerun-002',
+              title: '重跑後新任務',
+              job_status: 'queued',
+              queue_position: 0,
+              available_files: [],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-fail']);
+
+      expect(await screen.findByText('LLM 伺服器連線被拒絕')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '重跑任務' }));
+
+      expect(await screen.findByRole('heading', { name: '重跑後新任務' })).toBeInTheDocument();
+    });
+
+    it('產物分頁預覽（text）與帶 Bearer Auth 下載（含 docx）與審閱/量測導向', async () => {
+      const user = userEvent.setup();
+      window.localStorage.setItem(API_KEY_STORAGE_KEY, 'test-secret-key');
+      const authHeadersSeen: Array<{ kind: string; auth: string | null; download: string | null }> =
+        [];
+
+      server.use(
+        http.get('/api/v1/jobs/job-files', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-files',
+              title: '完整產物任務',
+              job_status: 'llm_done',
+              available_files: [
+                'srt',
+                'transcript',
+                'summary',
+                'ensemble_report',
+                'transcript_docx',
+                'summary_docx',
+                'ensemble_report_docx',
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-files/files/:kind', ({ params, request }) => {
+          const url = new URL(request.url);
+          const kind = String(params.kind);
+          authHeadersSeen.push({
+            kind,
+            auth: request.headers.get('authorization'),
+            download: url.searchParams.get('download'),
+          });
+          if (kind === 'srt') return HttpResponse.text('1\n00:00:01,000 --> 00:00:03,000\n你好');
+          if (kind === 'transcript') return HttpResponse.text('# 逐字稿內容\n\n主持人：開始');
+          if (kind === 'summary') return HttpResponse.text('# 會議總結\n\n- 決議導入 MFA');
+          if (kind === 'ensemble_report') return HttpResponse.text('# 引擎比對報告\n\n一致率 95%');
+          return new HttpResponse('docx-binary', {
+            status: 200,
+            headers: {
+              'Content-Type':
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            },
+          });
+        }),
+        http.get('/api/v1/jobs/job-files/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-files',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-files']);
+
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('你好');
+
+      await user.click(screen.getByRole('tab', { name: '逐字稿 (.md)' }));
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('逐字稿內容');
+
+      await user.click(screen.getByRole('tab', { name: '會議總結' }));
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('決議導入 MFA');
+
+      await user.click(screen.getByRole('tab', { name: '引擎比對報告' }));
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('一致率 95%');
+
+      await user.click(screen.getByRole('button', { name: '下載 逐字稿 (.docx)' }));
+      await waitFor(() => {
+        expect(
+          authHeadersSeen.some(
+            (h) =>
+              h.kind === 'transcript_docx' &&
+              h.download === 'true' &&
+              h.auth === 'Bearer test-secret-key',
+          ),
+        ).toBe(true);
+      });
+
+      // 確認有審閱與量測按鈕可點擊導向
+      expect(screen.getByRole('button', { name: '逐段審閱' })).toBeEnabled();
+      const evalBtn = screen.getByRole('button', { name: '正確稿量測' });
+      expect(evalBtn).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: '逐段審閱' }));
+      expect(await screen.findByRole('button', { name: /送出定稿/ })).toBeInTheDocument();
+    });
+
+    it('點擊「正確稿量測」可前往 /studio/jobs/:id/eval', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-eval-nav', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-eval-nav',
+              title: '量測導向任務',
+              job_status: 'llm_done',
+              available_files: [],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-eval-nav']);
+      const evalBtn = await screen.findByRole('button', { name: '正確稿量測' });
+      await user.click(evalBtn);
+
+      expect(await screen.findByText('job-eval-nav')).toBeInTheDocument();
+    });
+
+    it('has_audio 為 true 時顯示清除錄音按鈕，經 ConfirmDialog 確認後呼叫 DELETE /audio 並刷新', async () => {
+      const user = userEvent.setup();
+      let audioDeleted = false;
+
+      server.use(
+        http.get('/api/v1/jobs/job-audio', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-audio',
+              title: '含錄音任務',
+              job_status: 'llm_done',
+              has_audio: !audioDeleted,
+              available_files: [],
+            }),
+          ),
+        ),
+        http.delete('/api/v1/jobs/job-audio/audio', () => {
+          audioDeleted = true;
+          return HttpResponse.json({ deleted: true, job_id: 'job-audio' });
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-audio']);
+
+      const clearBtn = await screen.findByRole('button', { name: '清除錄音' });
+      await user.click(clearBtn);
+
+      expect(await screen.findByText('清除原始錄音')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '確認清除' }));
+
+      await waitFor(() => {
+        expect(audioDeleted).toBe(true);
+        expect(screen.queryByRole('button', { name: '清除錄音' })).not.toBeInTheDocument();
+      });
+    });
+  });
+});
