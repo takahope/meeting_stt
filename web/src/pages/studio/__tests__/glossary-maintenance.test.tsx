@@ -45,7 +45,13 @@ function setupGlossaryState(initialTerms: Schemas['GlossaryTermOut'][]) {
   let nextAliasId = 1000;
 
   const recordedRequests: {
-    listQueries: Array<{ q: string | null; status: string | null; domain: string | null; pending: string | null }>;
+    listQueries: Array<{
+      q: string | null;
+      status: string | null;
+      domain: string | null;
+      pending: string | null;
+      language: string | null;
+    }>;
     createTermBodies: Schemas['CreateGlossaryTermRequest'][];
     createAliasCalls: Array<{ termId: number; body: Schemas['CreateAliasRequest'] }>;
     verifyCalls: Array<{ termId: number; body: Schemas['VerifyAliasRequest'] }>;
@@ -84,8 +90,9 @@ function setupGlossaryState(initialTerms: Schemas['GlossaryTermOut'][]) {
       const status = url.searchParams.get('status');
       const domain = url.searchParams.get('domain');
       const pending = url.searchParams.get('pending');
+      const language = url.searchParams.get('language');
 
-      recordedRequests.listQueries.push({ q, status, domain, pending });
+      recordedRequests.listQueries.push({ q, status, domain, pending, language });
 
       const filtered = terms.filter((term) => {
         if (domain && term.domain_tag !== domain) return false;
@@ -363,6 +370,14 @@ describe('Ticket 36 詞庫與維護', () => {
       ).toBe(true);
     });
 
+    // 篩選語言：預設 zh（與後端預設一致），切換 en 後以 language=en 查詢，避免 en／ja 詞條永遠看不到
+    expect(screen.getByLabelText('篩選語言')).toHaveValue('zh');
+    await user.selectOptions(screen.getByLabelText('篩選語言'), 'en');
+    await waitFor(() => {
+      expect(recorded.listQueries.some((q) => q.language === 'en')).toBe(true);
+    });
+    await user.selectOptions(screen.getByLabelText('篩選語言'), 'zh');
+
     // 搜尋關鍵字 q
     await user.selectOptions(screen.getByLabelText('篩選領域'), '');
     await user.selectOptions(screen.getByLabelText('篩選狀態'), '');
@@ -442,6 +457,10 @@ describe('Ticket 36 詞庫與維護', () => {
     });
 
     await user.click(screen.getByRole('button', { name: '刪除別名 以地阿' }));
+    // 刪除別名不可復原：須先經確認對話框
+    const deleteDialog = await screen.findByRole('dialog', { name: /確認刪除別名「以地阿」/ });
+    expect(recorded.deleteAliasIds).toEqual([]);
+    await user.click(within(deleteDialog).getByRole('button', { name: '確認刪除' }));
     await waitFor(() => {
       expect(recorded.deleteAliasIds).toEqual([1002]);
     });

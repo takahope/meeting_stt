@@ -108,6 +108,11 @@ export function TermsTab({ domains, onOpenCreateModal }: TermsTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [domainFilter, setDomainFilter] = useState('');
+  // 後端 GET /glossary/terms 一次只查一種語言（預設 zh）
+  const [languageFilter, setLanguageFilter] = useState('zh');
+  const [pendingDeleteAlias, setPendingDeleteAlias] = useState<{ id: number; text: string } | null>(
+    null,
+  );
   const [expandedTermIds, setExpandedTermIds] = useState<Set<number>>(() => new Set());
   const [pendingDeprecateTerm, setPendingDeprecateTerm] = useState<GlossaryTerm | null>(null);
 
@@ -115,6 +120,7 @@ export function TermsTab({ domains, onOpenCreateModal }: TermsTabProps) {
     q: searchQuery.trim() || undefined,
     status: statusFilter || undefined,
     domain: domainFilter || undefined,
+    language: languageFilter,
   });
 
   const verifyMutation = useVerifyAliasMutation();
@@ -196,10 +202,13 @@ export function TermsTab({ domains, onOpenCreateModal }: TermsTabProps) {
     }
   }
 
-  async function handleDeleteAlias(aliasId: number, aliasText: string) {
+  async function handleConfirmDeleteAlias() {
+    if (!pendingDeleteAlias) return;
+    const target = pendingDeleteAlias;
     try {
-      await deleteAliasMutation.mutateAsync(aliasId);
-      pushToast({ variant: 'info', title: `已刪除別名「${aliasText}」` });
+      await deleteAliasMutation.mutateAsync(target.id);
+      pushToast({ variant: 'info', title: `已刪除別名「${target.text}」` });
+      setPendingDeleteAlias(null);
     } catch {
       // 由全域錯誤處理顯示 toast
     }
@@ -251,6 +260,17 @@ export function TermsTab({ domains, onOpenCreateModal }: TermsTabProps) {
                 {d}
               </option>
             ))}
+          </select>
+
+          <select
+            aria-label="篩選語言"
+            value={languageFilter}
+            onChange={(e) => setLanguageFilter(e.target.value)}
+            className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+          >
+            <option value="zh">zh（繁體中文）</option>
+            <option value="en">en（英文）</option>
+            <option value="ja">ja（日文）</option>
           </select>
         </div>
 
@@ -468,7 +488,10 @@ export function TermsTab({ domains, onOpenCreateModal }: TermsTabProps) {
                                             disabled={aliasMutating}
                                             aria-label={`刪除別名 ${alias.alias_text}`}
                                             onClick={() =>
-                                              void handleDeleteAlias(alias.id, alias.alias_text)
+                                              setPendingDeleteAlias({
+                                                id: alias.id,
+                                                text: alias.alias_text,
+                                              })
                                             }
                                           >
                                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -508,6 +531,19 @@ export function TermsTab({ domains, onOpenCreateModal }: TermsTabProps) {
         busy={updateStatusMutation.isPending}
         onConfirm={() => void handleConfirmDeprecate()}
         onCancel={() => setPendingDeprecateTerm(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingDeleteAlias !== null}
+        title={
+          pendingDeleteAlias ? `確認刪除別名「${pendingDeleteAlias.text}」` : '確認刪除別名'
+        }
+        description="刪除後不可復原，此別名將不再用於規則替換與事前注入。確定要刪除嗎？"
+        confirmLabel="確認刪除"
+        danger
+        busy={deleteAliasMutation.isPending}
+        onConfirm={() => void handleConfirmDeleteAlias()}
+        onCancel={() => setPendingDeleteAlias(null)}
       />
     </div>
   );

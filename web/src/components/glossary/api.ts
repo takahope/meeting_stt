@@ -11,6 +11,8 @@ export type RevokeAliasesResponse = Schemas['RevokeAliasesResponse'];
 
 export interface GlossaryTermsQueryParams {
   domain?: string;
+  /** 後端預設 zh；未帶時只會列出中文詞條 */
+  language?: string;
   status?: string;
   q?: string;
   pending?: boolean;
@@ -47,6 +49,7 @@ export const glossaryKeys = {
       'terms',
       {
         domain: params.domain ?? '',
+        language: params.language ?? '',
         status: params.status ?? '',
         q: params.q ?? '',
         pending: Boolean(params.pending),
@@ -72,6 +75,7 @@ export function useGlossaryTermsQuery(params: GlossaryTermsQueryParams, enabled 
       apiRequest<GlossaryTermsResponse>('/api/v1/glossary/terms', {
         query: {
           domain: params.domain || undefined,
+          language: params.language || undefined,
           status: params.status || undefined,
           q: params.q || undefined,
           pending: params.pending ? true : undefined,
