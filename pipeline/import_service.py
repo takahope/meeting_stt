@@ -22,7 +22,7 @@ import sys
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     pass
@@ -56,6 +56,10 @@ class ImportRawRequest:
     job_id: str | None = None
     # HTTP 非同步路徑：job 已由 API 預先建立，服務層只需開啟 repo 而不再呼叫 create_job
     skip_job_creation: bool = False
+    # Provider 解析來源：呼叫端已載入的具名設定檔（None 時才退回預設路徑的設定檔），
+    # 以及 meeting serve 的常駐 llama-server 管理員（None → CLI 單次模式）
+    profiles: Any = None
+    llama_manager: Any = None
 
 
 @dataclass
@@ -99,7 +103,10 @@ def _pick_segment_text(seg: Any, timing_engine: str) -> tuple[str | None, str | 
     return None, None
 
 
-def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
+def run_import_raw(
+    request: ImportRawRequest,
+    progress: "Callable[[str, int | None, int | None], None] | None" = None,
+) -> ImportRawResult:
     """執行 import-raw 核心業務邏輯，回傳 ImportRawResult。
 
     CLI 與 HTTP 共用同一實作，確保輸出位元組相容。
@@ -125,6 +132,13 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
     def _log(msg: str) -> None:
         if not request.json_output:
             print(msg, file=sys.stderr, flush=True)
+
+    def _report(stage: str, done: "int | None" = None, total: "int | None" = None) -> None:
+        if progress is not None:
+            try:
+                progress(stage, done, total)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ── 驗證輸入 ──────────────────────────────────────────────────────────
     if not request.raw_asr_path.is_file():
@@ -222,10 +236,16 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
         try:
             from pipeline.fusion import FusionConfig, fuse_raw_asr
             from pipeline.llm.registry import parse_provider
-            correction_provider = parse_provider(request.effective_correction_llm, purpose="correction")  # type: ignore[arg-type]
+            correction_provider = parse_provider(  # type: ignore[arg-type]
+                request.effective_correction_llm,
+                purpose="correction",
+                profiles=request.profiles,
+                llama_manager=request.llama_manager,
+            )
             fusion_config = FusionConfig(timing_engine=request.timing_engine)
             if not request.json_output:
                 _log("[1/4] LLM 融合校正…")
+            _report("correcting", 0, len(raw_asr.segments))
             fusion_result = fuse_raw_asr(
                 raw_asr=raw_asr,
                 provider=correction_provider,
@@ -236,6 +256,7 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
                 language=language,
                 config=fusion_config,
                 created_by=request.created_by,
+                progress=progress,
             )
             fused_texts = fusion_result.fused_texts()
             fused_seg_ids = set(fused_texts)
@@ -364,6 +385,7 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
     total_steps = 4 if can_do_fusion else 3
     if not request.json_output:
         _log(f"[{next_step}/{total_steps}] 匯出字幕、逐字稿與引擎比對報告…")
+    _report("exporting")
     export_srt(cues, outputs.srt, display_names)
     export_transcript_md(cues, outputs.transcript, display_names, job_id=job_id)
     if not request.json_output:
@@ -406,10 +428,16 @@ def run_import_raw(request: ImportRawRequest) -> ImportRawResult:
         last_step = 4 if can_do_fusion else 3
         if not request.json_output:
             _log(f"[{last_step}/{total_steps}] 會議總結…")
+        _report("summarizing")
         summary_path_out = outputs.summary
         if request.effective_summary_llm:
             from pipeline.llm.registry import parse_provider
-            provider = parse_provider(request.effective_summary_llm, purpose="summary")
+            provider = parse_provider(
+                request.effective_summary_llm,
+                purpose="summary",
+                profiles=request.profiles,
+                llama_manager=request.llama_manager,
+            )
             ok = generate_meeting_summary(outputs.transcript, summary_path_out, provider=provider)
         else:
             ok = generate_meeting_summary(

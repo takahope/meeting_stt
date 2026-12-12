@@ -1,11 +1,13 @@
-"""HTTP 審閱 API（Ticket 15 + Review API v2 + Ticket 28 設定 API + Ticket 29 segments 時間說話者 + Ticket 30 非同步佇列）。
+"""HTTP 審閱 API（Ticket 15 + Review API v2 + Ticket 28 設定 API + Ticket 29 + Ticket 30 + Ticket 39 + Ticket 41 + Ticket 42）。
 
-提供以下 22 個端點（21 個 ``/api/v1`` 端點 + ``/health``）：
+提供以下 26 個端點（25 個 ``/api/v1`` 端點 + ``/health``）：
 - ``GET    /health``                                      健康檢查（免認證）
 - ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務（非同步，回傳 202）
+- ``POST   /api/v1/recordings``                          上傳音訊錄音建立轉錄任務（非同步，回傳 202）（Ticket 41）
 - ``GET    /api/v1/jobs``                                 查詢歷史轉錄任務列表
 - ``GET    /api/v1/jobs/{job_id}``                        查詢單筆任務狀態與產物清單
 - ``POST   /api/v1/jobs/{job_id}/rerun``                  以相同參數重新排隊建立新任務（回傳 202）
+- ``DELETE /api/v1/jobs/{job_id}/audio``                  刪除任務保留的音訊檔（Ticket 41）
 - ``GET    /api/v1/jobs/{job_id}/files/{kind}``           預覽或下載任務白名單產物
 - ``GET    /api/v1/jobs/{job_id}/segments``               逐段原文、校正稿、時間戳記與說話者（Ticket 29）
 - ``PUT    /api/v1/jobs/{job_id}/final``                  送出人工定稿，觸發軌道 B 學習
@@ -23,6 +25,8 @@
 - ``GET    /api/v1/settings/llm``                         讀取 LLM 設定（Ticket 28）
 - ``PUT    /api/v1/settings/llm``                         寫入 LLM 設定（Ticket 28）
 - ``POST   /api/v1/settings/llm/test``                    測試 LLM 連線（Ticket 28）
+- ``GET    /api/v1/settings/pipeline``                    讀取流程設定（Ticket 39）
+- ``PUT    /api/v1/settings/pipeline``                    寫入流程設定（Ticket 39）
 
 選填 Bearer 認證：非 loopback ``--host`` 時必設 ``SERVICE_API_KEY``。
 所有做阻塞性 I/O 的端點均使用同步 ``def``（FastAPI 放到 threadpool）。
@@ -63,6 +67,9 @@ def create_app(
     job_executor: Callable[[Callable[[], None]], None] | None = None,
     secrets_path: Path | None = None,
     llama_manager: Any | None = None,
+    transcribe_fn: Callable[..., Path] | None = None,
+    mac_env_check_fn: Callable[[], "tuple[bool, list[str]]"] | None = None,
+    ffprobe_fn: "Callable[[Path], float | None] | None" = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -78,9 +85,15 @@ def create_app(
         static_dir:    選填打包後的前端靜態資源目錄（支援單頁應用路由回退）。
         job_executor:  選填任務執行器，主要供測試注入同步執行；``None`` 時使用背景 worker 執行緒。
                        介面：``executor(task: Callable[[], None]) -> None``。
-        secrets_path:  選填 secrets 檔路徑（TOML），供測試注入，不碰使用者家目錄。
-        llama_manager: 選填 LlamaServerManager 實例（``meeting serve`` 模式時傳入）；
-                       ``None`` 時 llama-server 設定檔的測試連線將回傳錯誤。
+        secrets_path:      選填 secrets 檔路徑（TOML），供測試注入，不碰使用者家目錄。
+        llama_manager:     選填 LlamaServerManager 實例（``meeting serve`` 模式時傳入）；
+                           ``None`` 時 llama-server 設定檔的測試連線將回傳錯誤。
+        transcribe_fn:     選填轉錄函式（供測試注入假實作）；介面與 ``run_transcription`` 相同；
+                           ``None`` 時呼叫真正的 ``pipeline.transcription.run_transcription``。
+        mac_env_check_fn:  選填 macOS 環境檢查函式，回傳 ``(ok, missing_packages)``；
+                           ``None`` 時使用內建 ``importlib.util.find_spec`` 檢查。
+        ffprobe_fn:        選填 ffprobe 探測函式，接受音訊 Path，回傳秒數（float）或 None；
+                           ``None`` 時使用真正的 ffprobe subprocess。
 
     Returns:
         FastAPI 應用實例。
@@ -144,6 +157,16 @@ def create_app(
         warnings: list[str] = Field(default_factory=list)
         result_summary: dict[str, Any] | None = None
         request_params: dict[str, Any] | None = None
+        # ticket 41 新增欄位
+        title: str | None = None
+        kind: str = "raw_asr"
+        audio_duration_sec: float | None = None
+        has_audio: bool = False
+        # ticket 42 新增欄位
+        stage: str | None = None
+        stage_progress: dict[str, Any] | None = None
+        stage_started_at: str | None = None
+        llm_loading: bool = False
 
     class JobListResponse(BaseModel):
         """任務列表回應模型。"""
@@ -794,6 +817,8 @@ def create_app(
             no_correction=effective_no_correction or (effective_correction_llm is None),
             domain=dom,
             glossary_url=_effective_glossary_url(cfg),
+            profiles=getattr(cfg, "providers", {}),
+            llama_manager=llama_manager,
             jobs_db_url=j_url,
             created_by=created_by,
             privacy=privacy,
@@ -815,10 +840,59 @@ def create_app(
         job_id: str,
         import_request: Any,
         jobs_db_url_local: str,
+        *,
+        pre_import_fn: "Callable[..., None] | None" = None,
     ) -> None:
-        """背景 worker：執行 import_raw 並更新任務狀態。"""
+        """背景 worker：執行 import_raw（或先跑轉錄再 import_raw）並更新任務狀態。
+
+        Args:
+            job_id:           任務 UUID。
+            import_request:   ``ImportRawRequest``；``kind='recording'`` 任務中
+                              ``raw_asr_path`` 尚未存在，``pre_import_fn`` 負責產生它。
+            jobs_db_url_local: 本機任務 DB URL。
+            pre_import_fn:    選填前置函式（轉錄步驟）；執行完後 ``import_request.raw_asr_path``
+                              應指向已生成的 ``raw_asr.json``。
+        """
+        import time  # noqa: PLC0415
+
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
         from pipeline.import_service import run_import_raw  # noqa: PLC0415
+
+        # ── 節流 DB 寫入（至多每 0.5 s 更新一次 stage）─────────────────────
+        _last_stage_write: list[float] = [0.0]  # 用 list 以便閉包修改
+        _last_stage_name: list[str | None] = [None]
+        _THROTTLE_SECS = 0.5
+
+        def _write_stage(
+            stage: str | None,
+            stage_progress: "dict[str, int] | None" = None,
+            *,
+            llm_loading: bool = False,
+            force: bool = False,
+        ) -> None:
+            now = time.monotonic()
+            # 換階段一律寫入；同階段內的進度更新才節流
+            if not force and stage == _last_stage_name[0] and (now - _last_stage_write[0]) < _THROTTLE_SECS:
+                return
+            _last_stage_write[0] = now
+            _last_stage_name[0] = stage
+            try:
+                _jr = open_job_repo(jobs_db_url_local)
+                _jr.update_job_stage(job_id, stage, stage_progress, llm_loading=llm_loading)
+                _jr.close()
+            except Exception:
+                pass
+
+        def _progress_callback(
+            stage: str,
+            done: "int | None",
+            total: "int | None",
+        ) -> None:
+            sp: "dict[str, int] | None" = None
+            if done is not None and total is not None:
+                sp = {"done": done, "total": total}
+            # llm_loading 不在此計算：冷啟動期間不會有進度回呼，改由查詢任務時即時判斷
+            _write_stage(stage, sp)
 
         # queued → running
         try:
@@ -828,13 +902,22 @@ def create_app(
         except Exception:
             pass
 
+        # 前置步驟（轉錄 → raw_asr.json），僅 kind=recording 任務使用
+        pre_error: str | None = None
+        if pre_import_fn is not None:
+            try:
+                pre_import_fn(_progress_callback)
+            except Exception as exc:
+                pre_error = f"轉錄失敗：{exc}"
+
         # 執行核心業務
         result = None
-        error_msg: str | None = None
-        try:
-            result = run_import_raw(import_request)
-        except Exception as exc:
-            error_msg = str(exc)
+        error_msg: str | None = pre_error
+        if error_msg is None:
+            try:
+                result = run_import_raw(import_request, progress=_progress_callback)
+            except Exception as exc:
+                error_msg = str(exc)
 
         # running → llm_done | failed
         final_status = "failed" if error_msg is not None else "llm_done"
@@ -914,20 +997,43 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"建單參數解析失敗：{exc}") from exc
 
-        # 確認原始 raw_asr 仍存在
-        orig_raw_asr = original.get("raw_asr_path")
-        if not orig_raw_asr or not Path(orig_raw_asr).is_file():
-            raise HTTPException(status_code=409, detail="原任務的 raw_asr.json 不存在，無法重跑")
+        orig_kind: str = original.get("kind") or "raw_asr"
 
-        # 建立新任務目錄並複製 raw_asr
+        # ── kind=recording：需要原始音訊 ─────────────────────────────────
+        if orig_kind == "recording":
+            orig_audio_path = original.get("audio_path")
+            if not orig_audio_path or not Path(orig_audio_path).is_file():
+                raise HTTPException(status_code=409, detail="原任務的音訊檔不存在（已刪除），無法重跑")
+        else:
+            # kind=raw_asr：需要 raw_asr.json
+            orig_raw_asr = original.get("raw_asr_path")
+            if not orig_raw_asr or not Path(orig_raw_asr).is_file():
+                raise HTTPException(status_code=409, detail="原任務的 raw_asr.json 不存在，無法重跑")
+
+        # 建立新任務目錄
         new_job_id = str(_uuid_module.uuid4())
         new_base_dir = (jobs_base_dir or _DEFAULT_JOBS_BASE) / new_job_id
         new_base_dir.mkdir(parents=True, exist_ok=True)
-        new_raw_asr_path = new_base_dir / "raw_asr.json"
-        try:
-            shutil.copy2(orig_raw_asr, new_raw_asr_path)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"raw_asr 複製失敗：{exc}") from exc
+
+        if orig_kind == "recording":
+            # 複製音訊至新任務目錄
+            orig_audio_path = original.get("audio_path", "")
+            new_audio_suffix = Path(orig_audio_path).suffix
+            new_audio_path = new_base_dir / f"audio{new_audio_suffix}"
+            try:
+                shutil.copy2(orig_audio_path, new_audio_path)
+            except Exception as exc:
+                shutil.rmtree(new_base_dir, ignore_errors=True)
+                raise HTTPException(status_code=500, detail=f"音訊複製失敗：{exc}") from exc
+            new_raw_asr_path = new_base_dir / "raw_asr.json"  # 佔位符；轉錄後才產生
+        else:
+            orig_raw_asr = original.get("raw_asr_path", "")
+            new_raw_asr_path = new_base_dir / "raw_asr.json"
+            try:
+                shutil.copy2(orig_raw_asr, new_raw_asr_path)
+            except Exception as exc:
+                shutil.rmtree(new_base_dir, ignore_errors=True)
+                raise HTTPException(status_code=500, detail=f"raw_asr 複製失敗：{exc}") from exc
 
         # 解析建單參數
         created_by: str = _resolve_actor(x_meeting_user, cfg) or params.get("created_by", "system")
@@ -942,6 +1048,10 @@ def create_app(
         summary_llm_spec: str | None = params.get("summary_llm")
         local_only: bool = bool(params.get("local_only", False))
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        rerun_engines: list[str] = params.get("engines") or ["cohere", "breeze", "qwen3"]
+        rerun_diarization: str = params.get("diarization") or "nemotron3"
+        rerun_concurrency: int = int(params.get("engine_concurrency") or 3)
+        rerun_language: str = language or "zh"
 
         effective_correction_llm: str | None = (
             None if no_correction else (
@@ -959,7 +1069,7 @@ def create_app(
         )
 
         # 保存建單參數到新任務
-        new_req_params_dict = {
+        new_req_params_dict: dict[str, Any] = {
             "timing_engine": timing_engine,
             "speakers": speakers,
             "language": language,
@@ -971,22 +1081,38 @@ def create_app(
             "local_only": local_only,
             "domain": dom,
             "created_by": created_by,
+            "kind": orig_kind,
         }
+        if orig_kind == "recording":
+            new_req_params_dict.update({
+                "engines": rerun_engines,
+                "diarization": rerun_diarization,
+                "engine_concurrency": rerun_concurrency,
+            })
         new_req_params_json = json.dumps(new_req_params_dict, ensure_ascii=False)
 
         # 預先建立新任務記錄（狀態：queued）
+        orig_title = original.get("title")
+        orig_duration = original.get("audio_duration_sec")
         try:
             j_repo2 = open_job_repo(j_url)
             j_repo2.create_job(
                 new_job_id,
-                audio_uri=new_raw_asr_path.name,
+                audio_uri=new_raw_asr_path.name if orig_kind != "recording" else new_audio_path.name,
                 domain_tag=dom,
                 raw_asr_path=str(new_raw_asr_path),
                 job_status="queued",
                 request_params=new_req_params_json,
+                title=orig_title,
+                audio_path=str(new_audio_path) if orig_kind == "recording" else None,
+                audio_duration_sec=orig_duration,
+                kind=orig_kind,
             )
             j_repo2.close()
         except Exception as exc:
+            if orig_kind == "recording":
+                new_audio_path.unlink(missing_ok=True)
+            shutil.rmtree(new_base_dir, ignore_errors=True)
             raise HTTPException(status_code=500, detail=f"新任務記錄建立失敗：{exc}") from exc
 
         import_request = ImportRawRequest(
@@ -1001,6 +1127,8 @@ def create_app(
             no_correction=no_correction or (effective_correction_llm is None),
             domain=dom,
             glossary_url=_effective_glossary_url(cfg),
+            profiles=getattr(cfg, "providers", {}),
+            llama_manager=llama_manager,
             jobs_db_url=j_url,
             created_by=created_by,
             privacy=privacy,
@@ -1011,14 +1139,432 @@ def create_app(
             skip_job_creation=True,
         )
 
+        # kind=recording 時需要前置轉錄步驟
+        rerun_pre_fn: "Callable[..., None] | None" = None
+        if orig_kind == "recording":
+            _rerun_audio = new_audio_path
+            _rerun_engines = rerun_engines
+            _rerun_diarization = rerun_diarization
+            _rerun_concurrency = rerun_concurrency
+            _rerun_language = rerun_language
+            _rerun_import_request = import_request
+
+            _rerun_glossary_url = _effective_glossary_url(cfg)
+            _rerun_domain = dom
+
+            def _rerun_pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
+                _rerun_import_request.raw_asr_path = (transcribe_fn or _default_transcribe())(
+                    audio_path=_rerun_audio,
+                    output_dir=new_base_dir,
+                    engines=_rerun_engines,
+                    diarization=_rerun_diarization,
+                    language=_rerun_language,
+                    engine_concurrency=_rerun_concurrency,
+                    glossary_url=_rerun_glossary_url,
+                    domain=_rerun_domain,
+                    progress=progress,
+                )
+
+            rerun_pre_fn = _rerun_pre_transcribe
+
         def _task() -> None:
-            _run_job_task(new_job_id, import_request, j_url)
+            _run_job_task(new_job_id, import_request, j_url, pre_import_fn=rerun_pre_fn)
 
         _enqueue_job(_task)
 
         return CreateJobAcceptedResponse(job_id=new_job_id, job_status="queued")
 
+    # ── POST /api/v1/recordings ───────────────────────────────────────────
+
+    @app.post(
+        "/api/v1/recordings",
+        response_model=CreateJobAcceptedResponse,
+        status_code=202,
+        responses={
+            400: {"description": "副檔名不支援或音訊無法解碼"},
+            503: {"description": "非 macOS 或缺少 mac extras"},
+            507: {"description": "磁碟空間不足"},
+        },
+    )
+    def create_recording_job(
+        audio: UploadFile = File(..., description="音訊檔（.m4a/.mp3/.mp4/.wav）"),
+        title: str | None = Form(None, description="錄音標題（選填）"),
+        speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
+        language: str | None = Form(None),
+        no_summary: bool | None = Form(None),
+        no_correction: bool | None = Form(None),
+        docx: bool | None = Form(None),
+        correction_llm: str | None = Form(None),
+        summary_llm: str | None = Form(None),
+        local_only: bool = Form(False),
+        domain_override: str | None = Form(None, alias="domain"),
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> CreateJobAcceptedResponse:
+        """上傳音訊錄音建立轉錄任務：串流暫存 → ffprobe 驗證 → 保存 → 排入佇列。
+
+        Returns:
+            ``{job_id, job_status: "queued"}``
+        """
+        from pipeline.audio import SUPPORTED_EXTENSIONS  # noqa: PLC0415
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+
+        # ── macOS / mac extras 環境檢查（同步 503，不留任何副作用）────────
+        _check_fn = mac_env_check_fn if mac_env_check_fn is not None else _default_mac_env_check
+        env_ok, env_missing = _check_fn()
+        if not env_ok:
+            raise HTTPException(
+                status_code=503,
+                detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
+            )
+
+        # ── 副檔名驗證（同步 400）─────────────────────────────────────────
+        filename = audio.filename or ""
+        suffix = Path(filename).suffix.lower()
+        if suffix not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的音訊格式：{suffix!r}；支援：{', '.join(sorted(SUPPORTED_EXTENSIONS))}",
+            )
+
+        # ── 解析設定 ──────────────────────────────────────────────────────
+        cfg = _resolve_config()
+        _pl = getattr(cfg, "pipeline", None)
+
+        effective_no_summary: bool = no_summary if no_summary is not None else (
+            (_pl.no_summary if _pl and _pl.no_summary is not None else True)
+        )
+        effective_no_correction: bool = no_correction if no_correction is not None else (
+            (_pl.no_correction if _pl and _pl.no_correction is not None else False)
+        )
+        effective_docx: bool = docx if docx is not None else (
+            (_pl.docx if _pl and _pl.docx is not None else False)
+        )
+        effective_engines: list[str] = _pl.engines if _pl and _pl.engines else ["cohere", "breeze", "qwen3"]
+        effective_timing_engine: str = (
+            (_pl.timing_engine if _pl and _pl.timing_engine else "cohere")
+        )
+        effective_diarization: str = _pl.diarization if _pl and _pl.diarization else "nemotron3"
+        effective_concurrency: int = _pl.engine_concurrency if _pl and _pl.engine_concurrency else 3
+        effective_language: str = language or (_pl.language if _pl and _pl.language else "zh")
+
+        pipeline_domain = _pl.domain if _pl else None
+        dom = domain_override or pipeline_domain or _effective_domain(cfg)
+        created_by: str = _resolve_actor(x_meeting_user, cfg)
+
+        correction_input = (correction_llm.strip() or None) if correction_llm is not None else None
+        summary_input = (summary_llm.strip() or None) if summary_llm is not None else None
+        pipeline_correction_llm = _pl.correction_llm if _pl else None
+        pipeline_summary_llm = _pl.summary_llm if _pl else None
+        effective_correction_llm: str | None = (
+            None
+            if effective_no_correction
+            else (
+                correction_input
+                or pipeline_correction_llm
+                or getattr(cfg, "correction_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+        effective_summary_llm: str | None = (
+            None
+            if effective_no_summary
+            else (
+                summary_input
+                or pipeline_summary_llm
+                or getattr(cfg, "summary_llm", None)
+                or getattr(cfg, "llm", None)
+            )
+        )
+
+        # ── 隱私檢查（同步 400）───────────────────────────────────────────
+        privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        _providers = getattr(cfg, "providers", {})
+        for label, spec in [
+            ("correction_llm", effective_correction_llm),
+            ("summary_llm", effective_summary_llm),
+        ]:
+            if spec:
+                try:
+                    p = parse_provider(spec, profiles=_providers)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
+                if privacy == "local-only" and p.locality == "cloud":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"local_only=true 下不能使用雲端 Provider（{label}={spec}）",
+                    )
+
+        # ── 磁碟空間檢查（同步 507）───────────────────────────────────────
+        base_jobs_dir = jobs_base_dir or _DEFAULT_JOBS_BASE
+        base_jobs_dir.mkdir(parents=True, exist_ok=True)
+        content_length: int | None = None
+        try:
+            cl_header = getattr(audio, "size", None)
+            if cl_header:
+                content_length = int(cl_header)
+        except (TypeError, ValueError):
+            pass
+        try:
+            usage = shutil.disk_usage(base_jobs_dir)
+            free = usage.free
+            needed = max(1 * 1024 ** 3, (content_length * 2) if content_length else 0)
+            if free < needed:
+                raise HTTPException(
+                    status_code=507,
+                    detail=f"磁碟可用空間不足（剩餘 {free // 1024 // 1024} MiB）",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass  # 無法取得磁碟用量時繼續
+
+        # ── 串流寫入暫存檔 ────────────────────────────────────────────────
+        import tempfile  # noqa: PLC0415
+        tmp_fd, tmp_name_str = tempfile.mkstemp(prefix="meeting-upload-", suffix=suffix)
+        tmp_path = Path(tmp_name_str)
+        try:
+            with open(tmp_fd, "wb") as fh:
+                while True:
+                    chunk = audio.file.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"音訊暫存失敗：{exc}") from exc
+
+        # ── ffprobe 驗證（同步 400；驗證失敗時刪除暫存、不建任何記錄）───
+        import subprocess  # noqa: PLC0415
+        audio_duration: float | None = None
+        if ffprobe_fn is not None:
+            # 注入的 ffprobe 函式（測試用）
+            try:
+                audio_duration = ffprobe_fn(tmp_path)
+            except Exception as exc:
+                tmp_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=400, detail=f"音訊無法解碼：{exc}") from exc
+        else:
+            try:
+                probe_cmd = [
+                    "ffprobe", "-v", "quiet", "-print_format", "json",
+                    "-show_streams", str(tmp_path),
+                ]
+                probe_result = subprocess.run(
+                    probe_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if probe_result.returncode != 0:
+                    raise ValueError(probe_result.stderr or "ffprobe 無輸出")
+                probe_data = json.loads(probe_result.stdout)
+                streams = probe_data.get("streams", [])
+                audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+                if not audio_streams:
+                    raise ValueError("找不到音訊串流")
+                # 取 duration（優先從音訊串流，退回容器 format）
+                dur_str = audio_streams[0].get("duration")
+                if not dur_str:
+                    fmt_dur = probe_data.get("format", {}).get("duration")
+                    dur_str = fmt_dur
+                if dur_str:
+                    audio_duration = float(dur_str)
+            except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+                tmp_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=400, detail=f"音訊驗證失敗（ffprobe 不可用）：{exc}") from exc
+            except (ValueError, json.JSONDecodeError, KeyError, OSError) as exc:
+                tmp_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=400, detail=f"音訊無法解碼：{exc}") from exc
+
+        # ── 建立任務目錄，移動音訊 ────────────────────────────────────────
+        job_id = str(_uuid_module.uuid4())
+        job_dir = base_jobs_dir / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        audio_dest = job_dir / f"audio{suffix}"
+        try:
+            shutil.move(str(tmp_path), str(audio_dest))
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(status_code=500, detail=f"音訊儲存失敗：{exc}") from exc
+
+        # ── 建立 request_params（不含金鑰）───────────────────────────────
+        req_params_dict: dict[str, Any] = {
+            "engines": effective_engines,
+            "timing_engine": effective_timing_engine,
+            "diarization": effective_diarization,
+            "engine_concurrency": effective_concurrency,
+            "speakers": speakers,
+            "language": effective_language,
+            "no_summary": effective_no_summary,
+            "no_correction": effective_no_correction,
+            "docx": effective_docx,
+            "correction_llm": correction_llm,
+            "summary_llm": summary_llm,
+            "local_only": local_only,
+            "domain": dom,
+            "created_by": created_by,
+            "kind": "recording",
+        }
+        req_params_json = json.dumps(req_params_dict, ensure_ascii=False)
+        raw_asr_path_placeholder = job_dir / "raw_asr.json"
+
+        # ── 建立任務記錄（queued）────────────────────────────────────────
+        j_url = _effective_jobs_db_url(cfg)
+        try:
+            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+            j_repo_init = open_job_repo(j_url)
+            j_repo_init.create_job(
+                job_id,
+                audio_uri=audio_dest.name,
+                domain_tag=dom,
+                raw_asr_path=str(raw_asr_path_placeholder),
+                job_status="queued",
+                request_params=req_params_json,
+                title=title,
+                audio_path=str(audio_dest),
+                audio_duration_sec=audio_duration,
+                kind="recording",
+            )
+            j_repo_init.close()
+        except Exception as exc:
+            audio_dest.unlink(missing_ok=True)
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(status_code=500, detail=f"任務記錄建立失敗：{exc}") from exc
+
+        # ── 組裝 ImportRawRequest ─────────────────────────────────────────
+        from pipeline.import_service import ImportRawRequest  # noqa: PLC0415
+        import_request = ImportRawRequest(
+            raw_asr_path=raw_asr_path_placeholder,
+            output_dir=job_dir,
+            timing_engine=effective_timing_engine,
+            speakers=speakers,
+            language=effective_language,
+            no_summary=effective_no_summary,
+            effective_summary_llm=effective_summary_llm,
+            effective_correction_llm=effective_correction_llm,
+            no_correction=effective_no_correction or (effective_correction_llm is None),
+            domain=dom,
+            glossary_url=_effective_glossary_url(cfg),
+            profiles=getattr(cfg, "providers", {}),
+            llama_manager=llama_manager,
+            jobs_db_url=j_url,
+            created_by=created_by,
+            privacy=privacy,
+            agy_model=getattr(cfg, "agy_model", None) if not effective_summary_llm else None,
+            docx=effective_docx,
+            json_output=True,
+            job_id=job_id,
+            skip_job_creation=True,
+        )
+
+        # ── 組裝轉錄前置函式 ─────────────────────────────────────────────
+        _rec_glossary_url = _effective_glossary_url(cfg)
+
+        def _pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
+            """錄音 → raw_asr.json（與 CLI meeting transcribe 共用 transcribe_recording）。"""
+            import_request.raw_asr_path = (transcribe_fn or _default_transcribe())(
+                audio_path=audio_dest,
+                output_dir=job_dir,
+                engines=effective_engines,
+                diarization=effective_diarization,
+                language=effective_language,
+                engine_concurrency=effective_concurrency,
+                glossary_url=_rec_glossary_url,
+                domain=dom,
+                progress=progress,
+            )
+
+        def _task() -> None:
+            _run_job_task(job_id, import_request, j_url, pre_import_fn=_pre_transcribe)
+
+        _enqueue_job(_task)
+
+        return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
+
+    # ── DELETE /api/v1/jobs/{id}/audio ────────────────────────────────────
+
+    @app.delete(
+        "/api/v1/jobs/{job_id}/audio",
+        status_code=200,
+        responses={
+            404: {"description": "任務不存在"},
+            409: {"description": "任務仍在等待/執行中，無法刪除音訊"},
+        },
+    )
+    def delete_job_audio(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> dict:
+        """刪除任務保留的原始音訊檔，並清除資料庫中的 audio_path。
+
+        Returns:
+            ``{deleted: true, job_id: "..."}``
+        """
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            j_repo.close()
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        job_status = record.get("job_status", "")
+        if job_status in ("queued", "running"):
+            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法刪除音訊")
+
+        audio_path_str = record.get("audio_path")
+        if audio_path_str:
+            try:
+                Path(audio_path_str).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        try:
+            j_repo2 = open_job_repo(j_url)
+            j_repo2.update_job_audio_path(job_id, None)
+            j_repo2.close()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"資料庫更新失敗：{exc}") from exc
+
+        return {"deleted": True, "job_id": job_id}
+
     # ── GET /api/v1/jobs ──────────────────────────────────────────────────
+
+    def _with_live_llm_loading(job: dict[str, Any]) -> dict[str, Any]:
+        """即時判斷 llm_loading：任務在校正或總結階段，且所用的常駐 llama-server 正在載入。"""
+        job["llm_loading"] = False
+        stage = job.get("stage")
+        if llama_manager is None or job.get("job_status") != "running" or stage not in (
+            "correcting",
+            "summarizing",
+        ):
+            return job
+        try:
+            cfg = _resolve_config()
+            key = "correction_llm" if stage == "correcting" else "summary_llm"
+            pl = getattr(cfg, "pipeline", None)
+            spec = (
+                (job.get("request_params") or {}).get(key)
+                or (getattr(pl, key, None) if pl is not None else None)
+                or getattr(cfg, key, None)
+                or getattr(cfg, "llm", None)
+            )
+            if not spec or not str(spec).startswith("profile:"):
+                return job
+            prof = getattr(cfg, "providers", {}).get(str(spec)[len("profile:"):])
+            if prof is None or prof.kind != "llama-server" or not prof.model_path:
+                return job
+            job["llm_loading"] = llama_manager.status(prof.model_path).state == "loading"
+        except Exception:  # noqa: BLE001
+            pass
+        return job
 
     @app.get("/api/v1/jobs", response_model=JobListResponse)
     def list_jobs(
@@ -1044,7 +1590,7 @@ def create_app(
             _close_quietly(j_repo)
 
         return JobListResponse(
-            jobs=[JobOut(**_sanitize_job(r)) for r in rows],
+            jobs=[JobOut(**_with_live_llm_loading(_sanitize_job(r))) for r in rows],
             total=total,
             limit=limit,
             offset=offset,
@@ -1068,7 +1614,7 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-        return JobOut(**_sanitize_job(record))
+        return JobOut(**_with_live_llm_loading(_sanitize_job(record)))
 
     # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
 
@@ -2544,6 +3090,35 @@ def create_app(
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
 
 
+def _default_mac_env_check() -> "tuple[bool, list[str]]":
+    """檢查 macOS 與 mac extras 是否就緒。
+
+    回傳 ``(ok, missing)``：``ok=True`` 表示可執行轉錄；
+    ``missing`` 為缺少套件清單（ok=False 時非空）。
+    """
+    import importlib.util  # noqa: PLC0415
+    import sys as _sys  # noqa: PLC0415
+
+    missing: list[str] = []
+    if _sys.platform != "darwin":
+        missing.append(f"macOS（目前平台：{_sys.platform}）")
+        return False, missing
+
+    required = [
+        ("mlx", "mlx"),
+        ("mlx_audio", "mlx-audio"),
+        ("mlx_whisper", "mlx-whisper"),
+        ("torch", "torch>=2.15"),
+        ("torchaudio", "torchaudio>=2.11"),
+        ("pyannote.audio", "pyannote.audio>=4.2"),
+    ]
+    for module_name, pkg_name in required:
+        if importlib.util.find_spec(module_name) is None:
+            missing.append(pkg_name)
+
+    return len(missing) == 0, missing
+
+
 def _raw_asr_invalid_reason(raw_bytes: bytes) -> str | None:
     """以 ``read_raw_asr`` 驗證上傳內容；合法回傳 ``None``，否則回傳原因。
 
@@ -2559,6 +3134,13 @@ def _raw_asr_invalid_reason(raw_bytes: bytes) -> str | None:
         except (RawAsrValidationError, ValueError, UnicodeDecodeError) as exc:
             return str(exc)
     return None
+
+
+def _default_transcribe() -> "Callable[..., Path]":
+    """預設的錄音轉錄函式（延遲匯入，讓本模組在非 Mac 環境也能載入）。"""
+    from pipeline.transcription import transcribe_recording  # noqa: PLC0415
+
+    return transcribe_recording
 
 
 def _close_quietly(*repos: Any) -> None:
@@ -2737,18 +3319,39 @@ def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
 def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
     """移除含會議內容的欄位並附加目前存在的可存取產物清單。
 
-    同時解析 JSON 型別欄位（``warnings``、``result_summary``、``request_params``）。
+    同時解析 JSON 型別欄位（``warnings``、``result_summary``、``request_params``、``stage_progress``），
+    並計算衍生欄位（``has_audio``）。
+    不回傳 ``audio_path``（絕對路徑；使用 ``has_audio`` 代替）。
     """
-    _PRIVATE_FIELDS = {"llm_corrected_text", "human_final_text", "llm_fusion_applied"}
+    _PRIVATE_FIELDS = {
+        "llm_corrected_text",
+        "human_final_text",
+        "llm_fusion_applied",
+        "audio_path",   # 不暴露本機絕對路徑
+    }
     sanitized = {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
     sanitized["available_files"] = sorted(_resolve_job_files(record).keys())
+
+    # has_audio：依 audio_path 是否指向存在的檔案
+    audio_path_raw = record.get("audio_path")
+    sanitized["has_audio"] = bool(
+        audio_path_raw and Path(audio_path_raw).is_file()
+    )
+
+    # 確保 kind 有預設值（舊資料庫記錄可能缺少）
+    if sanitized.get("kind") is None:
+        sanitized["kind"] = "raw_asr"
+
+    # llm_loading：整數 0/1 → bool
+    sanitized["llm_loading"] = bool(sanitized.get("llm_loading", 0))
+
     # 將 DB 中儲存的 JSON 字串解析為 Python 物件
-    for json_field in ("warnings", "result_summary", "request_params"):
+    for json_field in ("warnings", "result_summary", "request_params", "stage_progress"):
         raw = sanitized.get(json_field)
         if raw is None:
             if json_field == "warnings":
                 sanitized[json_field] = []
-            # result_summary / request_params 保持 None
+            # 其餘 JSON 欄位保持 None
         elif isinstance(raw, str):
             try:
                 sanitized[json_field] = json.loads(raw)

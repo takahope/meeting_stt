@@ -15,6 +15,9 @@ _OPENAPI_CONTRACT_PATH = _REPO_ROOT / "docs" / "api" / "openapi.json"
 _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("GET", "/health"),
     ("POST", "/api/v1/jobs"),
+    # Ticket 41：音訊上傳
+    ("POST", "/api/v1/recordings"),
+    ("DELETE", "/api/v1/jobs/{job_id}/audio"),
     ("GET", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/{job_id}"),
     ("POST", "/api/v1/jobs/{job_id}/rerun"),
@@ -104,7 +107,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 23 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 25 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -128,6 +131,9 @@ def test_openapi_contract_contains_no_local_machine_paths() -> None:
 
 _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("POST", "/api/v1/jobs", "/api/v1/jobs", {"files": {"raw_asr": ("raw.json", b"{}", "application/json")}}),
+    # Ticket 41：音訊上傳
+    ("POST", "/api/v1/recordings", "/api/v1/recordings", {"files": {"audio": ("a.m4a", b"", "audio/mp4")}}),
+    ("DELETE", "/api/v1/jobs/{job_id}/audio", "/api/v1/jobs/test-job-id/audio", {}),
     ("GET", "/api/v1/jobs", "/api/v1/jobs", {}),
     ("GET", "/api/v1/jobs/{job_id}", "/api/v1/jobs/test-job-id", {}),
     ("POST", "/api/v1/jobs/{job_id}/rerun", "/api/v1/jobs/test-job-id/rerun", {}),
@@ -156,7 +162,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 23 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 25 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -166,7 +172,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 23
+    assert len(tested_v1) == 25
 
 
 @pytest.mark.parametrize(

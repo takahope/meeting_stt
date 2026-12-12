@@ -481,7 +481,9 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         # LLM 融合路徑
         try:
             from pipeline.fusion import FusionConfig, fuse_raw_asr  # noqa: PLC0415
-            correction_provider = parse_provider(effective_correction_llm, purpose="correction")
+            correction_provider = parse_provider(
+                effective_correction_llm, purpose="correction", profiles=config.providers
+            )
             fusion_config = FusionConfig(timing_engine=timing_engine)
             if not json_output:
                 _log("[1/4] LLM 融合校正…")
@@ -697,7 +699,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             _log(f"[{last_step}/{total_steps}] 會議總結…")
         summary_path_out = outputs.summary
         if effective_summary_llm:
-            provider = parse_provider(effective_summary_llm, purpose="summary")
+            provider = parse_provider(effective_summary_llm, purpose="summary", profiles=config.providers)
             ok = generate_meeting_summary(outputs.transcript, summary_path_out, provider=provider)
         else:
             ok = generate_meeting_summary(
@@ -821,7 +823,13 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 
     target = summary_path_for(transcript)
     if effective_summary_llm:
-        provider = parse_provider(effective_summary_llm, purpose="summary")
+        from pipeline.config import load_config  # noqa: PLC0415
+
+        provider = parse_provider(
+            effective_summary_llm,
+            purpose="summary",
+            profiles=load_config(getattr(args, "config", None)).providers,
+        )
         ok = generate_meeting_summary(transcript, target, provider=provider)
     else:
         ok = generate_meeting_summary(transcript, target, agy_model=getattr(args, "agy_model", None))
@@ -1312,34 +1320,20 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         print(msg, file=sys.stderr, flush=True)
 
     # 未給 --asr-prompts 但有詞庫時，直接由詞庫編譯本次的 ASR 提示詞
+    from pipeline.transcription import compile_glossary_asr_prompts  # noqa: PLC0415
+
     asr_prompts_path = getattr(args, "asr_prompts", None)
     glossary_url = getattr(args, "glossary_url", None) or config.glossary_url
     auto_prompts_tmp: Path | None = None
-    if asr_prompts_path is None and glossary_url and language == "zh":
-        try:
-            import tempfile  # noqa: PLC0415
-
-            from pipeline.glossary.prompts import build_pre_asr_prompts  # noqa: PLC0415
-            from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
-
-            domain = args.domain  # already resolved above
-            g_repo = open_glossary_repo(glossary_url)
-            try:
-                prompts = build_pre_asr_prompts(g_repo, domain_tag=domain, language=language)
-            finally:
-                g_repo.close()
-            fd, tmp_name = tempfile.mkstemp(prefix="asr_prompts_", suffix=".json")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(prompts.to_json())
-            auto_prompts_tmp = Path(tmp_name)
-            asr_prompts_path = auto_prompts_tmp
-            if not json_output:
-                _log(f"由詞庫編譯 ASR 提示詞（領域 {domain}，{len(prompts.terms)} 個詞條）")
-        except Exception as exc:  # noqa: BLE001
-            w = f"警告：無法由詞庫編譯 ASR 提示詞，本次不帶提示詞：{exc}"
-            warnings_list.append(w)
-            if not json_output:
-                _log(w)
+    if asr_prompts_path is None:
+        auto_prompts_tmp = compile_glossary_asr_prompts(
+            glossary_url,
+            domain=args.domain,  # already resolved above
+            language=language,
+            log=None if json_output else _log,
+            warnings=warnings_list,
+        )
+        asr_prompts_path = auto_prompts_tmp
 
     if not json_output:
         _log(f"[1/4] 多引擎轉錄（{', '.join(engine_names)}）→ 說話者辨識（{args.diarization}）")

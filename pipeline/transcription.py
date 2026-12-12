@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from pipeline.diarization_backends import DiarizationBackend
@@ -36,6 +36,7 @@ def run_transcription(
     asr_prompts_path: Path | str | None = None,
     engine_concurrency: int = 1,
     runtime_label: str = "mlx (mac)",
+    progress: "Callable[[str, int | None, int | None], None] | None" = None,
 ) -> Path:
     """執行完整轉錄流程，回傳輸出的 raw_asr.json 路徑。
 
@@ -49,6 +50,7 @@ def run_transcription(
         asr_prompts_path:    asr_prompts.json 路徑（選填）。
         engine_concurrency:  並行子程序數（> 1 → 並行；= 1 → 依序）。
         runtime_label:       寫入 raw_asr.json engines.runtime 的平台描述。
+        progress:            選填進度回呼 ``(stage, done, total)``；None 時不回報。
 
     Returns:
         輸出的 ``raw_asr.json`` 路徑。
@@ -98,12 +100,20 @@ def run_transcription(
 
     backend_name = getattr(backend, "name", "unknown")
 
+    def _report(stage: str, done: "int | None" = None, total: "int | None" = None) -> None:
+        if progress is not None:
+            try:
+                progress(stage, done, total)
+            except Exception:  # noqa: BLE001
+                pass
+
     with normalized_audio_wav(audio_path) as wav_path:
         import wave  # noqa: PLC0415
         with wave.open(str(wav_path), "rb") as wf:
             duration = wf.getnframes() / wf.getframerate()
 
         # 說話者辨識（失敗時退回靜音切分）
+        _report("diarizing")
         turns = []
         try:
             turns = backend.diarize(wav_path, num_speakers=num_speakers)
@@ -124,6 +134,7 @@ def run_transcription(
             for eng in engine_list
         }
 
+        _report("transcribing")
         engine_times: dict[str, float] = {}
         with segment_wav_slices(wav_path, segs) as slices:
             from pipeline.engines.base import SegmentAudio  # noqa: PLC0415
@@ -192,3 +203,95 @@ def run_transcription(
 
     write_raw_asr(out_path, raw_asr)
     return out_path
+
+
+def compile_glossary_asr_prompts(
+    glossary_url: str | None,
+    *,
+    domain: str,
+    language: str,
+    log: "Callable[[str], None] | None" = None,
+    warnings: "list[str] | None" = None,
+) -> "Path | None":
+    """由詞庫編譯本次的 ASR 提示詞暫存檔；不適用或失敗時回傳 None（失敗時寫入 warnings）。
+
+    呼叫端負責在用完後刪除回傳的暫存檔。
+    """
+    if not glossary_url or language != "zh":
+        return None
+    try:
+        import os  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        from pipeline.glossary.prompts import build_pre_asr_prompts  # noqa: PLC0415
+        from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
+
+        g_repo = open_glossary_repo(glossary_url)
+        try:
+            prompts = build_pre_asr_prompts(g_repo, domain_tag=domain, language=language)
+        finally:
+            g_repo.close()
+        fd, tmp_name = tempfile.mkstemp(prefix="asr_prompts_", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(prompts.to_json())
+        if log is not None:
+            log(f"由詞庫編譯 ASR 提示詞（領域 {domain}，{len(prompts.terms)} 個詞條）")
+        return Path(tmp_name)
+    except Exception as exc:  # noqa: BLE001
+        w = f"警告：無法由詞庫編譯 ASR 提示詞，本次不帶提示詞：{exc}"
+        if warnings is not None:
+            warnings.append(w)
+        if log is not None:
+            log(w)
+        return None
+
+
+def transcribe_recording(
+    audio_path: Path | str,
+    *,
+    output_dir: Path | str,
+    engines: "list[str]",
+    diarization: str,
+    language: str = "zh",
+    engine_concurrency: int = 3,
+    num_speakers: int | None = None,
+    asr_prompts_path: Path | str | None = None,
+    glossary_url: str | None = None,
+    domain: str = "資安",
+    progress: "Callable[[str, int | None, int | None], None] | None" = None,
+    log: "Callable[[str], None] | None" = None,
+    warnings: "list[str] | None" = None,
+) -> Path:
+    """錄音 → raw_asr.json 的完整前段（CLI ``meeting transcribe`` 與 HTTP 錄音任務共用）。
+
+    依名稱建立 Mac 引擎與說話者辨識後端；未指定 ``asr_prompts_path`` 時由詞庫編譯
+    ASR 提示詞，用完即刪除暫存檔。名稱錯誤時拋出 ``KeyError`` / ``ValueError``。
+    """
+    from pipeline.diarization_backends import get_backend  # noqa: PLC0415
+    from pipeline.engines.mac import get_engine  # noqa: PLC0415
+
+    engine_list = [get_engine(name) for name in engines]
+    backend = get_backend(diarization)
+
+    auto_prompts: Path | None = None
+    if asr_prompts_path is None:
+        auto_prompts = compile_glossary_asr_prompts(
+            glossary_url, domain=domain, language=language, log=log, warnings=warnings
+        )
+        asr_prompts_path = auto_prompts
+    try:
+        return run_transcription(
+            audio_path=audio_path,
+            engine_list=engine_list,
+            backend=backend,
+            language=language,
+            num_speakers=num_speakers,
+            output_dir=output_dir,
+            asr_prompts_path=asr_prompts_path,
+            engine_concurrency=engine_concurrency,
+            runtime_label="mlx (mac)",
+            progress=progress,
+        )
+    finally:
+        if auto_prompts is not None:
+            auto_prompts.unlink(missing_ok=True)

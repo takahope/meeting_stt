@@ -34,7 +34,7 @@ import re
 import sys
 import warnings
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from opencc import OpenCC
 
@@ -209,6 +209,7 @@ def fuse_raw_asr(
     language: str = "zh",
     config: FusionConfig | None = None,
     created_by: str = "system",
+    progress: "Callable[[str, int | None, int | None], None] | None" = None,
 ) -> FusionResult:
     """對 ``RawAsr`` 中的全部 Segment 執行批次融合校正（Stage 4）。
 
@@ -238,10 +239,18 @@ def fuse_raw_asr(
     all_results: list[SegmentFusionResult] = []
     stats = BatchStats()
 
+    def _report_progress(done: int, total: int) -> None:
+        if progress is not None:
+            try:
+                progress("correcting", done, total)
+            except Exception:  # noqa: BLE001
+                pass
+
     # 以游標前進而非預先切好批次：批次因位元組上限縮小時，未處理的段落
     # 會自然留給下一批，不會遺失。
     pos = 0
     n = len(active_segs)
+    _report_progress(0, n)
     while pos < n:
         end = min(pos + config.batch_size, n)
         main_segs = active_segs[pos:end]
@@ -259,6 +268,7 @@ def fuse_raw_asr(
         )
         pos += processed
         all_results.extend(batch_results)
+        _report_progress(pos, n)
         stats.calls += batch_stats.calls
         stats.retries += batch_stats.retries
         stats.fallbacks += batch_stats.fallbacks

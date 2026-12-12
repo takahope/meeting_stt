@@ -285,18 +285,27 @@ class JobRepo(ABC):
         transcript_path: str | None = None,
         job_status: str = "pending",
         request_params: str | None = None,
+        # ticket 41 新增欄位
+        title: str | None = None,
+        audio_path: str | None = None,
+        audio_duration_sec: float | None = None,
+        kind: str = "raw_asr",
     ) -> None:
         """建立新任務記錄。
 
         Args:
-            job_id:         任務 UUID。
-            audio_uri:      錄音檔路徑或 URI。
-            domain_tag:     領域標籤（預設 ``'general'``）。
-            raw_asr_path:   raw_asr.json 路徑。
-            output_stem:    輸出檔案主幹名稱。
-            transcript_path: _transcript.md 路徑。
-            job_status:     初始狀態（預設 ``'pending'``；非同步路徑傳 ``'queued'``）。
-            request_params: 建單表單參數的 JSON 字串（不含金鑰）。
+            job_id:              任務 UUID。
+            audio_uri:           錄音檔路徑或 URI。
+            domain_tag:          領域標籤（預設 ``'general'``）。
+            raw_asr_path:        raw_asr.json 路徑。
+            output_stem:         輸出檔案主幹名稱。
+            transcript_path:     _transcript.md 路徑。
+            job_status:          初始狀態（預設 ``'pending'``；非同步路徑傳 ``'queued'``）。
+            request_params:      建單表單參數的 JSON 字串（不含金鑰）。
+            title:               錄音標題（選填）。
+            audio_path:          保留的原始音訊絕對路徑（``kind='recording'`` 時設定）。
+            audio_duration_sec:  ffprobe 測得的音訊秒數。
+            kind:                任務類型：``'raw_asr'``（預設）或 ``'recording'``。
         """
 
     @abstractmethod
@@ -485,6 +494,33 @@ class JobRepo(ABC):
 
         Returns:
             (不同引擎數, 不同錄音雜湊數)
+        """
+
+    @abstractmethod
+    def update_job_audio_path(self, job_id: str, audio_path: str | None) -> None:
+        """更新 audio_path 欄位（``DELETE /jobs/{id}/audio`` 時傳 None 清除）。
+
+        Args:
+            job_id:     任務 ID。
+            audio_path: 新路徑，或 None（清除）。
+        """
+
+    @abstractmethod
+    def update_job_stage(
+        self,
+        job_id: str,
+        stage: str | None,
+        stage_progress: "dict[str, int] | None" = None,
+        *,
+        llm_loading: bool = False,
+    ) -> None:
+        """更新 stage / stage_progress / stage_started_at / llm_loading 欄位。
+
+        Args:
+            job_id:          任務 ID。
+            stage:           目前階段名稱（None 表示已結束，清空欄位）。
+            stage_progress:  ``{done: int, total: int}`` 或 None（無進度資訊）。
+            llm_loading:     是否正在等待常駐 llama-server 載入模型。
         """
 
     @abstractmethod
@@ -1336,16 +1372,20 @@ class _SqliteJobRepo(JobRepo):
         transcript_path: str | None = None,
         job_status: str = "pending",
         request_params: str | None = None,
+        title: str | None = None,
+        audio_path: str | None = None,
+        audio_duration_sec: float | None = None,
+        kind: str = "raw_asr",
     ) -> None:
         self._conn.execute(
             """
             INSERT INTO transcription_jobs
                 (job_id, audio_uri, domain_tag, raw_asr_path, output_stem, transcript_path,
-                 job_status, request_params)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 job_status, request_params, title, audio_path, audio_duration_sec, kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (job_id, audio_uri, domain_tag, raw_asr_path, output_stem, transcript_path,
-             job_status, request_params),
+             job_status, request_params, title, audio_path, audio_duration_sec, kind),
         )
         self._conn.commit()
 
@@ -1391,7 +1431,11 @@ class _SqliteJobRepo(JobRepo):
                    finished_at=CURRENT_TIMESTAMP,
                    result_summary=?,
                    warnings=?,
-                   error_message=?
+                   error_message=?,
+                   stage=NULL,
+                   stage_progress=NULL,
+                   stage_started_at=NULL,
+                   llm_loading=0
              WHERE job_id=?
             """,
             (
@@ -1402,6 +1446,51 @@ class _SqliteJobRepo(JobRepo):
                 job_id,
             ),
         )
+        self._conn.commit()
+
+    def update_job_audio_path(self, job_id: str, audio_path: str | None) -> None:
+        self._conn.execute(
+            "UPDATE transcription_jobs SET audio_path=? WHERE job_id=?",
+            (audio_path, job_id),
+        )
+        self._conn.commit()
+
+    def update_job_stage(
+        self,
+        job_id: str,
+        stage: str | None,
+        stage_progress: "dict[str, int] | None" = None,
+        *,
+        llm_loading: bool = False,
+    ) -> None:
+        progress_json = (
+            json.dumps(stage_progress, ensure_ascii=False) if stage_progress is not None else None
+        )
+        if stage is None:
+            # 清空所有 stage 欄位（任務結束）
+            self._conn.execute(
+                """
+                UPDATE transcription_jobs
+                   SET stage=NULL,
+                       stage_progress=NULL,
+                       stage_started_at=NULL,
+                       llm_loading=0
+                 WHERE job_id=?
+                """,
+                (job_id,),
+            )
+        else:
+            self._conn.execute(
+                """
+                UPDATE transcription_jobs
+                   SET stage=?,
+                       stage_progress=?,
+                       stage_started_at=CURRENT_TIMESTAMP,
+                       llm_loading=?
+                 WHERE job_id=?
+                """,
+                (stage, progress_json, 1 if llm_loading else 0, job_id),
+            )
         self._conn.commit()
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:

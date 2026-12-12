@@ -151,6 +151,128 @@
         "title": "Body_create_job_api_v1_jobs_post",
         "type": "object"
       },
+      "Body_create_recording_job_api_v1_recordings_post": {
+        "properties": {
+          "audio": {
+            "contentMediaType": "application/octet-stream",
+            "description": "音訊檔（.m4a/.mp3/.mp4/.wav）",
+            "format": "binary",
+            "title": "Audio",
+            "type": "string"
+          },
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "docx": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docx"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "local_only": {
+            "default": false,
+            "title": "Local Only",
+            "type": "boolean"
+          },
+          "no_correction": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Correction"
+          },
+          "no_summary": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Summary"
+          },
+          "speakers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "顯示名稱，例如 \"SPEAKER_00=王經理\"",
+            "title": "Speakers"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "錄音標題（選填）",
+            "title": "Title"
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "title": "Body_create_recording_job_api_v1_recordings_post",
+        "type": "object"
+      },
       "CreateAliasRequest": {
         "description": "手動新增誤聽別名請求模型。",
         "properties": {
@@ -784,6 +906,17 @@
       "JobOut": {
         "description": "單筆任務摘要模型（已過濾敏感會議內容）。",
         "properties": {
+          "audio_duration_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Duration Sec"
+          },
           "audio_uri": {
             "title": "Audio Uri",
             "type": "string"
@@ -832,6 +965,11 @@
             ],
             "title": "Finished At"
           },
+          "has_audio": {
+            "default": false,
+            "title": "Has Audio",
+            "type": "boolean"
+          },
           "job_id": {
             "title": "Job Id",
             "type": "string"
@@ -839,6 +977,16 @@
           "job_status": {
             "title": "Job Status",
             "type": "string"
+          },
+          "kind": {
+            "default": "raw_asr",
+            "title": "Kind",
+            "type": "string"
+          },
+          "llm_loading": {
+            "default": false,
+            "title": "Llm Loading",
+            "type": "boolean"
           },
           "output_stem": {
             "anyOf": [
@@ -897,6 +1045,40 @@
             ],
             "title": "Reviewed At"
           },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "stage_progress": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage Progress"
+          },
+          "stage_started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage Started At"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -907,6 +1089,17 @@
               }
             ],
             "title": "Started At"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "transcript_path": {
             "anyOf": [
@@ -3157,6 +3350,59 @@
         "summary": "Get Job"
       }
     },
+    "/api/v1/jobs/{job_id}/audio": {
+      "delete": {
+        "description": "刪除任務保留的原始音訊檔，並清除資料庫中的 audio_path。\n\nReturns:\n    ``{deleted: true, job_id: \"...\"}``",
+        "operationId": "delete_job_audio_api_v1_jobs__job_id__audio_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Job Audio Api V1 Jobs  Job Id  Audio Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "任務仍在等待/執行中，無法刪除音訊"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Job Audio"
+      }
+    },
     "/api/v1/jobs/{job_id}/eval": {
       "post": {
         "description": "針對既有任務執行純唯讀正確稿評測，不寫入磁碟或改動詞庫。",
@@ -3549,6 +3795,77 @@
           }
         ],
         "summary": "Get Job Segments"
+      }
+    },
+    "/api/v1/recordings": {
+      "post": {
+        "description": "上傳音訊錄音建立轉錄任務：串流暫存 → ffprobe 驗證 → 保存 → 排入佇列。\n\nReturns:\n    ``{job_id, job_status: \"queued\"}``",
+        "operationId": "create_recording_job_api_v1_recordings_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_create_recording_job_api_v1_recordings_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateJobAcceptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "副檔名不支援或音訊無法解碼"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "非 macOS 或缺少 mac extras"
+          },
+          "507": {
+            "description": "磁碟空間不足"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Recording Job"
       }
     },
     "/api/v1/settings/llm": {
