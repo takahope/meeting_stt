@@ -143,6 +143,18 @@
               }
             ],
             "title": "Timing Engine"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "任務名稱（選填；預設取上傳檔名去掉 .json 與 _raw_asr）",
+            "title": "Title"
           }
         },
         "required": [
@@ -2447,6 +2459,18 @@
             "title": "Alias Text",
             "type": "string"
           },
+          "canonical_term": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "所屬標準詞（查無時為 null）",
+            "title": "Canonical Term"
+          },
           "created_by": {
             "title": "Created By",
             "type": "string"
@@ -2454,6 +2478,11 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "is_verified": {
+            "default": false,
+            "title": "Is Verified",
+            "type": "boolean"
           },
           "last_seen_at": {
             "title": "Last Seen At",
@@ -3622,6 +3651,25 @@
               ],
               "description": "依任務來源類型篩選（recording 或 raw_asr）",
               "title": "Kind"
+            }
+          },
+          {
+            "description": "依任務名稱、音訊名稱、輸出檔名搜尋（不分大小寫子字串）",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "依任務名稱、音訊名稱、輸出檔名搜尋（不分大小寫子字串）",
+              "title": "Q"
             }
           },
           {

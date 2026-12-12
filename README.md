@@ -529,8 +529,8 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | 方法 | 路徑 | 用途 |
 |---|---|---|
 | `GET` | `/health` | 健康檢查（唯一免認證端點） |
-| `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`kind`（`recording` \| `raw_asr`）、`limit`、`offset`，含 `available_files`、`queue_position` 且遮蔽敏感內容） |
-| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（非同步，回傳 202；支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
+| `GET` | `/api/v1/jobs` | 查詢歷史任務列表（支援 `status`、`domain`、`kind`（`recording` \| `raw_asr`）、`q`（依名稱搜尋）、`limit`、`offset`，含 `available_files`、`queue_position` 且遮蔽敏感內容） |
+| `POST` | `/api/v1/jobs` | 上傳 `raw_asr.json` 建立任務（非同步，回傳 202；任務名稱可用 `title` 指定，預設取上傳檔名；支援 `docx`、`no_correction`、自動繼承設定檔預設 LLM 與 `local_only` 檢查） |
 | `POST` | `/api/v1/recordings` | 上傳音訊檔（.m4a/.mp3/.mp4/.wav）建立錄音任務（非同步，回傳 202；僅限 macOS；ffprobe 無法解碼時同步回 400；磁碟不足時回 507） |
 | `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容；含 `result_summary`、`error_message`、`started_at`、`finished_at`、`warnings`、`request_params`、`stage`、`stage_progress`、`llm_loading`、`queue_position`） |
 | `POST` | `/api/v1/jobs/{job_id}/rerun` | 以相同參數重新排隊建立新任務（回傳 202；404 任務不存在，409 仍在等待中或無建單參數） |
@@ -548,7 +548,7 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `POST` | `/api/v1/glossary/terms/{term_id}/aliases/unverify` | 取消單筆誤聽別名的驗證（保留別名，不再替換） |
 | `DELETE` | `/api/v1/glossary/aliases/{alias_id}` | 單筆駁回並刪除誤聽別名 |
 | `PATCH` | `/api/v1/glossary/terms/{term_id}/status` | 變更標準詞狀態（`active` / `candidate` / `deprecated`，已廢棄不可復原） |
-| `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽） |
+| `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽，明細含所屬標準詞與驗證狀態） |
 | `GET` | `/api/v1/settings/llm` | 讀取隱私模式、預設 LLM、具名連線設定檔（`locality` 為覆寫值，`effective_locality` 為實際生效值；金鑰只回遮罩）與範本 |
 | `PUT` | `/api/v1/settings/llm` | 原子寫入 LLM 設定（保留其他設定；`api_key` 省略＝不變、`""`＝刪除；設定檔無法解析時回 409 不覆寫）；支援 `kind=llama-server`（需 `model_path`） |
 | `POST` | `/api/v1/settings/llm/test` | 測試連線（已存設定檔 `{name}` 或草稿 `{base_url, model?, api_key?}`），回傳可用模型與延遲；llama-server 設定檔會啟動或沿用常駐程序 |

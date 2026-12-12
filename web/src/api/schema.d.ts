@@ -623,6 +623,11 @@ export interface components {
             summary_llm?: string | null;
             /** Timing Engine */
             timing_engine?: string | null;
+            /**
+             * Title
+             * @description 任務名稱（選填；預設取上傳檔名去掉 .json 與 _raw_asr）
+             */
+            title?: string | null;
         };
         /** Body_create_recording_job_api_v1_recordings_post */
         Body_create_recording_job_api_v1_recordings_post: {
@@ -1515,10 +1520,20 @@ export interface components {
         RevokeAliasPreviewItem: {
             /** Alias Text */
             alias_text: string;
+            /**
+             * Canonical Term
+             * @description 所屬標準詞（查無時為 null）
+             */
+            canonical_term?: string | null;
             /** Created By */
             created_by: string;
             /** Id */
             id: number;
+            /**
+             * Is Verified
+             * @default false
+             */
+            is_verified: boolean;
             /** Last Seen At */
             last_seen_at: string;
             /** Source */
@@ -2101,6 +2116,8 @@ export interface operations {
                 domain?: string | null;
                 /** @description 依任務來源類型篩選（recording 或 raw_asr） */
                 kind?: ("recording" | "raw_asr") | null;
+                /** @description 依任務名稱、音訊名稱、輸出檔名搜尋（不分大小寫子字串） */
+                q?: string | null;
                 limit?: number;
                 offset?: number;
             };

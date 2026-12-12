@@ -319,10 +319,13 @@ class JobRepo(ABC):
         status: str | None = None,
         domain_tag: str | None = None,
         kind: str | None = None,
+        q: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         """列出任務記錄，依建立時間與插入順序降序排列。
+
+        ``q``：依任務名稱、音訊名稱、輸出檔名做不分大小寫的字面子字串搜尋。
 
         Args:
             status:     選填任務狀態篩選。
@@ -1523,6 +1526,7 @@ class _SqliteJobRepo(JobRepo):
         status: str | None = None,
         domain_tag: str | None = None,
         kind: str | None = None,
+        q: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -1537,6 +1541,16 @@ class _SqliteJobRepo(JobRepo):
         if kind is not None:
             clauses.append("kind=?")
             params.append(kind)
+        if q is not None and q.strip():
+            # 字面比對：跳脫 LIKE 萬用字元
+            needle = q.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{needle}%"
+            clauses.append(
+                "(LOWER(COALESCE(title,'')) LIKE ? ESCAPE '\\'"
+                " OR LOWER(COALESCE(audio_uri,'')) LIKE ? ESCAPE '\\'"
+                " OR LOWER(COALESCE(output_stem,'')) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern])
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         total: int = self._conn.execute(
             f"SELECT COUNT(*) FROM transcription_jobs {where}",

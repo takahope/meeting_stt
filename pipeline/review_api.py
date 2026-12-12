@@ -510,6 +510,8 @@ def create_app(
         source: str
         created_by: str
         last_seen_at: str
+        canonical_term: str | None = Field(None, description="所屬標準詞（查無時為 null）")
+        is_verified: bool = False
 
     class RevokeAliasesResponse(BaseModel):
         """批次撤銷誤聽別名回應模型。"""
@@ -739,6 +741,7 @@ def create_app(
     )
     def create_job(
         raw_asr: UploadFile = File(..., description="raw_asr.json 檔案"),
+        title: str | None = Form(None, description="任務名稱（選填；預設取上傳檔名去掉 .json 與 _raw_asr）"),
         speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
         timing_engine: str | None = Form(None),
         language: str | None = Form(None),
@@ -883,6 +886,7 @@ def create_app(
                 raw_asr_path=str(raw_asr_save_path),
                 job_status="queued",
                 request_params=req_params_json,
+                title=_raw_asr_job_title(title, raw_asr.filename),
             )
             j_repo_init.close()
         except Exception as exc:
@@ -1660,6 +1664,7 @@ def create_app(
         status: str | None = None,
         domain: str | None = None,
         kind: Literal["recording", "raw_asr"] | None = Query(None, description="依任務來源類型篩選（recording 或 raw_asr）"),
+        q: str | None = Query(None, max_length=200, description="依任務名稱、音訊名稱、輸出檔名搜尋（不分大小寫子字串）"),
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
         _auth: None = Depends(_check_auth),
@@ -1674,6 +1679,7 @@ def create_app(
                 status=status_filter,
                 domain_tag=domain_filter,
                 kind=kind,
+                q=q,
                 limit=limit,
                 offset=offset,
             )
@@ -2412,6 +2418,11 @@ def create_app(
                     since=since_dt,
                     source=body.source,
                 )
+                _canonical_by_term: dict[int, str] = {}
+                for _tid in {a.term_id for a in matched}:
+                    _term = g_repo.get_term(_tid)
+                    if _term is not None:
+                        _canonical_by_term[_tid] = _term.canonical_term
                 return RevokeAliasesResponse(
                     dry_run=True,
                     created_by=body.created_by,
@@ -2427,6 +2438,8 @@ def create_app(
                             source=a.source,
                             created_by=a.created_by,
                             last_seen_at="" if a.last_seen_at is None else str(a.last_seen_at),
+                            canonical_term=_canonical_by_term.get(a.term_id),
+                            is_verified=bool(a.is_verified),
                         )
                         for a in matched
                     ],
@@ -4156,6 +4169,21 @@ def _clean_actor(value: str | None) -> str:
         return ""
     cleaned = "".join(ch for ch in value if not unicodedata.category(ch).startswith("C"))
     return cleaned.strip()[:64].strip()
+
+
+def _raw_asr_job_title(title: str | None, filename: str | None) -> str | None:
+    """raw_asr 任務名稱：明確指定者優先，否則取上傳檔名去掉 ``.json`` 與 ``_raw_asr`` 後綴。"""
+    if title and title.strip():
+        return title.strip()[:200]
+    if not filename:
+        return None
+    stem = Path(filename).name
+    if stem.lower().endswith(".json"):
+        stem = stem[: -len(".json")]
+    if stem.endswith("_raw_asr"):
+        stem = stem[: -len("_raw_asr")]
+    stem = stem.strip()
+    return stem[:200] or None
 
 
 def _resolve_actor(x_meeting_user: str | None, cfg: Any) -> str:
