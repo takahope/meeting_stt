@@ -78,7 +78,8 @@ def estimate_tokens(text: str) -> int:
     tok = _get_tokenizer()
     if tok is not None:
         try:
-            return len(tok.encode(text))
+            # 只計提示文字本身；特殊 token（<|startoftranscript|> 等）由引擎另外加上
+            return len(tok.encode(text, add_special_tokens=False))
         except Exception:
             pass
     # 保守退回方案：每個字元計 1 token
