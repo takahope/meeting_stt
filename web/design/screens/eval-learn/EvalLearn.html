@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>06 正確稿量測與學習 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Shared Left Collapsible Nav Rail (52px) -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="Meeting STT Review">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="主導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="任務" aria-current="page">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="詞庫">
+            <span class="material-symbols-outlined text-[18px]">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="維護">
+            <span class="material-symbols-outlined text-[18px]">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="LLM 設定">
+            <span class="material-symbols-outlined text-[18px]">tune</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <a href="#" class="text-text-muted hover:text-text-main flex items-center gap-1 text-ui-sm shrink-0">
+            <span class="material-symbols-outlined text-[16px]">arrow_back</span>
+            <span>2026-12-11_資安週會_第48週.wav</span>
+          </a>
+          <span class="text-border">/</span>
+          <h1 class="font-headline text-page-title text-text-main truncate">正確稿量測與學習</h1>
+        </div>
+        <button type="button" class="h-8 px-3 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5 shrink-0">
+          <span class="material-symbols-outlined text-[16px]">calculate</span>
+          <span>重新計算量測</span>
+        </button>
+      </header>
+
+      <!-- Two-Column Workspace -->
+      <main class="flex-1 min-h-0 grid grid-cols-[440px_1fr] divide-x divide-border">
+        <!-- Left Column: Ground Truth Text Area -->
+        <section class="bg-surface flex flex-col min-h-0 p-4 gap-3" aria-label="正確稿文字區">
+          <div class="flex items-center justify-between">
+            <h2 class="text-ui-md font-semibold text-text-main">正確稿（Ground Truth）</h2>
+            <span class="text-ui-xs text-text-muted tabular-nums">已貼上 1,842 字</span>
+          </div>
+          <textarea aria-label="正確稿文字區" class="flex-1 w-full rounded-md bg-canvas border border-border p-3.5 font-mono text-mono-sm text-text-main leading-relaxed resize-none focus:border-primary focus:ring-2 focus:ring-primary/30">[主持人] 請各組依序回報本週重大告警處理情形。好，接著請資安組說明零信任架構與端點防護。
+
+[資安組 林工程師] 各位早，今天資安週會我先報告本週針對總部內網導入零信任架構的進度。目前研發網段已經完成身分驗證閘道器切換，接下來會把所有公務筆電的 EDR 代理程式版本統一升到 7.4，並同步調整 SOC 告警分流規則，避免低風險的掃描事件持續洗版值班工程師的儀表板。
+
+[網管 陳組長] 補充一下，VPN 閘道器的雙因素認證政策下週一正式上線，屆時舊版金鑰憑證會同步失效，請各部門提前通知同仁更新。另外核心交換器韌體已於週三凌晨完成升級，目前微隔離策略與特權帳號 PAM 連線稽核皆運作正常。
+
+[資安組 林工程師] 針對 SIEM 日誌留存天數我們也做了一次盤點，目前核心防火牆與 AD 登入紀錄都已滿足 180 天稽核要求，CSIRT 應變劇本也已同步更新。</textarea>
+        </section>
+
+        <!-- Right Column: Metrics, Missed/Over-corrections, Learn from Ground Truth -->
+        <section class="bg-canvas flex flex-col min-h-0 p-5 gap-4 overflow-y-auto" aria-label="量測指標與學習">
+          <!-- Stage Comparison Table with Mini Bars -->
+          <div class="rounded-md bg-surface border border-border overflow-hidden">
+            <div class="px-4 py-2.5 border-b border-border flex items-center justify-between">
+              <h2 class="text-ui-md font-semibold text-text-main">各階段 CER 與專業詞命中率比較</h2>
+              <span class="text-ui-xs text-text-muted tabular-nums">詞庫比對基準：38 個資安專有名詞</span>
+            </div>
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
+                  <th class="py-2 px-4 font-medium">階段</th>
+                  <th class="py-2 px-4 font-medium w-28">CER</th>
+                  <th class="py-2 px-4 font-medium w-40">CER 分佈</th>
+                  <th class="py-2 px-4 font-medium w-28">專業詞命中率</th>
+                  <th class="py-2 px-4 font-medium w-40">命中率分佈</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border text-ui-sm tabular-nums">
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono text-text-main">cohere</td>
+                  <td class="py-2 px-4 font-mono text-danger">7.8%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-danger w-[78%]"></div>
+                    </div>
+                  </td>
+                  <td class="py-2 px-4 font-mono text-text-muted">74.2%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-text-muted w-[74.2%]"></div>
+                    </div>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono text-text-main">breeze</td>
+                  <td class="py-2 px-4 font-mono text-amber-text">6.4%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-amber-line w-[64%]"></div>
+                    </div>
+                  </td>
+                  <td class="py-2 px-4 font-mono text-text-muted">79.5%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-text-muted w-[79.5%]"></div>
+                    </div>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono text-text-main">qwen3</td>
+                  <td class="py-2 px-4 font-mono text-amber-text">5.9%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-amber-line w-[59%]"></div>
+                    </div>
+                  </td>
+                  <td class="py-2 px-4 font-mono text-text-main">82.0%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-primary-accent w-[82%]"></div>
+                    </div>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-hover bg-primary-soft/20">
+                  <td class="py-2 px-4 font-medium text-primary-accent">融合後（LLM 校正）</td>
+                  <td class="py-2 px-4 font-mono text-primary-accent font-semibold">2.4%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-primary-accent w-[24%]"></div>
+                    </div>
+                  </td>
+                  <td class="py-2 px-4 font-mono text-primary-accent font-semibold">94.8%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-primary-accent w-[94.8%]"></div>
+                    </div>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-hover bg-success-soft/20">
+                  <td class="py-2 px-4 font-medium text-success">人工定稿</td>
+                  <td class="py-2 px-4 font-mono text-success font-semibold">0.3%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-success w-[3%]"></div>
+                    </div>
+                  </td>
+                  <td class="py-2 px-4 font-mono text-success font-semibold">100.0%</td>
+                  <td class="py-2 px-4">
+                    <div class="w-full h-2 bg-canvas rounded-full overflow-hidden border border-border">
+                      <div class="h-full bg-success w-full"></div>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Missed Terms & Over-Corrections -->
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-md bg-surface border border-border overflow-hidden">
+              <div class="px-3.5 py-2 border-b border-border flex items-center justify-between">
+                <span class="text-ui-sm font-semibold text-text-main">漏詞清單</span>
+                <span class="px-1.5 py-0.5 rounded bg-danger-soft text-danger text-ui-xs font-mono tabular-nums">3 筆</span>
+              </div>
+              <div class="divide-y divide-border text-ui-xs">
+                <div class="px-3.5 py-2 flex items-center justify-between">
+                  <span class="font-mono text-text-main">微隔離</span>
+                  <span class="text-text-muted font-mono">誤聽：微割離</span>
+                </div>
+                <div class="px-3.5 py-2 flex items-center justify-between">
+                  <span class="font-mono text-text-main">特權帳號 PAM</span>
+                  <span class="text-text-muted font-mono">誤聽：特權帳密</span>
+                </div>
+                <div class="px-3.5 py-2 flex items-center justify-between">
+                  <span class="font-mono text-text-main">CSIRT</span>
+                  <span class="text-text-muted font-mono">誤聽：C S I R T</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-md bg-surface border border-border overflow-hidden">
+              <div class="px-3.5 py-2 border-b border-border flex items-center justify-between">
+                <span class="text-ui-sm font-semibold text-text-main">過度校正清單</span>
+                <span class="px-1.5 py-0.5 rounded bg-amber-bg text-amber-text text-ui-xs font-mono tabular-nums">2 筆</span>
+              </div>
+              <div class="divide-y divide-border text-ui-xs">
+                <div class="px-3.5 py-2 flex items-center justify-between">
+                  <span class="font-mono text-amber-text">身分驗證 → 身份驗證</span>
+                  <span class="text-text-muted">一般用字異動</span>
+                </div>
+                <div class="px-3.5 py-2 flex items-center justify-between">
+                  <span class="font-mono text-amber-text">帳號 → 帳戶</span>
+                  <span class="text-text-muted">語氣詞過度改寫</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Learn from Ground Truth -->
+          <div class="rounded-md bg-surface border border-border p-4 flex flex-col gap-3.5">
+            <div class="flex items-center justify-between gap-4">
+              <div class="flex flex-col gap-0.5">
+                <h2 class="text-ui-md font-semibold text-text-main">從正確稿學習</h2>
+                <span class="text-ui-xs text-text-muted">比對正確稿與 ASR 原文，自動萃取誤聽別名並更新詞庫</span>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                <label class="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer">
+                  <input type="checkbox" checked class="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4">
+                  <span class="font-mono text-ui-xs">terms_only</span>
+                </label>
+                <button type="button" class="h-8 px-3.5 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium inline-flex items-center gap-1.5">
+                  <span class="material-symbols-outlined text-[16px]">auto_awesome</span>
+                  <span>從正確稿學習</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Learning Results Summary -->
+            <div class="grid grid-cols-4 gap-3 pt-2 border-t border-border tabular-nums">
+              <div class="rounded-md bg-success-soft/50 border border-success/30 px-3 py-2 flex items-center justify-between">
+                <span class="text-ui-xs text-success">新增</span>
+                <span class="font-mono text-ui-title font-semibold text-success">4</span>
+              </div>
+              <div class="rounded-md bg-primary-soft/60 border border-primary/30 px-3 py-2 flex items-center justify-between">
+                <span class="text-ui-xs text-primary-accent">升格</span>
+                <span class="font-mono text-ui-title font-semibold text-primary-accent">2</span>
+              </div>
+              <div class="rounded-md bg-amber-bg/60 border border-amber-line/40 px-3 py-2 flex items-center justify-between">
+                <span class="text-ui-xs text-amber-text">待審</span>
+                <span class="font-mono text-ui-title font-semibold text-amber-text">5</span>
+              </div>
+              <div class="rounded-md bg-surface-elevated border border-border px-3 py-2 flex items-center justify-between">
+                <span class="text-ui-xs text-text-muted">略過</span>
+                <span class="font-mono text-ui-title font-semibold text-text-muted">3</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

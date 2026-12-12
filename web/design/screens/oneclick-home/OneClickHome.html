@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>10 一鍵首頁 — 會議記錄</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-md antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex flex-col bg-canvas">
+    <!-- Top Header (No Sidebar) -->
+    <header class="h-14 shrink-0 bg-surface border-b border-border px-8 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold">ST</div>
+        <span class="font-headline text-page-title text-text-main">會議記錄</span>
+      </div>
+      <div class="flex items-center gap-4">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-success-soft/70 border border-success/30 text-ui-sm text-success">
+          <span class="w-2 h-2 rounded-full bg-success"></span>
+          <span>可以開始</span>
+        </div>
+        <a href="#" class="h-9 px-3.5 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5 transition-colors">
+          <span class="material-symbols-outlined text-[16px]">tune</span>
+          <span>工作台</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- Centered Friendly One-Click Workspace -->
+    <main class="flex-1 px-8 py-8 overflow-y-auto">
+      <div class="max-w-[920px] mx-auto flex flex-col gap-8">
+        <!-- Large Dropzone Card -->
+        <section class="rounded-lg bg-surface border border-border p-6 flex flex-col gap-5" aria-label="上傳會議錄音">
+          <div class="rounded-md border-2 border-dashed border-primary/50 bg-canvas/70 px-6 py-7 flex flex-col items-center justify-center text-center gap-2">
+            <div class="w-11 h-11 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center mb-1">
+              <span class="material-symbols-outlined text-[24px]">audio_file</span>
+            </div>
+            <p class="text-ui-title text-text-main">拖入會議錄音（m4a、mp3、wav、mp4），可多檔</p>
+            <p class="text-ui-sm text-text-muted">或點擊此處瀏覽本機檔案 · 全程本機運算不外傳</p>
+          </div>
+
+          <!-- 2 Queued Files with Editable Meeting Name -->
+          <div class="flex flex-col gap-3">
+            <div class="flex items-center justify-between text-ui-sm text-text-muted">
+              <span>已加入 2 個錄音檔</span>
+              <span class="tabular-nums">預計處理時間約 10–15 分鐘</span>
+            </div>
+
+            <div class="rounded-md bg-canvas border border-border divide-y divide-border">
+              <!-- File 1 -->
+              <div class="p-3.5 flex items-center gap-4">
+                <span class="material-symbols-outlined text-[20px] text-primary-accent shrink-0">graphic_eq</span>
+                <div class="w-64 shrink-0 min-w-0">
+                  <div class="font-mono text-ui-sm text-text-main truncate">20261211_sec_weekly.m4a</div>
+                  <div class="text-ui-xs text-text-muted tabular-nums">68.4 MB · 01:12:30</div>
+                </div>
+                <div class="flex-1 flex items-center gap-2">
+                  <label class="text-ui-xs text-text-muted shrink-0">會議名稱</label>
+                  <input type="text" value="12 月資安週會" class="flex-1 h-9 px-3 rounded-md bg-surface border border-border text-ui-md text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+                </div>
+                <button type="button" class="w-8 h-8 rounded-md text-text-muted hover:text-danger hover:bg-danger-soft/50 flex items-center justify-center shrink-0" title="移除">
+                  <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <!-- File 2 -->
+              <div class="p-3.5 flex items-center gap-4">
+                <span class="material-symbols-outlined text-[20px] text-primary-accent shrink-0">graphic_eq</span>
+                <div class="w-64 shrink-0 min-w-0">
+                  <div class="font-mono text-ui-sm text-text-main truncate">arch_sync_dec11.wav</div>
+                  <div class="text-ui-xs text-text-muted tabular-nums">142.0 MB · 00:46:15</div>
+                </div>
+                <div class="flex-1 flex items-center gap-2">
+                  <label class="text-ui-xs text-text-muted shrink-0">會議名稱</label>
+                  <input type="text" value="產品架構對齊會" class="flex-1 h-9 px-3 rounded-md bg-surface border border-border text-ui-md text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+                </div>
+                <button type="button" class="w-8 h-8 rounded-md text-text-muted hover:text-danger hover:bg-danger-soft/50 flex items-center justify-center shrink-0" title="移除">
+                  <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end pt-1">
+            <button type="button" class="h-10 px-6 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-md font-medium inline-flex items-center gap-2 transition-colors">
+              <span class="material-symbols-outlined text-[18px]">play_arrow</span>
+              <span>開始處理</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Recent Meetings List -->
+        <section class="flex flex-col gap-3" aria-label="最近的會議">
+          <div class="flex items-center justify-between">
+            <h2 class="text-ui-title text-text-main">最近的會議</h2>
+            <span class="text-ui-sm text-text-muted tabular-nums">共 4 筆</span>
+          </div>
+
+          <div class="rounded-md bg-surface border border-border overflow-hidden">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-border bg-surface-elevated/50 text-ui-xs text-text-muted">
+                  <th class="py-2.5 px-4 font-medium">會議名稱</th>
+                  <th class="py-2.5 px-4 font-medium">狀態</th>
+                  <th class="py-2.5 px-4 font-medium">錄音長度</th>
+                  <th class="py-2.5 px-4 font-medium">建立時間</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border text-ui-md">
+                <tr class="hover:bg-surface-hover transition-colors">
+                  <td class="py-3 px-4 font-medium text-text-main">12 月資安週會</td>
+                  <td class="py-3 px-4">
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-primary-soft text-primary-accent border border-primary/30 text-ui-xs font-medium tabular-nums">
+                      <span class="w-1.5 h-1.5 rounded-full bg-primary-accent animate-pulse"></span>
+                      處理中 · 融合校正 12/40
+                    </span>
+                  </td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">01:12:30</td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">今天 09:30</td>
+                </tr>
+                <tr class="hover:bg-surface-hover transition-colors">
+                  <td class="py-3 px-4 font-medium text-text-main">EDR 端點部署檢討</td>
+                  <td class="py-3 px-4">
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-success-soft text-success border border-success/30 text-ui-xs font-medium">
+                      <span class="w-1.5 h-1.5 rounded-full bg-success"></span>
+                      已完成
+                    </span>
+                  </td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">00:48:12</td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">昨天 16:00</td>
+                </tr>
+                <tr class="hover:bg-surface-hover transition-colors">
+                  <td class="py-3 px-4 font-medium text-text-main">防火牆規則異動會議</td>
+                  <td class="py-3 px-4">
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-surface-elevated text-text-muted border border-border text-ui-xs font-medium">
+                      <span class="w-1.5 h-1.5 rounded-full bg-text-muted"></span>
+                      排隊中
+                    </span>
+                  </td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">00:34:05</td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">今天 09:05</td>
+                </tr>
+                <tr class="hover:bg-surface-hover transition-colors">
+                  <td class="py-3 px-4 font-medium text-text-main">零信任架構評審</td>
+                  <td class="py-3 px-4">
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-danger-soft text-danger border border-danger/30 text-ui-xs font-medium">
+                      <span class="w-1.5 h-1.5 rounded-full bg-danger"></span>
+                      失敗
+                    </span>
+                  </td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">00:55:40</td>
+                  <td class="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">12-08 11:15</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

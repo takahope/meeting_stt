@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>09 LLM 設定 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Shared Left Collapsible Nav Rail (52px) -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="Meeting STT Review">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="主導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="任務">
+            <span class="material-symbols-outlined text-[18px]">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="詞庫">
+            <span class="material-symbols-outlined text-[18px]">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="維護">
+            <span class="material-symbols-outlined text-[18px]">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="LLM 設定" aria-current="page">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">tune</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header with Privacy Mode Toggle -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <h1 class="font-headline text-page-title text-text-main">LLM 設定</h1>
+        </div>
+        <div class="flex items-center gap-3">
+          <span class="text-ui-xs text-text-muted">隱私模式：</span>
+          <div class="inline-flex rounded-md bg-canvas p-0.5 border border-border text-ui-xs" role="group" aria-label="隱私模式切換">
+            <button type="button" class="px-2.5 py-1 rounded bg-success-soft text-success font-medium inline-flex items-center gap-1">
+              <span class="material-symbols-outlined text-[14px]">lock</span>
+              <span>僅限本機</span>
+            </button>
+            <button type="button" class="px-2.5 py-1 rounded text-text-muted hover:text-text-main inline-flex items-center gap-1">
+              <span class="material-symbols-outlined text-[14px]">cloud</span>
+              <span>允許雲端</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Two-Column Layout: Profiles + Defaults (Left) & Edit Drawer (Right 420px) -->
+      <main class="flex-1 min-h-0 grid grid-cols-[1fr_420px] divide-x divide-border">
+        <!-- Left Column -->
+        <div class="p-5 flex flex-col gap-5 overflow-y-auto">
+          <!-- Connection Profiles Table -->
+          <section class="rounded-md bg-surface border border-border overflow-hidden" aria-label="連線設定檔清單">
+            <div class="px-4 py-3 border-b border-border flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <h2 class="text-ui-md font-semibold text-text-main">連線設定檔</h2>
+                <span class="text-ui-xs text-text-muted tabular-nums">4 組設定檔</span>
+              </div>
+              <button type="button" class="h-7 px-2.5 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-xs font-medium inline-flex items-center gap-1">
+                <span class="material-symbols-outlined text-[14px]">add</span>
+                <span>從範本新增</span>
+              </button>
+            </div>
+
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
+                  <th class="py-2 px-4 font-medium">名稱</th>
+                  <th class="py-2 px-4 font-medium">類型</th>
+                  <th class="py-2 px-4 font-medium">位置</th>
+                  <th class="py-2 px-4 font-medium">狀態</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border text-ui-sm">
+                <!-- Active Editing Row: qwen4 -->
+                <tr class="bg-primary-soft border-l-2 border-l-primary-accent">
+                  <td class="py-2.5 px-4 font-mono font-semibold text-primary-accent">qwen4</td>
+                  <td class="py-2.5 px-4 font-mono text-ui-xs text-text-main">llama-server</td>
+                  <td class="py-2.5 px-4"><span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs font-mono">本機</span></td>
+                  <td class="py-2.5 px-4"><span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs">就緒</span></td>
+                </tr>
+
+                <!-- lmstudio -->
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2.5 px-4 font-mono font-medium text-text-main">lmstudio</td>
+                  <td class="py-2.5 px-4 text-text-muted">LM Studio</td>
+                  <td class="py-2.5 px-4"><span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs font-mono">本機</span></td>
+                  <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">qwen3-14b</td>
+                </tr>
+
+                <!-- vllm-lab -->
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2.5 px-4 font-mono font-medium text-text-main">vllm-lab</td>
+                  <td class="py-2.5 px-4 text-text-muted">vLLM</td>
+                  <td class="py-2.5 px-4"><span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs font-mono">本機</span></td>
+                  <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">breeze-7b</td>
+                </tr>
+
+                <!-- litellm-gw (Cloud, disabled in local-only mode) -->
+                <tr class="cursor-not-allowed bg-canvas/80">
+                  <td class="py-2.5 px-4 font-mono text-text-muted">litellm-gw</td>
+                  <td class="py-2.5 px-4 text-text-muted">LiteLLM</td>
+                  <td class="py-2.5 px-4"><span class="px-1.5 py-0.5 rounded bg-cloud-soft text-cloud text-ui-xs font-mono">雲端 · 已鎖定</span></td>
+                  <td class="py-2.5 px-4 text-ui-xs text-text-muted">不可選</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- Default LLM Assignments -->
+          <section class="rounded-md bg-surface border border-border p-4 flex flex-col gap-3.5" aria-label="預設 LLM 指派">
+            <div class="flex items-center justify-between">
+              <h2 class="text-ui-md font-semibold text-text-main">預設 LLM 指派</h2>
+              <span class="text-ui-xs text-text-muted">僅限本機模式啟用中，雲端設定檔不可選</span>
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+              <label class="flex flex-col gap-1.5">
+                <span class="text-ui-xs font-medium text-text-muted">預設校正 LLM</span>
+                <select class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+                  <option selected>[本機] qwen4 (llama-server)</option>
+                  <option>[本機] lmstudio · qwen3-14b</option>
+                  <option disabled>[雲端] litellm-gw · gpt-4o（不可選）</option>
+                </select>
+              </label>
+              <label class="flex flex-col gap-1.5">
+                <span class="text-ui-xs font-medium text-text-muted">預設總結 LLM</span>
+                <select class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+                  <option selected>[本機] qwen4 (llama-server)</option>
+                  <option>[本機] vllm-lab · breeze-7b</option>
+                  <option disabled>[雲端] litellm-gw · gpt-4o（不可選）</option>
+                </select>
+              </label>
+            </div>
+          </section>
+        </div>
+
+        <!-- Right Drawer: Editing qwen4 -->
+        <aside class="bg-surface flex flex-col min-h-0" aria-label="編輯連線設定檔">
+          <div class="px-4 py-3 border-b border-border flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="text-ui-sm font-semibold text-text-main">編輯設定檔：</span>
+              <code class="font-mono text-ui-sm text-primary-accent">qwen4</code>
+            </div>
+            <span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs font-mono">本機 · llama-server</span>
+          </div>
+
+          <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-3.5">
+            <!-- model_path -->
+            <label class="flex flex-col gap-1">
+              <span class="text-ui-xs font-medium text-text-muted">model_path（GGUF 路徑）</span>
+              <input type="text" value="/models/qwen4-32b-instruct-q4_k_m.gguf" class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+            </label>
+
+            <!-- Thinking Modes -->
+            <div class="rounded-md bg-canvas border border-border p-3 flex flex-col gap-2.5">
+              <label class="flex items-center justify-between cursor-pointer">
+                <span class="text-ui-sm text-text-main">融合校正思考模式</span>
+                <div class="inline-flex items-center gap-2">
+                  <span class="text-ui-xs text-text-muted">關</span>
+                  <input type="checkbox" class="rounded border-border bg-surface text-primary focus:ring-primary w-4 h-4">
+                </div>
+              </label>
+              <label class="flex items-center justify-between cursor-pointer pt-2 border-t border-border">
+                <span class="text-ui-sm text-text-main">會議總結思考模式</span>
+                <div class="inline-flex items-center gap-2">
+                  <span class="text-ui-xs text-success font-medium">開</span>
+                  <input type="checkbox" checked class="rounded border-border bg-surface text-primary focus:ring-primary w-4 h-4">
+                </div>
+              </label>
+            </div>
+
+            <!-- Idle Timeout & Extra Args -->
+            <div class="grid grid-cols-[120px_1fr] gap-3">
+              <label class="flex flex-col gap-1">
+                <span class="text-ui-xs font-medium text-text-muted">閒置逾時（分鐘）</span>
+                <input type="number" value="10" class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main tabular-nums">
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-ui-xs font-medium text-text-muted">extra_args</span>
+                <input type="text" value="--ctx-size 32768 --flash-attn" class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-xs text-text-main">
+              </label>
+            </div>
+
+            <!-- Live Status -->
+            <div class="rounded-md bg-success-soft/50 border border-success/40 p-3 flex flex-col gap-1 text-ui-xs">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-success inline-flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-success"></span>
+                  即時狀態：就緒（閒置中）
+                </span>
+                <span class="font-mono text-success tabular-nums">port 51234</span>
+              </div>
+              <span class="text-text-main tabular-nums">6:12 後自動關閉 · 記憶體佔用 34.2 GB</span>
+            </div>
+          </div>
+
+          <div class="px-4 py-3 border-t border-border bg-surface-elevated/40 flex items-center justify-end gap-2">
+            <button type="button" class="h-8 px-3 rounded-md border border-border bg-canvas hover:bg-surface-hover text-text-main text-ui-sm font-medium">取消</button>
+            <button type="button" class="h-8 px-3.5 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium">儲存設定</button>
+          </div>
+        </aside>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

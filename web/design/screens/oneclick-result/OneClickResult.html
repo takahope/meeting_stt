@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>12 會議結果 — 會議記錄</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-md antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex flex-col bg-canvas">
+    <!-- Top Header -->
+    <header class="h-14 shrink-0 bg-surface border-b border-border px-8 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3 min-w-0">
+        <a href="#" class="text-text-muted hover:text-text-main flex items-center gap-1 text-ui-sm shrink-0">
+          <span class="material-symbols-outlined text-[16px]">arrow_back</span>
+          <span>會議記錄</span>
+        </a>
+        <span class="text-border">/</span>
+        <h1 class="font-headline text-ui-title text-text-main truncate">12 月資安週會</h1>
+        <span class="px-2 py-0.5 rounded bg-success-soft text-success border border-success/30 text-ui-xs font-medium shrink-0">已完成</span>
+      </div>
+
+      <!-- Download Button Group -->
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" class="h-8 px-3 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">download</span>
+          <span>Word (.docx)</span>
+        </button>
+        <button type="button" class="h-8 px-3 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">download</span>
+          <span>Markdown</span>
+        </button>
+        <button type="button" class="h-8 px-3 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">download</span>
+          <span>SRT</span>
+        </button>
+        <a href="#" class="h-8 px-3 rounded-md border border-border bg-canvas hover:bg-surface-hover text-text-muted hover:text-text-main text-ui-sm inline-flex items-center gap-1.5 ml-1">
+          <span class="material-symbols-outlined text-[16px]">tune</span>
+          <span>工作台</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="flex-1 px-8 py-6 overflow-y-auto">
+      <div class="max-w-[1080px] mx-auto flex flex-col gap-6">
+        <!-- Top: Meeting Summary Card (Rendered Markdown) -->
+        <section class="rounded-lg bg-surface border border-border p-6 flex flex-col gap-4" aria-label="會議總結">
+          <div class="flex items-center justify-between border-b border-border pb-3">
+            <h2 class="text-ui-title text-text-main">會議總結</h2>
+            <span class="text-ui-xs text-text-muted tabular-nums">錄音長度 01:12:30 · 2026-12-11</span>
+          </div>
+
+          <div class="grid grid-cols-[1fr_1fr] gap-6">
+            <div class="flex flex-col gap-3 text-ui-base">
+              <div>
+                <h3 class="text-ui-sm font-semibold text-primary-accent mb-1">會議摘要</h3>
+                <p class="text-text-main leading-relaxed">本次資安週會盤點總部內網零信任架構導入進度，研發網段已完成身分驗證閘道器切換；端點防護部分將統一升級公務筆電 EDR 至 7.4 版，並調整 SOC 告警分流規則以降低誤報干擾。</p>
+              </div>
+              <div>
+                <h3 class="text-ui-sm font-semibold text-primary-accent mb-1">決議事項</h3>
+                <ul class="list-disc list-inside text-text-main space-y-1">
+                  <li>VPN 雙因素認證政策於下週一（12/14）正式上線，舊版憑證同步失效。</li>
+                  <li>核心防火牆與 AD 登入日誌維持 180 天留存，以符合法遵稽核要求。</li>
+                </ul>
+              </div>
+            </div>
+
+            <!-- Action Items Table -->
+            <div class="flex flex-col gap-1.5">
+              <h3 class="text-ui-sm font-semibold text-primary-accent">待辦事項</h3>
+              <div class="rounded-md border border-border bg-canvas overflow-hidden">
+                <table class="w-full text-left border-collapse text-ui-sm">
+                  <thead>
+                    <tr class="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
+                      <th class="py-2 px-3 font-medium">事項</th>
+                      <th class="py-2 px-3 font-medium">負責人</th>
+                      <th class="py-2 px-3 font-medium">期限</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border">
+                    <tr>
+                      <td class="py-2 px-3 text-text-main">升級公務筆電 EDR 至 7.4</td>
+                      <td class="py-2 px-3 text-text-muted">資安組 林工程師</td>
+                      <td class="py-2 px-3 font-mono text-ui-xs text-text-muted tabular-nums">12-16</td>
+                    </tr>
+                    <tr>
+                      <td class="py-2 px-3 text-text-main">公告 VPN 雙因素認證切換指南</td>
+                      <td class="py-2 px-3 text-text-muted">網管 陳組長</td>
+                      <td class="py-2 px-3 font-mono text-ui-xs text-text-muted tabular-nums">12-13</td>
+                    </tr>
+                    <tr>
+                      <td class="py-2 px-3 text-text-main">調整 SOC 告警分流規則</td>
+                      <td class="py-2 px-3 text-text-muted">資安組 林工程師</td>
+                      <td class="py-2 px-3 font-mono text-ui-xs text-text-muted tabular-nums">12-18</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bottom Two-Column: Transcript/Subtitles Tabs (Left) + Speaker Naming (Right) -->
+        <div class="grid grid-cols-[1fr_320px] gap-6 items-start">
+          <!-- Transcript / Subtitles Panel -->
+          <section class="rounded-lg bg-surface border border-border overflow-hidden" aria-label="逐字稿與字幕">
+            <div class="px-4 border-b border-border bg-surface-elevated/40 flex items-center gap-2" role="tablist">
+              <button type="button" role="tab" aria-selected="true" class="px-3 py-2.5 text-ui-sm font-medium text-primary-accent border-b-2 border-primary-accent">逐字稿</button>
+              <button type="button" role="tab" aria-selected="false" class="px-3 py-2.5 text-ui-sm text-text-muted hover:text-text-main">字幕</button>
+            </div>
+
+            <div class="p-5 bg-canvas divide-y divide-border text-ui-base">
+              <div class="pb-3.5 flex flex-col gap-1">
+                <div class="flex items-center gap-2.5 text-ui-xs">
+                  <span class="font-semibold text-primary-accent">主持人</span>
+                  <span class="font-mono text-text-muted tabular-nums">00:03:51</span>
+                </div>
+                <p class="text-text-main leading-relaxed">好，接著請資安組說明本週零信任架構與端點防護的推動進度。</p>
+              </div>
+              <div class="py-3.5 flex flex-col gap-1">
+                <div class="flex items-center gap-2.5 text-ui-xs">
+                  <span class="font-semibold text-primary-accent">資安組 林工程師</span>
+                  <span class="font-mono text-text-muted tabular-nums">00:04:12</span>
+                </div>
+                <p class="text-text-main leading-relaxed">各位早，今天資安週會我先報告本週針對總部內網導入零信任架構的進度。目前研發網段已經完成身分驗證閘道器切換，接下來會把所有公務筆電的 EDR 代理程式版本統一升到 7.4，並同步調整 SOC 告警分流規則。</p>
+              </div>
+              <div class="pt-3.5 flex flex-col gap-1">
+                <div class="flex items-center gap-2.5 text-ui-xs">
+                  <span class="font-semibold text-text-muted">SPEAKER_02</span>
+                  <span class="font-mono text-text-muted tabular-nums">00:04:48</span>
+                </div>
+                <p class="text-text-main leading-relaxed">補充一下，VPN 閘道器的雙因素認證政策下週一正式上線，屆時舊版金鑰憑證會同步失效，請各部門提前通知同仁更新。</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Speaker Naming Card -->
+          <section class="rounded-lg bg-surface border border-border p-4 flex flex-col gap-3.5" aria-label="說話者命名">
+            <h2 class="text-ui-md font-semibold text-text-main">說話者命名</h2>
+            <div class="flex flex-col gap-2.5">
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-ui-xs text-text-muted">SPEAKER_00</span>
+                <input type="text" value="主持人" class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-ui-xs text-text-muted">SPEAKER_01</span>
+                <input type="text" value="資安組 林工程師" class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-ui-xs text-text-muted">SPEAKER_02</span>
+                <input type="text" value="" placeholder="輸入說話者名稱…" class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-primary/30">
+              </label>
+            </div>
+            <button type="button" class="h-8 px-3 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium w-full">套用</button>
+            <p class="text-ui-xs text-text-muted">總結內容不會隨改名更新</p>
+          </section>
+        </div>
+
+        <!-- Subtle Studio Link at Bottom -->
+        <div class="flex justify-center pt-2">
+          <a href="#" class="text-ui-sm text-text-muted hover:text-primary-accent transition-colors">需要校對用詞？在工作台逐段審閱 →</a>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

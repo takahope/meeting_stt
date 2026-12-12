@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>08 維護 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Shared Left Collapsible Nav Rail (52px) -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="Meeting STT Review">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="主導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="任務">
+            <span class="material-symbols-outlined text-[18px]">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="詞庫">
+            <span class="material-symbols-outlined text-[18px]">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="維護" aria-current="page">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="LLM 設定">
+            <span class="material-symbols-outlined text-[18px]">tune</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <h1 class="font-headline text-page-title text-text-main">維護</h1>
+          <span class="text-ui-xs text-text-muted">批次撤銷誤學別名</span>
+        </div>
+      </header>
+
+      <!-- Maintenance Body -->
+      <main class="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+        <!-- Filter Form -->
+        <section class="rounded-md bg-surface border border-border p-4 flex flex-col gap-3" aria-label="撤銷條件設定">
+          <div class="flex items-center justify-between">
+            <h2 class="text-ui-md font-semibold text-text-main">篩選要撤銷的別名</h2>
+            <span class="text-ui-xs text-text-muted">先試算預覽清單，確認無誤後再於下方執行</span>
+          </div>
+          <div class="grid grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
+            <label class="flex flex-col gap-1">
+              <span class="text-ui-xs font-medium text-text-muted">建立者</span>
+              <input type="text" value="llm_pipeline" class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-ui-xs font-medium text-text-muted">起始時間</span>
+              <input type="text" value="2026-12-01 00:00" class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30">
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-ui-xs font-medium text-text-muted">來源</span>
+              <select class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+                <option selected>llm_auto</option>
+                <option>human_review</option>
+                <option>ground_truth</option>
+              </select>
+            </label>
+            <button type="button" class="h-8 px-4 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium inline-flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[16px]">preview</span>
+              <span>試算</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Dry-Run Preview Table (23 items) -->
+        <section class="flex-1 min-h-0 rounded-md bg-surface border border-border flex flex-col overflow-hidden" aria-label="試算預覽清單">
+          <div class="px-4 py-2.5 border-b border-border flex items-center justify-between bg-surface-elevated/40">
+            <div class="flex items-center gap-2">
+              <h2 class="text-ui-md font-semibold text-text-main">試算結果：將被刪除的別名</h2>
+              <span class="px-2 py-0.5 rounded bg-danger-soft text-danger border border-danger/30 text-ui-xs font-mono tabular-nums">共 23 筆</span>
+            </div>
+            <span class="text-ui-xs text-text-muted tabular-nums">顯示第 1–6 筆，共 23 筆</span>
+          </div>
+
+          <div class="flex-1 overflow-y-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
+                  <th class="py-2 px-4 font-medium">別名 → 標準詞</th>
+                  <th class="py-2 px-4 font-medium">來源</th>
+                  <th class="py-2 px-4 font-medium">建立者</th>
+                  <th class="py-2 px-4 font-medium">建立時間</th>
+                  <th class="py-2 px-4 font-medium">狀態</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border text-ui-sm">
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono">身份證號 → 身分驗證</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_pipeline</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">2026-12-10 18:12</td>
+                  <td class="py-2 px-4 text-ui-xs text-amber-text">待審</td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono">以地阿 → EDR</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_pipeline</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">2026-12-09 14:40</td>
+                  <td class="py-2 px-4 text-ui-xs text-amber-text">待審</td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono">高進分流 → SOC 告警分流</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_pipeline</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">2026-12-08 11:05</td>
+                  <td class="py-2 px-4 text-ui-xs text-success">已啟用</td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono">零新任 → 零信任</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_pipeline</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">2026-12-07 16:22</td>
+                  <td class="py-2 px-4 text-ui-xs text-success">已啟用</td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono">儀表版 → 儀表板</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_pipeline</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">2026-12-05 09:50</td>
+                  <td class="py-2 px-4 text-ui-xs text-amber-text">待審</td>
+                </tr>
+                <tr class="hover:bg-surface-hover">
+                  <td class="py-2 px-4 font-mono">微割離 → 微隔離</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted">llm_pipeline</td>
+                  <td class="py-2 px-4 font-mono text-ui-xs text-text-muted tabular-nums">2026-12-03 15:18</td>
+                  <td class="py-2 px-4 text-ui-xs text-amber-text">待審</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Danger Zone -->
+        <section class="rounded-md bg-danger-soft/40 border border-danger/40 p-4 flex items-center justify-between gap-4" aria-label="危險操作區">
+          <div class="flex items-start gap-2.5">
+            <span class="material-symbols-outlined text-[20px] text-danger shrink-0 mt-0.5">warning</span>
+            <div class="flex flex-col gap-0.5">
+              <h2 class="text-ui-md font-semibold text-danger">危險操作：永久撤銷誤學別名</h2>
+              <p class="text-ui-xs text-text-main">執行後將永久刪除上述 23 筆由 <code class="font-mono bg-canvas px-1 rounded">llm_auto</code> 建立的別名並重建詞庫索引，此動作無法復原。</p>
+            </div>
+          </div>
+          <button type="button" class="h-8 px-4 rounded-md bg-danger hover:bg-danger/90 text-canvas text-ui-sm font-semibold inline-flex items-center gap-1.5 shrink-0 tabular-nums">
+            <span class="material-symbols-outlined text-[16px]">delete_forever</span>
+            <span>確認撤銷 23 筆</span>
+          </button>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

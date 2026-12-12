@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>13 流程設定 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Shared Studio Left Nav Rail (52px) with Back to One-Click Home -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="工作台 (/studio)">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="工作台導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="任務">
+            <span class="material-symbols-outlined text-[18px]">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="詞庫">
+            <span class="material-symbols-outlined text-[18px]">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="維護">
+            <span class="material-symbols-outlined text-[18px]">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="LLM 設定">
+            <span class="material-symbols-outlined text-[18px]">tune</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="流程設定" aria-current="page">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">settings_applications</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="系統狀態">
+            <span class="material-symbols-outlined text-[18px]">monitor_heart</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <h1 class="font-headline text-page-title text-text-main">流程設定</h1>
+          <span class="px-2 py-0.5 rounded bg-primary-soft text-primary-accent text-ui-xs">一鍵首頁與 CLI <code class="font-mono">meeting transcribe</code> 皆使用此設定</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-success-soft text-success border border-success/30 text-ui-xs font-medium">
+            <span class="material-symbols-outlined text-[14px]">lock</span>
+            <span>隱私模式：僅限本機</span>
+          </span>
+          <button type="button" class="h-8 px-4 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium">儲存</button>
+        </div>
+      </header>
+
+      <!-- Form Grid -->
+      <main class="flex-1 p-5 overflow-y-auto">
+        <div class="grid grid-cols-2 gap-5 items-start">
+          <!-- Left Column: ASR & Diarization -->
+          <div class="flex flex-col gap-5">
+            <section class="rounded-md bg-surface border border-border p-4 flex flex-col gap-3.5" aria-label="ASR 與說話者辨識">
+              <h2 class="text-ui-md font-semibold text-text-main">1. 語音辨識（ASR）與時間軸</h2>
+
+              <div class="flex flex-col gap-1.5">
+                <span class="text-ui-xs font-medium text-text-muted">啟用的 ASR 引擎（多引擎融合）</span>
+                <div class="grid grid-cols-3 gap-2.5">
+                  <label class="flex items-center gap-2 px-3 py-2 rounded-md bg-canvas border border-border cursor-pointer">
+                    <input type="checkbox" checked class="rounded border-border bg-surface text-primary focus:ring-primary w-4 h-4">
+                    <span class="font-mono text-ui-sm text-text-main">cohere</span>
+                  </label>
+                  <label class="flex items-center gap-2 px-3 py-2 rounded-md bg-canvas border border-border cursor-pointer">
+                    <input type="checkbox" checked class="rounded border-border bg-surface text-primary focus:ring-primary w-4 h-4">
+                    <span class="font-mono text-ui-sm text-text-main">breeze</span>
+                  </label>
+                  <label class="flex items-center gap-2 px-3 py-2 rounded-md bg-canvas border border-border cursor-pointer">
+                    <input type="checkbox" checked class="rounded border-border bg-surface text-primary focus:ring-primary w-4 h-4">
+                    <span class="font-mono text-ui-sm text-text-main">qwen3</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3">
+                <label class="flex flex-col gap-1">
+                  <span class="text-ui-xs font-medium text-text-muted">Timing Engine（時間軸基準）</span>
+                  <select class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main">
+                    <option selected>qwen3</option>
+                    <option>breeze</option>
+                    <option>cohere</option>
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-ui-xs font-medium text-text-muted">說話者辨識</span>
+                  <select class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main">
+                    <option selected>nemotron3</option>
+                    <option>pyannote-3.1</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="grid grid-cols-3 gap-3">
+                <label class="flex flex-col gap-1">
+                  <span class="text-ui-xs font-medium text-text-muted">並行數</span>
+                  <input type="number" value="2" class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main tabular-nums">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-ui-xs font-medium text-text-muted">語言</span>
+                  <select class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main">
+                    <option selected>繁體中文 (zh-TW)</option>
+                    <option>中英混雜 (zh-EN)</option>
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-ui-xs font-medium text-text-muted">領域（預設詞庫）</span>
+                  <select class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main">
+                    <option selected>資訊安全</option>
+                    <option>網路維運</option>
+                    <option>法遵稽核</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+          </div>
+
+          <!-- Right Column: LLM & Output Toggles -->
+          <div class="flex flex-col gap-5">
+            <section class="rounded-md bg-surface border border-border p-4 flex flex-col gap-3.5" aria-label="LLM 指派">
+              <h2 class="text-ui-md font-semibold text-text-main">2. 融合校正與會議總結 LLM</h2>
+
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-ui-xs font-medium text-text-muted">融合校正 LLM</span>
+                  <span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs font-mono">本機</span>
+                </div>
+                <select class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main">
+                  <option selected>qwen4 (llama-server · 本機)</option>
+                  <option>lmstudio · qwen3-14b (本機)</option>
+                  <option>vllm-lab · breeze-7b (本機)</option>
+                </select>
+              </div>
+
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-ui-xs font-medium text-text-muted">會議總結 LLM</span>
+                  <span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs font-mono">本機</span>
+                </div>
+                <select class="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main">
+                  <option selected>qwen4 (llama-server · 本機)</option>
+                  <option>vllm-lab · breeze-7b (本機)</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="rounded-md bg-surface border border-border p-4 flex flex-col gap-2.5" aria-label="預設行為開關">
+              <h2 class="text-ui-md font-semibold text-text-main mb-0.5">3. 預設輸出與流程開關</h2>
+              <label class="flex items-center justify-between py-1 cursor-pointer">
+                <span class="text-ui-sm text-text-main">輸出 Word 文件（.docx）</span>
+                <input type="checkbox" checked class="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4">
+              </label>
+              <label class="flex items-center justify-between py-1 cursor-pointer">
+                <span class="text-ui-sm text-text-muted">不校正（略過 LLM 融合校正）</span>
+                <input type="checkbox" class="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4">
+              </label>
+              <label class="flex items-center justify-between py-1 cursor-pointer">
+                <span class="text-ui-sm text-text-muted">不產總結</span>
+                <input type="checkbox" class="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4">
+              </label>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

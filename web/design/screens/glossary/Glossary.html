@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>07 詞庫 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Shared Left Collapsible Nav Rail (52px) -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="Meeting STT Review">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="主導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="任務">
+            <span class="material-symbols-outlined text-[18px]">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="詞庫" aria-current="page">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="維護">
+            <span class="material-symbols-outlined text-[18px]">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="LLM 設定">
+            <span class="material-symbols-outlined text-[18px]">tune</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <h1 class="font-headline text-page-title text-text-main">詞庫</h1>
+          <div class="flex items-center gap-1 border-b border-transparent" role="tablist">
+            <button type="button" role="tab" aria-selected="false" class="h-12 px-3 text-ui-sm text-text-muted hover:text-text-main inline-flex items-center gap-1.5">
+              <span>標準詞</span>
+              <span class="px-1.5 py-0.5 rounded bg-surface-elevated text-text-muted text-ui-xs font-mono tabular-nums">1,248</span>
+            </button>
+            <button type="button" role="tab" aria-selected="true" class="h-12 px-3 text-ui-sm font-medium text-primary-accent border-b-2 border-primary-accent inline-flex items-center gap-1.5">
+              <span>待審別名 (12)</span>
+            </button>
+          </div>
+        </div>
+
+        <button type="button" class="h-8 px-3.5 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium inline-flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">add</span>
+          <span>新增標準詞</span>
+        </button>
+      </header>
+
+      <!-- Table Area -->
+      <main class="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+        <!-- Search & Filter Bar -->
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <div class="relative w-64">
+              <span class="material-symbols-outlined text-[16px] text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2">search</span>
+              <input type="text" placeholder="搜尋別名或標準詞…" class="w-full h-8 pl-8 pr-3 rounded-md bg-canvas border border-border text-ui-sm text-text-main placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-primary/30">
+            </div>
+            <select aria-label="篩選來源" class="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30">
+              <option>全部來源</option>
+              <option>llm_auto</option>
+              <option>human_review</option>
+              <option>ground_truth</option>
+            </select>
+          </div>
+          <span class="text-ui-xs text-text-muted tabular-nums">依信心由高至低排序 · 共 12 筆待審</span>
+        </div>
+
+        <!-- Pending Aliases Table -->
+        <div class="rounded-md bg-surface border border-border overflow-hidden">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-border bg-surface-elevated/60 text-ui-xs text-text-muted">
+                <th class="py-2.5 px-4 font-medium">別名 → 標準詞</th>
+                <th class="py-2.5 px-4 font-medium">來源</th>
+                <th class="py-2.5 px-4 font-medium">出現次數</th>
+                <th class="py-2.5 px-4 font-medium">信心</th>
+                <th class="py-2.5 px-4 font-medium text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border text-ui-base">
+              <!-- Focused Row (Keyboard Focus Style) -->
+              <tr class="bg-primary-soft border-l-2 border-l-primary-accent ring-1 ring-inset ring-primary-accent/50">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">零新任</span>
+                    <span class="material-symbols-outlined text-[14px] text-primary-accent">arrow_forward</span>
+                    <span class="text-amber-text font-semibold bg-amber-bg px-1.5 py-0.5 rounded border-b border-amber-line">零信任</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-main">llm_auto</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">7</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-success font-semibold tabular-nums">0.94</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md bg-success-soft text-success border border-success/40 hover:bg-success hover:text-on-primary text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md bg-danger-soft text-danger border border-danger/40 hover:bg-danger hover:text-on-primary text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+
+              <tr class="hover:bg-surface-hover transition-colors">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">一低阿</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="text-text-main font-medium">EDR</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">human_review</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">5</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-success tabular-nums">0.91</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-danger hover:text-danger text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+
+              <tr class="hover:bg-surface-hover transition-colors">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">SOC 高進分流</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="text-text-main font-medium">SOC 告警分流</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">4</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">0.88</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-danger hover:text-danger text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+
+              <tr class="hover:bg-surface-hover transition-colors">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">微割離</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="text-text-main font-medium">微隔離</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">ground_truth</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">3</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">0.86</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-danger hover:text-danger text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+
+              <tr class="hover:bg-surface-hover transition-colors">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">特權帳密</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="text-text-main font-medium">特權帳號 PAM</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">2</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-amber-text tabular-nums">0.79</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-danger hover:text-danger text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+
+              <tr class="hover:bg-surface-hover transition-colors">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">雙因數認證</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="text-text-main font-medium">雙因素認證</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">human_review</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">6</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-amber-text tabular-nums">0.76</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-danger hover:text-danger text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+
+              <tr class="hover:bg-surface-hover transition-colors">
+                <td class="py-2.5 px-4">
+                  <div class="flex items-center gap-2 font-mono text-ui-sm">
+                    <span class="text-text-muted">弱點掃描儀</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="text-text-main font-medium">弱點掃描</span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-4 font-mono text-ui-xs text-text-muted">llm_auto</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-main tabular-nums">1</td>
+                <td class="py-2.5 px-4 font-mono text-ui-sm text-text-muted tabular-nums">0.68</td>
+                <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-success hover:text-success text-ui-xs font-medium mr-1.5">核准</button>
+                  <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:border-danger hover:text-danger text-ui-xs font-medium">駁回</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </main>
+
+      <!-- Footer with Keyboard Hints -->
+      <footer class="h-8 shrink-0 bg-surface border-t border-border px-5 flex items-center justify-between text-ui-xs text-text-muted">
+        <div class="flex items-center gap-4">
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded font-mono text-[10px] text-text-main">J</kbd>
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded font-mono text-[10px] text-text-main">K</kbd>
+            <span>移動焦點列</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded font-mono text-[10px] text-text-main">A</kbd>
+            <span>核准</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded font-mono text-[10px] text-text-main">R</kbd>
+            <span>駁回</span>
+          </span>
+        </div>
+        <span class="tabular-nums">目前焦點：第 1／12 筆</span>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>14 系統狀態 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Shared Studio Left Nav Rail (52px) with Back to One-Click Home -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="工作台 (/studio)">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="工作台導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="任務">
+            <span class="material-symbols-outlined text-[18px]">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="詞庫">
+            <span class="material-symbols-outlined text-[18px]">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="維護">
+            <span class="material-symbols-outlined text-[18px]">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="LLM 設定">
+            <span class="material-symbols-outlined text-[18px]">tune</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main" title="流程設定">
+            <span class="material-symbols-outlined text-[18px]">settings_applications</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="系統狀態" aria-current="page">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">monitor_heart</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
+        <h1 class="font-headline text-page-title text-text-main">系統狀態</h1>
+        <button type="button" class="h-8 px-3 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">refresh</span>
+          <span>重新檢查</span>
+        </button>
+      </header>
+
+      <!-- Status Content -->
+      <main class="flex-1 p-5 flex flex-col gap-5 overflow-y-auto">
+        <!-- Green Overall Status Banner -->
+        <section class="rounded-md bg-success-soft/60 border border-success/40 px-4 py-3 flex items-center justify-between" aria-label="總狀態">
+          <div class="flex items-center gap-2.5">
+            <span class="w-2.5 h-2.5 rounded-full bg-success"></span>
+            <span class="text-ui-md font-semibold text-success">所有核心服務運作正常，系統就緒</span>
+          </div>
+          <span class="text-ui-xs text-text-muted tabular-nums">最後更新：剛剛</span>
+        </section>
+
+        <!-- Cards Grid -->
+        <div class="grid grid-cols-3 gap-4">
+          <!-- ASR Engines -->
+          <section class="rounded-md bg-surface border border-border p-4 flex flex-col gap-3" aria-label="ASR 引擎">
+            <div class="flex items-center justify-between">
+              <h2 class="text-ui-md font-semibold text-text-main">ASR 引擎</h2>
+              <span class="px-1.5 py-0.5 rounded bg-success-soft text-success text-ui-xs">已安裝 · 已快取</span>
+            </div>
+            <div class="divide-y divide-border text-ui-sm">
+              <div class="py-1.5 flex items-center justify-between">
+                <span class="font-mono text-text-main">cohere</span>
+                <span class="text-ui-xs text-success">模型已快取</span>
+              </div>
+              <div class="py-1.5 flex items-center justify-between">
+                <span class="font-mono text-text-main">breeze</span>
+                <span class="text-ui-xs text-success">模型已快取</span>
+              </div>
+              <div class="py-1.5 flex items-center justify-between">
+                <span class="font-mono text-text-main">qwen3</span>
+                <span class="text-ui-xs text-success">模型已快取</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Diarization & Glossary -->
+          <div class="flex flex-col gap-4">
+            <section class="rounded-md bg-surface border border-border p-4 flex items-center justify-between" aria-label="說話者辨識">
+              <div class="flex flex-col gap-0.5">
+                <h2 class="text-ui-md font-semibold text-text-main">說話者辨識</h2>
+                <span class="font-mono text-ui-xs text-text-muted">nemotron3</span>
+              </div>
+              <span class="px-2 py-0.5 rounded bg-success-soft text-success text-ui-xs font-medium">就緒</span>
+            </section>
+
+            <section class="rounded-md bg-surface border border-border p-4 flex items-center justify-between" aria-label="詞庫狀態">
+              <div class="flex flex-col gap-0.5">
+                <h2 class="text-ui-md font-semibold text-text-main">詞庫（資安）</h2>
+                <span class="text-ui-xs text-text-muted tabular-nums">1,284 個標準詞</span>
+              </div>
+              <span class="px-2 py-0.5 rounded bg-success-soft text-success text-ui-xs font-medium">連線正常</span>
+            </section>
+          </div>
+
+          <!-- Queue, Disk, Memory -->
+          <div class="flex flex-col gap-4">
+            <section class="rounded-md bg-surface border border-border p-4 flex items-center justify-between" aria-label="任務佇列">
+              <div class="flex flex-col gap-0.5">
+                <h2 class="text-ui-md font-semibold text-text-main">佇列狀態</h2>
+                <span class="text-ui-xs text-text-muted tabular-nums">排隊 1 · 執行中 1</span>
+              </div>
+              <span class="px-2 py-0.5 rounded bg-primary-soft text-primary-accent text-ui-xs font-mono tabular-nums">2 筆作用中</span>
+            </section>
+
+            <section class="rounded-md bg-surface border border-border p-4 grid grid-cols-2 gap-3 tabular-nums" aria-label="硬體資源">
+              <div class="flex flex-col gap-0.5">
+                <span class="text-ui-xs text-text-muted">磁碟剩餘</span>
+                <span class="text-ui-title font-semibold text-text-main font-mono">412 GB</span>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <span class="text-ui-xs text-text-muted">記憶體</span>
+                <span class="text-ui-title font-semibold text-text-main font-mono">61 / 128 GB</span>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- LLM qwen4 (llama-server) Card -->
+        <section class="rounded-md bg-surface border border-border p-4 flex items-center justify-between gap-4" aria-label="LLM qwen4 狀態">
+          <div class="flex items-center gap-4">
+            <div class="w-10 h-10 rounded-md bg-primary-soft text-primary-accent flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[20px]">memory</span>
+            </div>
+            <div class="flex flex-col gap-1">
+              <div class="flex items-center gap-2">
+                <h2 class="text-ui-md font-semibold text-text-main font-mono">LLM qwen4</h2>
+                <span class="px-1.5 py-0.5 rounded bg-surface-elevated border border-border text-ui-xs font-mono text-text-muted">llama-server</span>
+                <span class="px-1.5 py-0.5 rounded bg-amber-bg text-amber-text text-ui-xs font-medium tabular-nums">閒置 · 6:12 後關閉</span>
+              </div>
+              <div class="flex items-center gap-4 text-ui-xs text-text-muted font-mono tabular-nums">
+                <span>port 51234</span>
+                <span>記憶體 34.2 GB</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" class="h-8 px-3 rounded-md border border-danger/40 bg-danger-soft text-danger hover:bg-danger hover:text-canvas text-ui-sm font-medium">立即關閉</button>
+            <button type="button" class="h-8 px-3 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium">預先載入</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

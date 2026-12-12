@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>05 逐段審閱 — Meeting STT Review</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-base antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex bg-canvas">
+    <!-- Left Collapsible Nav Rail (52px) -->
+    <aside class="w-[52px] shrink-0 bg-surface border-r border-border flex flex-col items-center py-3 justify-between">
+      <div class="flex flex-col items-center gap-2 w-full">
+        <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main border-b border-border pb-2 mb-1 transition-colors" title="← 回到一鍵首頁" aria-label="← 回到一鍵首頁">
+          <span class="material-symbols-outlined text-[18px]">home</span>
+        </a>
+        <div class="w-8 h-8 rounded-md bg-primary text-on-primary flex items-center justify-center font-mono text-ui-sm font-semibold mb-1" title="Meeting STT Review">
+          ST
+        </div>
+        <nav class="flex flex-col items-center gap-1 w-full px-1.5" aria-label="主導覽">
+          <a href="#" class="w-9 h-9 rounded-md flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="儀表板">
+            <span class="material-symbols-outlined text-[18px]">dashboard</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-[6px] flex items-center justify-center bg-primary-soft text-primary-accent border border-primary/40" title="任務">
+            <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;">assignment</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-[6px] flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="詞庫">
+            <span class="material-symbols-outlined text-[18px]">menu_book</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-[6px] flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="維護">
+            <span class="material-symbols-outlined text-[18px]">build</span>
+          </a>
+          <a href="#" class="w-9 h-9 rounded-[6px] flex items-center justify-center text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors" title="LLM 設定">
+            <span class="material-symbols-outlined text-[18px]">tune</span>
+          </a>
+        </nav>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-success" title="本機服務正常"></span>
+        <button type="button" class="w-8 h-8 rounded-[6px] flex items-center justify-center text-text-muted hover:bg-surface-hover" title="展開側欄">
+          <span class="material-symbols-outlined text-[18px]">dock_to_right</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workbench Shell -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Header -->
+      <header class="h-12 shrink-0 bg-surface border-b border-border px-4 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <a href="#" class="text-text-muted hover:text-text-main flex items-center gap-1 text-ui-sm">
+            <span class="material-symbols-outlined text-[16px]">arrow_back</span>
+            <span>任務</span>
+          </a>
+          <span class="text-border">/</span>
+          <h1 class="font-headline text-ui-title text-text-main truncate">2026-12-11 資安週會（逐段審閱與定稿）</h1>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-success-soft text-success border border-success/30 text-ui-xs font-medium">
+            <span class="w-1.5 h-1.5 rounded-full bg-success"></span>
+            本機模式
+          </span>
+        </div>
+
+        <div class="flex items-center gap-4 shrink-0">
+          <!-- Progress Indicator -->
+          <div class="flex items-center gap-3 text-ui-sm tabular-nums">
+            <span class="text-text-muted">已修改 <strong class="text-text-main font-semibold">4</strong> 段</span>
+            <span class="text-border">|</span>
+            <div class="flex items-center gap-2">
+              <span class="text-text-muted">已完成 <strong class="text-text-main font-semibold">12／38</strong></span>
+              <div class="w-24 h-1.5 bg-canvas rounded-full overflow-hidden border border-border">
+                <div class="h-full bg-primary w-[31.5%]"></div>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" class="h-8 px-3 rounded-[6px] border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5 transition-colors">
+            <span class="material-symbols-outlined text-[16px]">save</span>
+            <span>暫存草稿</span>
+          </button>
+          <button type="button" class="h-8 px-3.5 rounded-[6px] bg-primary hover:bg-primary-hover text-on-primary text-ui-sm font-medium inline-flex items-center gap-1.5 transition-colors">
+            <span class="material-symbols-outlined text-[16px]">check_circle</span>
+            <span>送出定稿</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Three-Column Review Workspace -->
+      <main class="flex-1 min-h-0 grid grid-cols-[260px_1fr_510px]">
+        <!-- Left Column: Segment List (260px) -->
+        <section class="bg-surface border-r border-border flex flex-col min-h-0" aria-label="段落清單">
+          <div class="p-3 border-b border-border flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+              <span class="font-headline text-ui-sm font-semibold text-text-main">段落清單</span>
+              <span class="text-ui-xs text-text-muted tabular-nums">共 38 段</span>
+            </div>
+            <div class="grid grid-cols-3 gap-1 bg-canvas p-0.5 rounded-[6px] border border-border text-ui-xs">
+              <button type="button" class="py-1 rounded-[4px] bg-primary-soft text-primary-accent font-medium">全部 38</button>
+              <button type="button" class="py-1 rounded-[4px] text-text-muted hover:text-text-main">待審 26</button>
+              <button type="button" class="py-1 rounded-[4px] text-text-muted hover:text-text-main">已改 4</button>
+            </div>
+          </div>
+
+          <div class="flex-1 overflow-y-auto divide-y divide-border">
+            <!-- Segment 10 -->
+            <button type="button" class="w-full text-left px-3 py-2.5 hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs text-text-muted tabular-nums">
+                  <span class="font-mono font-medium text-text-main">#10</span>
+                  <span>00:02:58</span>
+                  <span class="truncate">主持人</span>
+                </div>
+                <p class="text-ui-sm text-text-muted truncate mt-1">請各組依序回報本週重大告警處理情形。</p>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-success shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+            </button>
+
+            <!-- Segment 11 -->
+            <button type="button" class="w-full text-left px-3 py-2.5 hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs text-text-muted tabular-nums">
+                  <span class="font-mono font-medium text-text-main">#11</span>
+                  <span>00:03:24</span>
+                  <span class="truncate">網管 陳組長</span>
+                </div>
+                <p class="text-ui-sm text-text-muted truncate mt-1">核心交換器韌體已於週三凌晨完成升級。</p>
+                <div class="flex items-center gap-1.5 mt-1.5">
+                  <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] bg-amber-bg text-amber-text border border-amber-line/40 text-ui-xs tabular-nums">1 處校正</span>
+                  <span class="w-1.5 h-1.5 rounded-full bg-primary-accent" title="已人工修改"></span>
+                </div>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-success shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+            </button>
+
+            <!-- Segment 12 -->
+            <button type="button" class="w-full text-left px-3 py-2.5 hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs text-text-muted tabular-nums">
+                  <span class="font-mono font-medium text-text-main">#12</span>
+                  <span>00:03:51</span>
+                  <span class="truncate">主持人</span>
+                </div>
+                <p class="text-ui-sm text-text-muted truncate mt-1">好，接著請資安組說明零信任與端點防護。</p>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-success shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+            </button>
+
+            <!-- Segment 13 (ACTIVE) -->
+            <button type="button" class="w-full text-left px-3 py-2.5 bg-canvas border-l-2 border-l-primary flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs tabular-nums">
+                  <span class="font-mono font-semibold text-primary-accent">#13</span>
+                  <span class="text-text-muted">00:04:12</span>
+                  <span class="font-medium text-text-main truncate">資安組 林工程師</span>
+                </div>
+                <p class="text-ui-sm text-text-main truncate mt-1">各位早，今天資安週會我先報告本週針對總部內網…</p>
+                <div class="flex items-center gap-1.5 mt-1.5">
+                  <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] bg-amber-bg text-amber-text border border-amber-line/40 text-ui-xs font-medium tabular-nums">3 處校正</span>
+                  <span class="inline-flex items-center gap-1 text-ui-xs text-primary-accent font-medium">
+                    <span class="w-1.5 h-1.5 rounded-full bg-primary-accent"></span>
+                    已修改
+                  </span>
+                </div>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-border shrink-0 mt-0.5">radio_button_unchecked</span>
+            </button>
+
+            <!-- Segment 14 -->
+            <button type="button" class="w-full text-left px-3 py-2.5 hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs text-text-muted tabular-nums">
+                  <span class="font-mono font-medium text-text-main">#14</span>
+                  <span>00:04:48</span>
+                  <span class="truncate">網管 陳組長</span>
+                </div>
+                <p class="text-ui-sm text-text-muted truncate mt-1">VPN 閘道器的雙因素認證政策下週一上線。</p>
+                <div class="flex items-center gap-1.5 mt-1.5">
+                  <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] bg-amber-bg text-amber-text border border-amber-line/40 text-ui-xs tabular-nums">2 處校正</span>
+                </div>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-border shrink-0 mt-0.5">radio_button_unchecked</span>
+            </button>
+
+            <!-- Segment 15 -->
+            <button type="button" class="w-full text-left px-3 py-2.5 hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs text-text-muted tabular-nums">
+                  <span class="font-mono font-medium text-text-main">#15</span>
+                  <span>00:05:19</span>
+                  <span class="truncate">資安組 林工程師</span>
+                </div>
+                <p class="text-ui-sm text-text-muted truncate mt-1">針對 SIEM 留存天數我們也做了一次盤點。</p>
+                <div class="flex items-center gap-1.5 mt-1.5">
+                  <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] bg-amber-bg text-amber-text border border-amber-line/40 text-ui-xs tabular-nums">1 處校正</span>
+                </div>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-border shrink-0 mt-0.5">radio_button_unchecked</span>
+            </button>
+
+            <!-- Segment 16 -->
+            <button type="button" class="w-full text-left px-3 py-2.5 hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 text-ui-xs text-text-muted tabular-nums">
+                  <span class="font-mono font-medium text-text-main">#16</span>
+                  <span>00:05:44</span>
+                  <span class="truncate">主持人</span>
+                </div>
+                <p class="text-ui-sm text-text-muted truncate mt-1">了解，那法遵稽核需要的紀錄請一併匯出。</p>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-border shrink-0 mt-0.5">radio_button_unchecked</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Middle Column: Final Transcript Editor -->
+        <section class="bg-canvas border-r border-border flex flex-col min-h-0" aria-label="定稿編輯區">
+          <!-- Segment Action Bar -->
+          <div class="px-4 py-2.5 border-b border-border bg-surface flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="font-mono text-ui-sm font-semibold text-primary-accent tabular-nums">#13</span>
+              <span class="text-ui-xs font-mono text-text-muted tabular-nums whitespace-nowrap">00:04:12–00:04:45</span>
+              <div class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-elevated border border-border text-ui-xs font-medium text-text-main whitespace-nowrap">
+                <span class="material-symbols-outlined text-[14px] text-text-muted">person</span>
+                <span>資安組 林工程師</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" class="h-7 px-2.5 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-muted hover:text-text-main text-ui-xs font-medium inline-flex items-center gap-1 whitespace-nowrap">
+                <span class="material-symbols-outlined text-[14px]">undo</span>
+                <span>還原</span>
+              </button>
+              <button type="button" class="h-7 px-2.5 rounded-md bg-primary hover:bg-primary-hover text-on-primary text-ui-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap">
+                <span class="material-symbols-outlined text-[14px]">done</span>
+                <span>標記完成</span>
+                <kbd class="ml-0.5 px-1 py-0 text-[10px] font-mono bg-canvas/30 border border-on-primary/30 rounded">⌘↵</kbd>
+              </button>
+            </div>
+          </div>
+
+          <!-- Editor Body -->
+          <div class="flex-1 overflow-y-auto p-5 flex flex-col gap-5">
+            <div class="relative rounded-md border border-border focus-within:border-primary-accent focus-within:ring-2 focus-within:ring-primary/30 bg-surface p-4">
+              <div class="flex items-center justify-between gap-2 mb-2.5">
+                <span class="text-ui-xs font-medium text-text-muted">定稿內容（可直接編輯，點選琥珀色標記檢視校正來源）</span>
+                <span class="text-ui-xs text-text-muted tabular-nums shrink-0">118 字</span>
+              </div>
+
+              <div contenteditable="true" class="font-mono text-mono-base text-text-main outline-none">
+                各位早，今天資安週會我先報告本週針對總部內網導入<mark class="bg-amber-bg border-b-2 border-amber-line text-amber-text px-0.5 rounded-t-[2px] cursor-pointer">零信任</mark>架構的進度。目前研發網段已經完成身分驗證閘道器切換，接下來會把所有公務筆電的 <mark class="bg-amber-bg border-b-2 border-amber-line text-amber-text px-0.5 rounded-t-[2px] cursor-pointer">EDR</mark> 代理程式版本統一升到 7.4，並同步調整 <span class="relative inline-block"><mark class="bg-amber-bg border-b-2 border-amber-line text-amber-text px-0.5 rounded-t-[2px] cursor-pointer">SOC 告警分流</mark><!-- Tooltip / Popover --><span contenteditable="false" class="absolute left-0 top-full mt-2 z-20 w-72 rounded-md bg-surface-elevated border border-border shadow-lg p-2.5 text-ui-xs font-ui select-none block"><span class="flex items-center justify-between gap-2 pb-1.5 border-b border-border"><span class="font-medium text-text-main">原文「<span class="line-through text-danger">零新任</span>」→「<span class="text-success font-semibold">零信任</span>」</span></span><span class="flex items-center justify-between pt-1.5 text-text-muted tabular-nums"><span>來源：<code class="font-mono text-text-main bg-canvas px-1 rounded">glossary</code></span><span>信心：<strong class="text-text-main">0.92</strong></span></span></span></span>規則，避免低風險的掃描事件持續洗版值班工程師的儀表板。
+              </div>
+            </div>
+
+            <!-- Correction Provenance Table -->
+            <div class="rounded-[6px] border border-border bg-surface overflow-hidden mt-10">
+              <div class="px-3 py-2 border-b border-border flex items-center justify-between bg-surface-elevated">
+                <span class="font-headline text-ui-xs font-semibold text-text-main">本段 LLM／詞庫校正明細（3 處）</span>
+                <span class="text-ui-xs text-text-muted">送出定稿後將自動學習誤聽別名</span>
+              </div>
+              <div class="divide-y divide-border text-ui-sm">
+                <div class="px-3 py-2 flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-mono text-text-muted line-through">零新任</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="font-mono font-medium text-amber-text bg-amber-bg px-1.5 py-0.5 rounded-[4px] border-b border-amber-line">零信任</span>
+                  </div>
+                  <div class="flex items-center gap-3 text-ui-xs text-text-muted tabular-nums shrink-0">
+                    <span class="px-1.5 py-0.5 rounded-[4px] bg-canvas border border-border font-mono">glossary</span>
+                    <span>信心 0.92</span>
+                    <button type="button" class="text-danger hover:underline">撤銷</button>
+                  </div>
+                </div>
+                <div class="px-3 py-2 flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-mono text-text-muted line-through">一低阿</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="font-mono font-medium text-amber-text bg-amber-bg px-1.5 py-0.5 rounded-[4px] border-b border-amber-line">EDR</span>
+                  </div>
+                  <div class="flex items-center gap-3 text-ui-xs text-text-muted tabular-nums shrink-0">
+                    <span class="px-1.5 py-0.5 rounded-[4px] bg-canvas border border-border font-mono">glossary</span>
+                    <span>信心 0.89</span>
+                    <button type="button" class="text-danger hover:underline">撤銷</button>
+                  </div>
+                </div>
+                <div class="px-3 py-2 flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-mono text-text-muted line-through">SOC 高進分流</span>
+                    <span class="material-symbols-outlined text-[14px] text-text-muted">arrow_forward</span>
+                    <span class="font-mono font-medium text-amber-text bg-amber-bg px-1.5 py-0.5 rounded-[4px] border-b border-amber-line">SOC 告警分流</span>
+                  </div>
+                  <div class="flex items-center gap-3 text-ui-xs text-text-muted tabular-nums shrink-0">
+                    <span class="px-1.5 py-0.5 rounded-[4px] bg-canvas border border-border font-mono">llm</span>
+                    <span>信心 0.86</span>
+                    <button type="button" class="text-danger hover:underline">撤銷</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Column: 3-Engine Parallel Diff (~40%) -->
+        <section class="bg-surface flex flex-col min-h-0" aria-label="三引擎原文對照">
+          <div class="px-3.5 py-2.5 border-b border-border bg-surface flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="font-headline text-ui-sm font-semibold text-text-main">引擎原文對照</span>
+              <span class="text-ui-xs text-text-muted">cohere · breeze · qwen3</span>
+            </div>
+            <label class="inline-flex items-center gap-1.5 text-ui-xs text-text-muted cursor-pointer">
+              <input type="checkbox" checked class="rounded border-border bg-canvas text-primary focus:ring-primary w-3.5 h-3.5">
+              <span>差異標示</span>
+            </label>
+          </div>
+
+          <div class="flex-1 min-h-0 grid grid-cols-3 divide-x divide-border">
+            <!-- Engine 1: cohere -->
+            <div class="flex flex-col min-h-0 bg-canvas">
+              <div class="px-2.5 py-2 border-b border-border bg-surface-elevated flex items-center justify-between gap-1">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="font-mono text-ui-xs font-semibold text-text-main">cohere</span>
+                  <span class="px-1 py-0.5 rounded bg-canvas text-text-muted border border-border text-[10px] font-mono tabular-nums">基準</span>
+                </div>
+                <button type="button" class="px-1.5 py-0.5 rounded-[4px] border border-border bg-surface hover:border-primary-accent hover:text-primary-accent text-ui-xs font-medium shrink-0">帶入整段</button>
+              </div>
+              <div class="flex-1 overflow-y-auto p-2.5 font-mono text-mono-sm text-text-main">
+                各位早，今天資安週會我先報告本週針對總部內網導入<span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">零新任</span>架構的進度。目前研發網段已經完成身分驗證閘道器切換，接下來會把所有公務筆電的 <span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">E D R</span> 代理程式版本統一升到 7.4，並同步調整 <span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">SOC 高進分流</span>規則，避免低風險的掃描事件持續洗版值班工程師的儀表板。
+              </div>
+            </div>
+
+            <!-- Engine 2: breeze -->
+            <div class="flex flex-col min-h-0 bg-canvas">
+              <div class="px-2.5 py-2 border-b border-border bg-surface-elevated flex items-center justify-between gap-1">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="font-mono text-ui-xs font-semibold text-text-main">breeze</span>
+                  <span class="px-1 py-0.5 rounded bg-success-soft text-success text-[10px] font-mono">本機</span>
+                </div>
+                <button type="button" class="px-1.5 py-0.5 rounded-[4px] border border-border bg-surface hover:border-primary-accent hover:text-primary-accent text-ui-xs font-medium shrink-0">帶入整段</button>
+              </div>
+              <div class="flex-1 overflow-y-auto p-2.5 font-mono text-mono-sm text-text-main">
+                各位早，今天資安週會我先報告本週針對總部內網導入<span class="bg-diff-add-bg text-diff-add-text px-0.5 rounded-[2px]">零信任</span>架構的進度。目前研發網段已經完成<span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">身份驗證閘道</span>切換，接下來會把所有公務筆電的 <span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">一低阿</span> 代理程式版本統一升到 7.4，並同步調整 <span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">S.O.C. 告警分流</span>規則，避免低風險的掃描事件持續洗版值班工程師的儀表板。
+              </div>
+            </div>
+
+            <!-- Engine 3: qwen3 -->
+            <div class="flex flex-col min-h-0 bg-canvas">
+              <div class="px-2.5 py-2 border-b border-border bg-surface-elevated flex items-center justify-between gap-1">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="font-mono text-ui-xs font-semibold text-text-main">qwen3</span>
+                  <span class="px-1 py-0.5 rounded bg-success-soft text-success text-[10px] font-mono">本機</span>
+                </div>
+                <button type="button" class="px-1.5 py-0.5 rounded-[4px] border border-border bg-surface hover:border-primary-accent hover:text-primary-accent text-ui-xs font-medium shrink-0">帶入整段</button>
+              </div>
+              <div class="flex-1 overflow-y-auto p-2.5 font-mono text-mono-sm text-text-main">
+                各位早，今天資安週會我先報告本週針對總部內網導入<span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">零新任</span>架構的進度。目前研發網段已經完成身分驗證閘道器切換，接下來會把所有公務筆電的 <span class="bg-diff-add-bg text-diff-add-text px-0.5 rounded-[2px]">EDR</span> 代理程式版本統一升到 7.4，並同步調整 <span class="bg-diff-add-bg text-diff-add-text px-0.5 rounded-[2px]">SOC 告警分流</span>規則，避免低風險的掃描事件持續洗版值班工程師的<span class="bg-diff-del-bg text-diff-del-text px-0.5 rounded-[2px]">儀表版</span>。
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Bottom Keyboard Shortcut Bar -->
+      <footer class="h-8 shrink-0 bg-surface border-t border-border px-4 flex items-center justify-between text-ui-xs text-text-muted">
+        <div class="flex items-center gap-4">
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">J</kbd>
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">K</kbd>
+            <span>上／下一段</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">⌘↵</kbd>
+            <span>標記完成並下一段</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">1</kbd>
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">2</kbd>
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">3</kbd>
+            <span>帶入引擎原文</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">?</kbd>
+            <span>快捷鍵說明</span>
+          </span>
+        </div>
+        <div class="tabular-nums">05 逐段審閱 · 自動儲存於 09:42:18</div>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

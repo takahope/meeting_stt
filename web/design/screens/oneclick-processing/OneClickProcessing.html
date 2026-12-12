@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>11 處理中 — 會議記錄</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../design-systems/final/tailwind.config.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-text-main font-ui text-ui-md antialiased selection:bg-primary-soft selection:text-primary-accent">
+  <div class="min-h-screen flex flex-col bg-canvas">
+    <!-- Top Header -->
+    <header class="h-14 shrink-0 bg-surface border-b border-border px-8 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <a href="#" class="text-text-muted hover:text-text-main flex items-center gap-1 text-ui-sm">
+          <span class="material-symbols-outlined text-[16px]">arrow_back</span>
+          <span>會議記錄</span>
+        </a>
+      </div>
+      <div class="flex items-center gap-4">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-primary-soft border border-primary/30 text-ui-sm text-primary-accent">
+          <span class="w-2 h-2 rounded-full bg-primary-accent animate-pulse"></span>
+          <span>處理中</span>
+        </div>
+        <a href="#" class="h-9 px-3.5 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">tune</span>
+          <span>工作台</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- Centered Processing Card -->
+    <main class="flex-1 px-8 py-12 flex items-center justify-center">
+      <div class="w-full max-w-[840px] flex flex-col gap-6">
+        <!-- Meeting Title & Duration -->
+        <div class="flex items-end justify-between">
+          <div class="flex flex-col gap-1">
+            <span class="text-ui-sm text-text-muted">正在處理會議錄音</span>
+            <h1 class="font-headline text-page-title text-text-main">12 月資安週會</h1>
+          </div>
+          <div class="flex items-center gap-5 text-ui-sm text-text-muted tabular-nums">
+            <span>錄音長度 <strong class="font-mono text-text-main">01:12:30</strong></span>
+            <span>已經過時間 <strong class="font-mono text-primary-accent">08:42</strong></span>
+          </div>
+        </div>
+
+        <!-- Horizontal Stepper Card -->
+        <section class="rounded-lg bg-surface border border-border p-6 flex flex-col gap-6" aria-label="處理步驟">
+          <div class="grid grid-cols-5 gap-3">
+            <!-- Step 1: Done -->
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-success-soft text-success border border-success/40 flex items-center justify-center text-ui-xs font-semibold">✓</span>
+                <div class="flex-1 h-0.5 bg-success"></div>
+              </div>
+              <span class="text-ui-sm font-medium text-text-main">轉錄</span>
+              <span class="text-ui-xs text-success">已完成</span>
+            </div>
+
+            <!-- Step 2: Done -->
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-success-soft text-success border border-success/40 flex items-center justify-center text-ui-xs font-semibold">✓</span>
+                <div class="flex-1 h-0.5 bg-primary-accent"></div>
+              </div>
+              <span class="text-ui-sm font-medium text-text-main">說話者辨識</span>
+              <span class="text-ui-xs text-success">已完成</span>
+            </div>
+
+            <!-- Step 3: Active -->
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-primary-soft text-primary-accent border border-primary-accent flex items-center justify-center">
+                  <span class="w-2 h-2 rounded-full bg-primary-accent animate-pulse"></span>
+                </span>
+                <div class="flex-1 h-0.5 bg-border"></div>
+              </div>
+              <span class="text-ui-sm font-semibold text-primary-accent">融合校正</span>
+              <span class="text-ui-xs text-primary-accent tabular-nums">進行中 · 12/40 批</span>
+            </div>
+
+            <!-- Step 4: Pending -->
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-canvas text-text-muted border border-border flex items-center justify-center text-ui-xs font-mono">4</span>
+                <div class="flex-1 h-0.5 bg-border"></div>
+              </div>
+              <span class="text-ui-sm text-text-muted">會議總結</span>
+              <span class="text-ui-xs text-text-muted">等待中</span>
+            </div>
+
+            <!-- Step 5: Pending -->
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-canvas text-text-muted border border-border flex items-center justify-center text-ui-xs font-mono">5</span>
+              </div>
+              <span class="text-ui-sm text-text-muted">匯出</span>
+              <span class="text-ui-xs text-text-muted">等待中</span>
+            </div>
+          </div>
+
+          <!-- Progress Bar -->
+          <div class="flex flex-col gap-2 pt-2 border-t border-border">
+            <div class="flex items-center justify-between text-ui-sm tabular-nums">
+              <span class="text-text-main font-medium">正在使用 qwen4 進行多引擎融合與詞庫校正（12/40 批）</span>
+              <span class="font-mono text-primary-accent font-semibold">30%</span>
+            </div>
+            <div class="w-full h-2.5 bg-canvas rounded-full overflow-hidden border border-border">
+              <div class="h-full bg-primary w-[30%]"></div>
+            </div>
+          </div>
+
+          <!-- Muted Cold-Start Hint Example -->
+          <div class="rounded-md bg-canvas/60 border border-border px-3.5 py-2.5 flex items-center gap-2.5 text-ui-xs text-text-muted">
+            <span class="material-symbols-outlined text-[16px] text-text-muted">hourglass_top</span>
+            <span>狀態提示範例：載入語言模型中（首次約 2–3 分鐘）</span>
+          </div>
+        </section>
+
+        <!-- Safe to Close Note -->
+        <div class="flex items-center justify-center gap-2 text-ui-sm text-text-muted">
+          <span class="material-symbols-outlined text-[16px]">notifications_active</span>
+          <span>可以關閉此分頁，完成時會通知你</span>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
