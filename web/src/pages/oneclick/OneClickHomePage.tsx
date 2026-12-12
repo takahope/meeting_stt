@@ -60,6 +60,8 @@ export function OneClickHomePage() {
   const submittingRef = useRef(false);
 
   const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
+  const [fileDurations, setFileDurations] = useState<Record<string, number | null>>({});
+  const loadingDurationsRef = useRef<Set<string>>(new Set());
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -89,6 +91,53 @@ export function OneClickHomePage() {
     const list = jobsQuery.data?.jobs ?? [];
     setHasActiveJobs(list.some((j) => isJobInProgress(j.job_status)));
   }, [jobsQuery.data]);
+
+  // Read audio duration client-side for newly queued files
+  useEffect(() => {
+    const activeIds = new Set(queuedFiles.map((f) => f.id));
+
+    // Load durations for newly added files
+    for (const item of queuedFiles) {
+      if (loadingDurationsRef.current.has(item.id)) continue;
+      if (item.id in fileDurations) continue;
+      loadingDurationsRef.current.add(item.id);
+      if (typeof URL.createObjectURL !== 'function') {
+        // jsdom / 測試環境不支援 createObjectURL，略過自動偵測音訊長度
+        setFileDurations((prev) => ({ ...prev, [item.id]: null }));
+        continue;
+      }
+      const url = URL.createObjectURL(item.file);
+      const audio = document.createElement('audio');
+      audio.preload = 'metadata';
+      audio.src = url;
+      const id = item.id;
+      const onLoaded = () => {
+        const dur = Number.isFinite(audio.duration) ? Math.floor(audio.duration) : null;
+        setFileDurations((prev) => ({ ...prev, [id]: dur }));
+        URL.revokeObjectURL(url);
+      };
+      const onError = () => {
+        setFileDurations((prev) => ({ ...prev, [id]: null }));
+        URL.revokeObjectURL(url);
+      };
+      audio.addEventListener('loadedmetadata', onLoaded, { once: true });
+      audio.addEventListener('error', onError, { once: true });
+    }
+
+    // Clean up stale entries
+    setFileDurations((prev) => {
+      const hasStale = Object.keys(prev).some((k) => !activeIds.has(k));
+      if (!hasStale) return prev;
+      const next: Record<string, number | null> = {};
+      for (const k of Object.keys(prev)) {
+        if (activeIds.has(k)) next[k] = prev[k];
+      }
+      return next;
+    });
+    for (const k of Array.from(loadingDurationsRef.current)) {
+      if (!activeIds.has(k)) loadingDurationsRef.current.delete(k);
+    }
+  }, [queuedFiles]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addFiles = (incoming: FileList | File[]) => {
     if (isRed || submitting) return;
@@ -316,6 +365,9 @@ export function OneClickHomePage() {
                         </div>
                         <div className="text-ui-xs text-text-muted tabular-nums">
                           {formatFileSize(item.file.size)}
+                          {fileDurations[item.id] != null
+                            ? ` · ${formatDuration(fileDurations[item.id])}`
+                            : ''}
                         </div>
                       </div>
                     </div>

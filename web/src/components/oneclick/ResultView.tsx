@@ -1,19 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
-import { useToast } from '../../context/ToastContext';
 import { Button } from '../ui/Button';
 import { MarkdownContent } from '../ui/MarkdownContent';
 import { Spinner } from '../ui/Spinner';
-import { StatusBadge } from '../ui/StatusBadge';
 import {
-  downloadJobFile,
   extractSpeakerLabelsFromTranscript,
+  extractStartTime,
   formatCreatedAt,
   formatDuration,
-  getJobDisplayName,
   parseSpeakersFromParams,
   parseTranscriptBlocks,
   type JobOut,
@@ -23,20 +19,9 @@ interface ResultViewProps {
   job: JobOut;
 }
 
-type DownloadKind = 'transcript_docx' | 'transcript' | 'srt';
-
-const DOWNLOAD_ITEMS: Array<{ kind: DownloadKind; label: string; suffix: string }> = [
-  { kind: 'transcript_docx', label: 'Word (.docx)', suffix: '_transcript.docx' },
-  { kind: 'transcript', label: 'Markdown', suffix: '_transcript.md' },
-  { kind: 'srt', label: 'SRT', suffix: '.srt' },
-];
-
-
 export function ResultView({ job }: ResultViewProps) {
   const queryClient = useQueryClient();
-  const { pushToast } = useToast();
   const [activeTab, setActiveTab] = useState<'transcript' | 'srt'>('transcript');
-  const [downloadingKind, setDownloadingKind] = useState<DownloadKind | null>(null);
   const [speakerDrafts, setSpeakerDrafts] = useState<Record<string, string>>({});
   const [speakerError, setSpeakerError] = useState<string | null>(null);
   const [speakerSavedMessage, setSpeakerSavedMessage] = useState<string | null>(null);
@@ -188,21 +173,6 @@ export function ResultView({ job }: ResultViewProps) {
     },
   });
 
-  const handleDownload = async (kind: DownloadKind, suffix: string) => {
-    if (downloadingKind) return;
-    setDownloadingKind(kind);
-    try {
-      const baseStem = job.output_stem || getJobDisplayName(job) || job.job_id;
-      await downloadJobFile(job.job_id, kind, `${baseStem}${suffix}`);
-    } catch (err) {
-      const detail = err instanceof ApiError ? err.detail : '下載失敗，請稍後再試';
-      pushToast({ variant: 'error', title: detail });
-    } finally {
-      setDownloadingKind(null);
-    }
-  };
-
-  const titleName = getJobDisplayName(job);
   const transcriptBlocks = useMemo(
     () => (transcriptQuery.data ? parseTranscriptBlocks(transcriptQuery.data) : []),
     [transcriptQuery.data],
@@ -230,42 +200,6 @@ export function ResultView({ job }: ResultViewProps) {
   return (
     <div className="px-8 py-6">
       <div className="max-w-[1080px] mx-auto flex flex-col gap-6">
-        {/* 頁首與下載列 */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-border">
-          <div className="flex items-center gap-3 min-w-0">
-            <Link
-              to="/"
-              className="text-text-muted hover:text-text-main inline-flex items-center gap-1 text-ui-sm shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              <span>會議轉錄</span>
-            </Link>
-            <span className="text-border" aria-hidden="true">
-              /
-            </span>
-            <h1 className="font-headline text-ui-title text-text-main truncate">{titleName}</h1>
-            <StatusBadge status={job.job_status} />
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {DOWNLOAD_ITEMS.map((item) => {
-              const enabled = availableSet.has(item.kind);
-              return (
-                <Button
-                  key={item.kind}
-                  variant="secondary"
-                  size="md"
-                  disabled={!enabled || downloadingKind !== null}
-                  onClick={() => void handleDownload(item.kind, item.suffix)}
-                >
-                  <Download className="w-4 h-4" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-
         {/* 會議總結 */}
         <section
           className="rounded-lg bg-surface border border-border p-6 flex flex-col gap-4"
@@ -345,8 +279,9 @@ export function ResultView({ job }: ResultViewProps) {
                       <div key={idx} className="py-3.5 first:pt-0 last:pb-0 flex flex-col gap-1">
                         <div className="flex items-center gap-2.5 text-ui-xs">
                           <span className="font-semibold text-primary-accent">{block.speaker}</span>
+                          {/* 設計稿只顯示開始時間 */}
                           <span className="font-mono text-text-muted tabular-nums">
-                            {block.timeRange}
+                            {extractStartTime(block.timeRange)}
                           </span>
                         </div>
                         <p className="text-text-main leading-relaxed whitespace-pre-wrap">

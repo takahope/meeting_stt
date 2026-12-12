@@ -1,6 +1,5 @@
-import { AlertCircle, ArrowLeft, Bell, Check, Hourglass, RotateCcw } from 'lucide-react';
+import { AlertCircle, Bell, Check, Hourglass, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Button } from '../ui/Button';
 import { StatusBadge } from '../ui/StatusBadge';
 import {
@@ -59,26 +58,25 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
   const isQueued = job.job_status === 'queued' || job.job_status === 'pending';
 
   return (
-    <div className="px-8 py-10">
-      <div className="w-full max-w-[840px] mx-auto flex flex-col gap-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex flex-col gap-1.5 min-w-0">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1 text-ui-sm text-text-muted hover:text-text-main w-fit"
-            >
-              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              <span>會議轉錄</span>
-            </Link>
+    /* flex-1 so the flex-col main can fill its height; items-center+justify-center for vertical centring */
+    <div className="flex-1 flex items-center justify-center px-8 py-12">
+      <div className="w-full max-w-[840px] flex flex-col gap-6">
+        {/* 眉標與標題 */}
+        <div className="flex items-end justify-between">
+          <div className="flex flex-col gap-1">
+            {!isFailed ? (
+              <span className="text-ui-sm text-text-muted">正在處理會議錄音</span>
+            ) : null}
             <div className="flex items-center gap-3 flex-wrap">
-              <h1 className="font-headline text-page-title text-text-main truncate">{titleName}</h1>
-              <StatusBadge status={job.job_status} />
+              <h1 className="font-headline text-page-title text-text-main">{titleName}</h1>
+              {isFailed ? <StatusBadge status={job.job_status} /> : null}
             </div>
           </div>
 
           <div className="flex items-center gap-5 text-ui-sm text-text-muted tabular-nums">
             <span>
-              錄音長度 <strong className="font-mono text-text-main">{formatDuration(job.audio_duration_sec)}</strong>
+              錄音長度{' '}
+              <strong className="font-mono text-text-main">{formatDuration(job.audio_duration_sec)}</strong>
             </span>
             <span>
               已經過時間{' '}
@@ -238,11 +236,11 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
             </div>
           ) : null}
 
-          {/* 模型冷啟動提示 */}
+          {/* 模型冷啟動提示 — 設計稿為低調灰色樣式 */}
           {job.llm_loading && inProgress ? (
             <div
               role="status"
-              className="rounded-md bg-amber-bg/40 border border-amber-line/40 px-3.5 py-2.5 flex items-center gap-2.5 text-ui-xs text-amber-text"
+              className="rounded-md bg-canvas/60 border border-border px-3.5 py-2.5 flex items-center gap-2.5 text-ui-xs text-text-muted"
             >
               <Hourglass className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>載入語言模型中（首次約 2–3 分鐘）</span>

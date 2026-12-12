@@ -209,6 +209,12 @@ export function parseTranscriptBlocks(markdown: string): TranscriptBlock[] {
   return blocks;
 }
 
+export function extractStartTime(timeRange: string): string {
+  // timeRange: "00:03:51,000 - 00:08:12,000"  → "00:03:51"
+  const match = /^(\d{2}:\d{2}:\d{2})/.exec(timeRange);
+  return match ? match[1] : timeRange;
+}
+
 const SPEAKER_LABEL_RE = /\bSPEAKER_\d+\b/g;
 
 export function extractSpeakerLabelsFromTranscript(markdown: string): string[] {
