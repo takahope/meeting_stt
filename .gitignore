@@ -40,6 +40,7 @@ dist/
 
 # Frontend
 web/dist/
+web/*.tsbuildinfo
 web/node_modules/
 web/test-results/
 web/playwright-report/
