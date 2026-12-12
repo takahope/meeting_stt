@@ -491,7 +491,7 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `GET` | `/api/v1/jobs/{job_id}` | 查詢單筆任務狀態與 `available_files`（不含逐字稿／定稿內容；含 `result_summary`、`error_message`、`started_at`、`finished_at`、`warnings`、`request_params`） |
 | `POST` | `/api/v1/jobs/{job_id}/rerun` | 以相同參數重新排隊建立新任務（回傳 202；404 任務不存在，409 仍在等待中或無建單參數） |
 | `GET` | `/api/v1/jobs/{job_id}/files/{kind}` | 白名單產物線上預覽（預設 `inline`）或下載（`?download=true`）；`kind` 限 `srt`、`transcript`、`ensemble_report`、`summary`、`raw_asr`、`transcript_docx`、`ensemble_report_docx`、`summary_docx` |
-| `GET` | `/api/v1/jobs/{job_id}/segments` | 逐段檢視各引擎原文（轉繁體）、LLM 校正稿與套用修正 |
+| `GET` | `/api/v1/jobs/{job_id}/segments` | 逐段檢視各引擎原文（轉繁體）、LLM 校正稿與套用修正；每段附 `start`、`end`、`speaker`、`display_name` |
 | `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習 |
 | `POST` | `/api/v1/jobs/{job_id}/eval` | 貼上正確稿執行唯讀評測（回傳各階段 CER、標準詞命中率、漏詞與規則誤改，不寫入磁碟或詞庫） |
 | `POST` | `/api/v1/jobs/{job_id}/learn-reference` | 貼上正確稿（可選 `terms_only`）從各引擎初稿挖掘既有標準詞的誤聽別名 |
@@ -504,6 +504,9 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `DELETE` | `/api/v1/glossary/aliases/{alias_id}` | 單筆駁回並刪除誤聽別名 |
 | `PATCH` | `/api/v1/glossary/terms/{term_id}/status` | 變更標準詞狀態（`active` / `candidate` / `deprecated`，已廢棄不可復原） |
 | `POST` | `/api/v1/glossary/revoke` | 依 `created_by`、`since`、`source` 批次撤銷誤聽別名（支援 `dry_run=true` 試算預覽） |
+| `GET` | `/api/v1/settings/llm` | 讀取隱私模式、預設 LLM、具名連線設定檔（`locality` 為覆寫值，`effective_locality` 為實際生效值；金鑰只回遮罩）與範本 |
+| `PUT` | `/api/v1/settings/llm` | 原子寫入 LLM 設定（保留其他設定；`api_key` 省略＝不變、`""`＝刪除；設定檔無法解析時回 409 不覆寫） |
+| `POST` | `/api/v1/settings/llm/test` | 測試連線（已存設定檔 `{name}` 或草稿 `{base_url, model?, api_key?}`），回傳可用模型與延遲 |
 
 ---
 

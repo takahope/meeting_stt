@@ -1,13 +1,13 @@
-"""HTTP 審閱 API（Ticket 15 + Review API v2 + Ticket 30 非同步佇列）。
+"""HTTP 審閱 API（Ticket 15 + Review API v2 + Ticket 28 設定 API + Ticket 29 segments 時間說話者 + Ticket 30 非同步佇列）。
 
-提供以下 19 個端點（18 個 ``/api/v1`` 端點 + ``/health``）：
+提供以下 22 個端點（21 個 ``/api/v1`` 端點 + ``/health``）：
 - ``GET    /health``                                      健康檢查（免認證）
 - ``POST   /api/v1/jobs``                                 上傳 raw_asr.json 建立任務（非同步，回傳 202）
 - ``GET    /api/v1/jobs``                                 查詢歷史轉錄任務列表
 - ``GET    /api/v1/jobs/{job_id}``                        查詢單筆任務狀態與產物清單
 - ``POST   /api/v1/jobs/{job_id}/rerun``                  以相同參數重新排隊建立新任務（回傳 202）
 - ``GET    /api/v1/jobs/{job_id}/files/{kind}``           預覽或下載任務白名單產物
-- ``GET    /api/v1/jobs/{job_id}/segments``               逐段原文、校正稿與套用修正
+- ``GET    /api/v1/jobs/{job_id}/segments``               逐段原文、校正稿、時間戳記與說話者（Ticket 29）
 - ``PUT    /api/v1/jobs/{job_id}/final``                  送出人工定稿，觸發軌道 B 學習
 - ``POST   /api/v1/jobs/{job_id}/eval``                   貼上正確稿執行唯讀評測
 - ``POST   /api/v1/jobs/{job_id}/learn-reference``        貼上正確稿挖掘既有標準詞誤聽別名
@@ -20,6 +20,9 @@
 - ``DELETE /api/v1/glossary/aliases/{alias_id}``          單筆駁回並刪除誤聽別名
 - ``PATCH  /api/v1/glossary/terms/{term_id}/status``      變更標準詞狀態
 - ``POST   /api/v1/glossary/revoke``                      依條件批次撤銷誤聽別名
+- ``GET    /api/v1/settings/llm``                         讀取 LLM 設定（Ticket 28）
+- ``PUT    /api/v1/settings/llm``                         寫入 LLM 設定（Ticket 28）
+- ``POST   /api/v1/settings/llm/test``                    測試 LLM 連線（Ticket 28）
 
 選填 Bearer 認證：非 loopback ``--host`` 時必設 ``SERVICE_API_KEY``。
 所有做阻塞性 I/O 的端點均使用同步 ``def``（FastAPI 放到 threadpool）。
@@ -58,6 +61,7 @@ def create_app(
     cors_origins: list[str] | None = None,
     static_dir: Path | None = None,
     job_executor: Callable[[Callable[[], None]], None] | None = None,
+    secrets_path: Path | None = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -73,6 +77,7 @@ def create_app(
         static_dir:    選填打包後的前端靜態資源目錄（支援單頁應用路由回退）。
         job_executor:  選填任務執行器，主要供測試注入同步執行；``None`` 時使用背景 worker 執行緒。
                        介面：``executor(task: Callable[[], None]) -> None``。
+        secrets_path:  選填 secrets 檔路徑（TOML），供測試注入，不碰使用者家目錄。
 
     Returns:
         FastAPI 應用實例。
@@ -425,6 +430,11 @@ def create_app(
         engine_texts: dict[str, str | None]
         llm_corrected_text: str | None = None
         applied_corrections: list[AppliedCorrectionOut]
+        # Ticket 29：時間戳記與說話者資訊（raw_asr 無法讀取時為 null）
+        start: float | None = None
+        end: float | None = None
+        speaker: str | None = None
+        display_name: str | None = None
 
     class JobSegmentsResponse(BaseModel):
         """任務逐段審閱資料回應模型。"""
@@ -1125,9 +1135,10 @@ def create_app(
                 "confidence": c.get("confidence", 0.0),
             })
 
-        # 讀取 raw_asr.json 取得各引擎原文
+        # 讀取 raw_asr.json 取得各引擎原文、時間戳記與說話者
         raw_asr_path = record.get("raw_asr_path")
         engine_texts_by_seg: dict[str, dict[str, str | None]] = {}
+        timing_by_seg: dict[str, tuple[float, float, str]] = {}  # sid → (start, end, speaker)
         if raw_asr_path:
             try:
                 raw_asr = read_raw_asr(Path(raw_asr_path))
@@ -1137,7 +1148,21 @@ def create_app(
                         engine: (r.text if not r.error else None)
                         for engine, r in seg.results.items()
                     }
+                    timing_by_seg[sid] = (seg.start, seg.end, seg.speaker)
             except (RawAsrValidationError, Exception):
+                pass
+
+        # 解析 speakers 對應（來自 request_params.speakers）
+        from pipeline.speakers import parse_display_names  # noqa: PLC0415
+        display_names: dict[str, str] = {}
+        req_params_raw = record.get("request_params")
+        if req_params_raw:
+            try:
+                req_params = json.loads(req_params_raw) if isinstance(req_params_raw, str) else req_params_raw
+                speakers_str = req_params.get("speakers") if isinstance(req_params, dict) else None
+                if speakers_str:
+                    display_names = parse_display_names(speakers_str)
+            except Exception:
                 pass
 
         # 彙整各 segment
@@ -1147,6 +1172,11 @@ def create_app(
         )
         segments_out: list[JobSegmentOut] = []
         for sid in all_seg_ids:
+            timing = timing_by_seg.get(sid)
+            start_val: float | None = timing[0] if timing else None
+            end_val: float | None = timing[1] if timing else None
+            speaker_val: str | None = timing[2] if timing else None
+            dname: str | None = display_names.get(speaker_val) if speaker_val else None
             segments_out.append(
                 JobSegmentOut(
                     segment_id=int(sid) if sid.isdigit() else sid,
@@ -1155,6 +1185,10 @@ def create_app(
                     applied_corrections=[
                         AppliedCorrectionOut(**c) for c in corr_by_seg.get(sid, [])
                     ],
+                    start=start_val,
+                    end=end_val,
+                    speaker=speaker_val,
+                    display_name=dname,
                 )
             )
 
@@ -1750,6 +1784,439 @@ def create_app(
             return JobLearnReferenceResponse.model_validate(report.to_json())
         finally:
             _close_quietly(g_repo, j_repo)
+
+    # ── 設定 API Pydantic 模型 ────────────────────────────────────────────────
+
+    class ProviderOut(BaseModel):
+        """已存的 LLM Provider 設定檔摘要（不含明文金鑰）。"""
+
+        name: str
+        kind: str
+        base_url: str
+        model: str = "default"
+        api_key_env: str | None = None
+        locality: str | None = Field(
+            None, description="設定檔中明確指定的 locality 覆寫值；null 表示依 base_url 主機判定"
+        )
+        effective_locality: str = Field(..., description="實際生效的 locality：'local' | 'cloud'")
+        api_key_set: bool
+        api_key_masked: str | None = None
+
+    class SettingsPresetOut(BaseModel):
+        """本機 LLM server 範本。"""
+
+        id: str
+        label: str
+        base_url: str
+
+    class SettingsLlmResponse(BaseModel):
+        """GET/PUT /api/v1/settings/llm 回應模型。"""
+
+        privacy: str | None = None
+        llm: str | None = None
+        correction_llm: str | None = None
+        summary_llm: str | None = None
+        providers: list[ProviderOut] = Field(default_factory=list)
+        config_path: str | None = None
+        presets: list[SettingsPresetOut] = Field(default_factory=list)
+
+    class PutProviderIn(BaseModel):
+        """PUT 請求中單一 Provider 的可編輯欄位。"""
+
+        name: str
+        kind: str = "openai-compat"
+        base_url: str
+        model: str = "default"
+        api_key_env: str | None = None
+        locality: str | None = None
+        api_key: str | None = Field(None, description="省略=不變、空字串=刪除、值=更新")
+
+    class PutSettingsLlmRequest(BaseModel):
+        """PUT /api/v1/settings/llm 請求模型。"""
+
+        privacy: str | None = None
+        llm: str | None = None
+        correction_llm: str | None = None
+        summary_llm: str | None = None
+        providers: list[PutProviderIn] = Field(default_factory=list)
+
+    class TestConnectionRequest(BaseModel):
+        """POST /api/v1/settings/llm/test 請求模型。"""
+
+        name: str | None = Field(None, description="已存的設定檔名稱")
+        base_url: str | None = Field(None, description="草稿 base_url")
+        model: str | None = Field(None, description="草稿模型名稱")
+        api_key: str | None = Field(None, description="草稿 API 金鑰")
+
+    class TestConnectionResponse(BaseModel):
+        """POST /api/v1/settings/llm/test 回應模型。"""
+
+        ok: bool
+        models: list[str] = Field(default_factory=list)
+        latency_ms: float = 0.0
+        locality: str = "local"
+        error: str | None = None
+
+    # ── 設定 API 輔助函式 ─────────────────────────────────────────────────────
+
+    _SETTINGS_PRESETS: list[dict[str, str]] = [
+        {"id": "lmstudio", "label": "LM Studio", "base_url": "http://localhost:1234/v1"},
+        {"id": "vllm", "label": "vLLM", "base_url": "http://localhost:8000/v1"},
+        {"id": "litellm", "label": "LiteLLM", "base_url": "http://localhost:4000/v1"},
+        {"id": "ollama", "label": "Ollama", "base_url": "http://localhost:11434/v1"},
+    ]
+
+    _DEFAULT_CONFIG_WRITE_PATH = Path.home() / ".config" / "meeting-stt" / "config.toml"
+
+    def _effective_config_write_path() -> Path:
+        """回傳設定檔寫入目標路徑。"""
+        return config_path or _DEFAULT_CONFIG_WRITE_PATH
+
+    def _get_provider_key(profile_name: str) -> str | None:
+        """依優先序取得 Provider 的 API 金鑰（環境變數 → secrets 檔）。"""
+        from pipeline.config import ProviderProfile, _parse_providers  # noqa: PLC0415
+        from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
+
+        # 先嘗試從設定檔讀取 api_key_env
+        cfg = _resolve_config()
+        prof = getattr(cfg, "providers", {}).get(profile_name)
+        if prof is not None and prof.api_key_env:
+            env_val = os.environ.get(prof.api_key_env) or None
+            if env_val:
+                return env_val
+        return read_api_key(profile_name, secrets_path=secrets_path)
+
+    def _build_provider_out(name: str) -> ProviderOut:
+        """將設定檔中的 Provider 轉換為 ProviderOut。"""
+        from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
+        from pipeline.llm.secrets import mask_api_key, read_api_key  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        prof = getattr(cfg, "providers", {}).get(name)
+        if prof is None:
+            raise KeyError(name)
+
+        # 有效 locality（覆寫值與推算值分開回傳，避免前端原樣回寫時把推算值固化為覆寫）
+        if prof.locality is not None:
+            effective_locality = prof.locality
+        else:
+            effective_locality = "local" if _is_local_host(prof.base_url) else "cloud"
+
+        # api_key_set：先查 api_key_env 環境變數，再查 secrets 檔
+        api_key_val: str | None = None
+        if prof.api_key_env:
+            api_key_val = os.environ.get(prof.api_key_env) or None
+        if not api_key_val:
+            api_key_val = read_api_key(name, secrets_path=secrets_path)
+
+        api_key_set = bool(api_key_val)
+        api_key_masked = mask_api_key(api_key_val) if api_key_val else None
+
+        return ProviderOut(
+            name=name,
+            kind=prof.kind,
+            base_url=prof.base_url,
+            model=prof.model,
+            api_key_env=prof.api_key_env,
+            locality=prof.locality,
+            effective_locality=effective_locality,
+            api_key_set=api_key_set,
+            api_key_masked=api_key_masked,
+        )
+
+    def _build_settings_response() -> SettingsLlmResponse:
+        """以當前設定檔建立 SettingsLlmResponse。"""
+        cfg = _resolve_config()
+        providers_out = [
+            _build_provider_out(name) for name in getattr(cfg, "providers", {})
+        ]
+        write_path = _effective_config_write_path()
+        return SettingsLlmResponse(
+            privacy=getattr(cfg, "privacy", None),
+            llm=getattr(cfg, "llm", None),
+            correction_llm=getattr(cfg, "correction_llm", None),
+            summary_llm=getattr(cfg, "summary_llm", None),
+            providers=providers_out,
+            config_path=str(write_path),
+            presets=[SettingsPresetOut(**p) for p in _SETTINGS_PRESETS],
+        )
+
+    # ── GET /api/v1/settings/llm ──────────────────────────────────────────────
+
+    @app.get(
+        "/api/v1/settings/llm",
+        response_model=SettingsLlmResponse,
+    )
+    def get_settings_llm(
+        _auth: None = Depends(_check_auth),
+    ) -> SettingsLlmResponse:
+        """回傳目前的 LLM 設定（Provider 設定檔清單、隱私模式、presets 等）。金鑰只回傳遮罩。"""
+        return _build_settings_response()
+
+    # ── PUT /api/v1/settings/llm ──────────────────────────────────────────────
+
+    @app.put(
+        "/api/v1/settings/llm",
+        response_model=SettingsLlmResponse,
+    )
+    def put_settings_llm(
+        body: PutSettingsLlmRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> SettingsLlmResponse:
+        """原子寫入 LLM 設定（保留未知鍵；providers 移除的一併刪除其 secret）。"""
+        import re as _re  # noqa: PLC0415
+
+        from pipeline.config import _PROVIDER_NAME_RE  # noqa: PLC0415
+        from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+        from pipeline.llm.secrets import delete_api_key, write_api_key  # noqa: PLC0415
+        from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
+
+        # 1. 驗證 provider 名稱
+        for prov in body.providers:
+            if not _PROVIDER_NAME_RE.match(prov.name):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Provider 名稱不合法：{prov.name!r}；僅允許 [a-z0-9_-]，長度 1–32",
+                )
+            if prov.kind != "openai-compat":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"providers.{prov.name}.kind 不支援：{prov.kind!r}；目前只支援 'openai-compat'",
+                )
+
+        # 2. 建立新的 providers 映射（供 parse_provider 驗證使用）
+        from pipeline.config import ProviderProfile  # noqa: PLC0415
+        new_profiles: dict[str, Any] = {}
+        for prov in body.providers:
+            locality_val = prov.locality  # type: ignore[assignment]
+            if locality_val not in (None, "local", "cloud"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"providers.{prov.name}.locality 無效：{locality_val!r}；應為 'local' 或 'cloud'",
+                )
+            new_profiles[prov.name] = ProviderProfile(
+                kind=prov.kind,
+                base_url=prov.base_url,
+                model=prov.model,
+                api_key_env=prov.api_key_env,
+                locality=locality_val,
+            )
+
+        # 3. 驗證 llm/correction_llm/summary_llm 規格
+        for field_label, spec in [
+            ("llm", body.llm),
+            ("correction_llm", body.correction_llm),
+            ("summary_llm", body.summary_llm),
+        ]:
+            if not spec:
+                continue
+            try:
+                p = parse_provider(spec, profiles=new_profiles)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{field_label} 規格不合法：{exc}",
+                ) from exc
+            # 4. local-only 下不能使用雲端 Provider
+            effective_privacy = body.privacy or getattr(_resolve_config(), "privacy", None) or "allow-cloud"
+            if effective_privacy == "local-only" and getattr(p, "locality", None) == "cloud":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"local-only 模式下不能使用雲端 Provider（{field_label}={spec}）",
+                )
+
+        # 5. 讀取現有設定檔，合併
+        write_path = _effective_config_write_path()
+        existing_data: dict[str, Any] = {}
+        if write_path.is_file():
+            try:
+                import tomllib as _tomllib  # noqa: PLC0415
+                with open(write_path, "rb") as f:
+                    existing_data = _tomllib.load(f)
+            except (OSError, ValueError) as exc:
+                # 解析失敗時絕不覆寫，避免整份設定檔被清空
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
+                ) from exc
+
+        # 覆寫可編輯欄位（None 表示清除）
+        for field, value in [
+            ("privacy", body.privacy),
+            ("llm", body.llm),
+            ("correction_llm", body.correction_llm),
+            ("summary_llm", body.summary_llm),
+        ]:
+            if value is not None:
+                existing_data[field] = value
+            elif field in existing_data and value is None and body.model_fields_set and field in body.model_fields_set:
+                # 明確設為 null → 清除
+                existing_data.pop(field, None)
+
+        # 更新 providers 區段
+        new_providers_dict: dict[str, Any] = {}
+        for prov in body.providers:
+            prov_data: dict[str, Any] = {
+                "kind": prov.kind,
+                "base_url": prov.base_url,
+            }
+            if prov.model and prov.model != "default":
+                prov_data["model"] = prov.model
+            if prov.api_key_env:
+                prov_data["api_key_env"] = prov.api_key_env
+            if prov.locality:
+                prov_data["locality"] = prov.locality
+            new_providers_dict[prov.name] = prov_data
+
+        # 刪除從列表移除的 provider 的 secrets
+        old_providers = existing_data.get("providers", {})
+        for removed_name in list(old_providers.keys()):
+            if removed_name not in new_providers_dict:
+                try:
+                    delete_api_key(removed_name, secrets_path=secrets_path)
+                except Exception:
+                    pass
+
+        if new_providers_dict:
+            existing_data["providers"] = new_providers_dict
+        elif "providers" in existing_data:
+            del existing_data["providers"]
+
+        # 6. 原子寫入
+        write_path.parent.mkdir(parents=True, exist_ok=True)
+        toml_str = serialize_toml(existing_data)
+        tmp_p = write_path.with_suffix(".toml.tmp")
+        try:
+            tmp_p.write_text(toml_str, encoding="utf-8")
+            os.replace(str(tmp_p), str(write_path))
+        except Exception as exc:
+            tmp_p.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"設定檔寫入失敗：{exc}") from exc
+
+        # 7. 處理 api_key 欄位
+        for prov in body.providers:
+            if prov.api_key is None:
+                continue  # 省略 → 不變
+            if prov.api_key == "":
+                try:
+                    delete_api_key(prov.name, secrets_path=secrets_path)
+                except Exception:
+                    pass
+            else:
+                write_api_key(prov.name, prov.api_key, secrets_path=secrets_path)
+
+        return _build_settings_response()
+
+    # ── POST /api/v1/settings/llm/test ───────────────────────────────────────
+
+    @app.post(
+        "/api/v1/settings/llm/test",
+        response_model=TestConnectionResponse,
+    )
+    def test_llm_connection(
+        body: TestConnectionRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> TestConnectionResponse:
+        """測試 LLM 連線：呼叫 GET /models 再做一次極短的 chat completion，回傳 ok/models/latency/error。"""
+        import time  # noqa: PLC0415
+        import urllib.error  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+
+        from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
+
+        # 決定 base_url、model、api_key
+        if body.name is not None:
+            # 已存的設定檔
+            cfg = _resolve_config()
+            profiles = getattr(cfg, "providers", {})
+            prof = profiles.get(body.name)
+            if prof is None:
+                return TestConnectionResponse(
+                    ok=False,
+                    error=f"找不到 LLM 設定檔：{body.name!r}",
+                )
+            test_base_url = prof.base_url
+            test_model = prof.model if prof.model != "default" else None
+            test_api_key: str | None = None
+            if prof.api_key_env:
+                test_api_key = os.environ.get(prof.api_key_env) or None
+            if not test_api_key:
+                from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
+                test_api_key = read_api_key(body.name, secrets_path=secrets_path)
+        elif body.base_url is not None:
+            test_base_url = body.base_url.rstrip("/")
+            test_model = body.model or None
+            test_api_key = body.api_key or None
+        else:
+            return TestConnectionResponse(
+                ok=False,
+                error="需提供 name（已存設定檔）或 base_url（草稿）",
+            )
+
+        locality = "local" if _is_local_host(test_base_url) else "cloud"
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if test_api_key:
+            headers["Authorization"] = f"Bearer {test_api_key}"
+
+        _TIMEOUT = 15
+
+        # Step 1: GET /models
+        models_url = test_base_url.rstrip("/") + "/models"
+        t0 = time.monotonic()
+        try:
+            req = urllib.request.Request(models_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+                raw = resp.read()
+            models_data = json.loads(raw)
+            models_list: list[str] = [
+                m["id"] for m in models_data.get("data", []) if isinstance(m.get("id"), str)
+            ]
+        except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError) as exc:
+            latency_ms = (time.monotonic() - t0) * 1000
+            return TestConnectionResponse(
+                ok=False,
+                models=[],
+                latency_ms=latency_ms,
+                locality=locality,
+                error=f"無法取得模型列表：{exc}",
+            )
+
+        # 決定使用的模型
+        use_model = test_model or (models_list[0] if models_list else "default")
+
+        # Step 2: chat completion（max_tokens 極小）
+        payload = json.dumps({
+            "model": use_model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+        }).encode("utf-8")
+        chat_headers = {**headers, "Content-Type": "application/json"}
+        chat_url = test_base_url.rstrip("/") + "/chat/completions"
+        try:
+            chat_req = urllib.request.Request(
+                chat_url, data=payload, headers=chat_headers, method="POST"
+            )
+            with urllib.request.urlopen(chat_req, timeout=_TIMEOUT) as chat_resp:
+                chat_resp.read()  # 讀掉 body，不解析
+        except (urllib.error.URLError, OSError) as exc:
+            latency_ms = (time.monotonic() - t0) * 1000
+            return TestConnectionResponse(
+                ok=False,
+                models=models_list,
+                latency_ms=latency_ms,
+                locality=locality,
+                error=f"chat completion 失敗：{exc}",
+            )
+
+        latency_ms = (time.monotonic() - t0) * 1000
+        return TestConnectionResponse(
+            ok=True,
+            models=models_list,
+            latency_ms=latency_ms,
+            locality=locality,
+            error=None,
+        )
 
     if static_dir is not None:
         static_root = Path(static_dir).resolve()

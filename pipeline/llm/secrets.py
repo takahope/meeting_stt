@@ -115,13 +115,8 @@ def write_api_key(name: str, key: str, *, secrets_path: Path | None = None) -> N
 
 def _escape_toml_string(s: str) -> str:
     """對 TOML 基本字串（雙引號）中的特殊字元進行轉義。"""
-    return (
-        s.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
-    )
+    from pipeline.toml_writer import _escape_toml_string as _shared_escape  # noqa: PLC0415
+    return _shared_escape(s)
 
 
 def _serialize_secrets(data: dict) -> str:
@@ -129,23 +124,62 @@ def _serialize_secrets(data: dict) -> str:
 
     只處理 secrets 檔需要的簡單平坦結構，不依賴第三方 TOML 寫入庫。
     """
-    lines: list[str] = []
-    for section_name, section_data in data.items():
-        if section_name == "providers":
-            for prov_name, prov_data in section_data.items():
-                lines.append(f"[providers.{prov_name}]")
-                for key, value in prov_data.items():
-                    if isinstance(value, str):
-                        lines.append(f'{key} = "{_escape_toml_string(value)}"')
-                    elif isinstance(value, bool):
-                        lines.append(f"{key} = {str(value).lower()}")
-                    elif isinstance(value, (int, float)):
-                        lines.append(f"{key} = {value}")
-                    else:
-                        # 安全後備：以引號包覆
-                        lines.append(f'{key} = "{_escape_toml_string(str(value))}"')
-                lines.append("")
-    return "\n".join(lines)
+    from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
+    return serialize_toml(data)
+
+
+def delete_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
+    """刪除指定 Provider 的 API 金鑰。
+
+    Parameters
+    ----------
+    name:
+        Provider 名稱。
+    secrets_path:
+        secrets 檔路徑（``None`` 時依優先序決定）。
+
+    Returns
+    -------
+    bool
+        ``True`` 表示金鑰存在並已刪除；``False`` 表示金鑰本不存在。
+    """
+    path = _get_secrets_path(secrets_path)
+    existing: dict = {}
+    if path.is_file():
+        try:
+            with open(path, "rb") as f:
+                existing = tomllib.load(f)
+        except Exception:
+            existing = {}
+
+    providers = existing.get("providers", {})
+    if name not in providers or "api_key" not in providers.get(name, {}):
+        return False
+
+    del providers[name]["api_key"]
+    if not providers[name]:
+        del providers[name]
+    if providers:
+        existing["providers"] = providers
+    elif "providers" in existing:
+        del existing["providers"]
+
+    from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
+    toml_str = serialize_toml(existing)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".toml.tmp")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(toml_str)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+    os.replace(str(tmp_path), str(path))
+    return True
 
 
 def mask_api_key(key: str) -> str:

@@ -922,6 +922,28 @@
             "title": "Applied Corrections",
             "type": "array"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
           "engine_texts": {
             "additionalProperties": {
               "anyOf": [
@@ -957,6 +979,28 @@
               }
             ],
             "title": "Segment Id"
+          },
+          "speaker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
           }
         },
         "required": [
@@ -1122,6 +1166,80 @@
         "title": "MissedTermOut",
         "type": "object"
       },
+      "ProviderOut": {
+        "description": "已存的 LLM Provider 設定檔摘要（不含明文金鑰）。",
+        "properties": {
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Env"
+          },
+          "api_key_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Masked"
+          },
+          "api_key_set": {
+            "title": "Api Key Set",
+            "type": "boolean"
+          },
+          "base_url": {
+            "title": "Base Url",
+            "type": "string"
+          },
+          "effective_locality": {
+            "description": "實際生效的 locality：'local' | 'cloud'",
+            "title": "Effective Locality",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "設定檔中明確指定的 locality 覆寫值；null 表示依 base_url 主機判定",
+            "title": "Locality"
+          },
+          "model": {
+            "default": "default",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "base_url",
+          "effective_locality",
+          "api_key_set"
+        ],
+        "title": "ProviderOut",
+        "type": "object"
+      },
       "PutJobFinalRequest": {
         "description": "送出人工定稿請求模型（``transcript`` 或 ``segments`` 二擇一）。",
         "properties": {
@@ -1202,6 +1320,127 @@
           "exit_code"
         ],
         "title": "PutJobFinalResponse",
+        "type": "object"
+      },
+      "PutProviderIn": {
+        "description": "PUT 請求中單一 Provider 的可編輯欄位。",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "省略=不變、空字串=刪除、值=更新",
+            "title": "Api Key"
+          },
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Env"
+          },
+          "base_url": {
+            "title": "Base Url",
+            "type": "string"
+          },
+          "kind": {
+            "default": "openai-compat",
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "model": {
+            "default": "default",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "base_url"
+        ],
+        "title": "PutProviderIn",
+        "type": "object"
+      },
+      "PutSettingsLlmRequest": {
+        "description": "PUT /api/v1/settings/llm 請求模型。",
+        "properties": {
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm"
+          },
+          "privacy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Privacy"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/PutProviderIn"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          }
+        },
+        "title": "PutSettingsLlmRequest",
         "type": "object"
       },
       "RevokeAliasPreviewItem": {
@@ -1359,6 +1598,203 @@
           "context"
         ],
         "title": "RuleOvercorrectionOut",
+        "type": "object"
+      },
+      "SettingsLlmResponse": {
+        "description": "GET/PUT /api/v1/settings/llm 回應模型。",
+        "properties": {
+          "config_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Path"
+          },
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsPresetOut"
+            },
+            "title": "Presets",
+            "type": "array"
+          },
+          "privacy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Privacy"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderOut"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          }
+        },
+        "title": "SettingsLlmResponse",
+        "type": "object"
+      },
+      "SettingsPresetOut": {
+        "description": "本機 LLM server 範本。",
+        "properties": {
+          "base_url": {
+            "title": "Base Url",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "base_url"
+        ],
+        "title": "SettingsPresetOut",
+        "type": "object"
+      },
+      "TestConnectionRequest": {
+        "description": "POST /api/v1/settings/llm/test 請求模型。",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿 API 金鑰",
+            "title": "Api Key"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿 base_url",
+            "title": "Base Url"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿模型名稱",
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已存的設定檔名稱",
+            "title": "Name"
+          }
+        },
+        "title": "TestConnectionRequest",
+        "type": "object"
+      },
+      "TestConnectionResponse": {
+        "description": "POST /api/v1/settings/llm/test 回應模型。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "locality": {
+            "default": "local",
+            "title": "Locality",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "TestConnectionResponse",
         "type": "object"
       },
       "UpdateTermStatusRequest": {
@@ -2657,6 +3093,116 @@
           }
         ],
         "summary": "Get Job Segments"
+      }
+    },
+    "/api/v1/settings/llm": {
+      "get": {
+        "description": "回傳目前的 LLM 設定（Provider 設定檔清單、隱私模式、presets 等）。金鑰只回傳遮罩。",
+        "operationId": "get_settings_llm_api_v1_settings_llm_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsLlmResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Settings Llm"
+      },
+      "put": {
+        "description": "原子寫入 LLM 設定（保留未知鍵；providers 移除的一併刪除其 secret）。",
+        "operationId": "put_settings_llm_api_v1_settings_llm_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSettingsLlmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsLlmResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Settings Llm"
+      }
+    },
+    "/api/v1/settings/llm/test": {
+      "post": {
+        "description": "測試 LLM 連線：呼叫 GET /models 再做一次極短的 chat completion，回傳 ok/models/latency/error。",
+        "operationId": "test_llm_connection_api_v1_settings_llm_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestConnectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Test Llm Connection"
       }
     },
     "/health": {

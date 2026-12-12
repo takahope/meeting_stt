@@ -1,0 +1,614 @@
+"""審閱 API v2 — Ticket 28：設定 API 與測試連線端點測試。
+
+模式：
+- create_app(..., config_path=tmp_toml, secrets_path=tmp_secrets) 注入路徑，不碰使用者家目錄。
+- POST /api/v1/settings/llm/test 用本機假的 OpenAI 相容 HTTP server（http.server + thread）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import tomllib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+def _make_client(tmp_path: Path, config_toml: str = "", *, extra_secrets: str = ""):
+    """建立隔離的 TestClient。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(config_toml, encoding="utf-8")
+
+    sec = tmp_path / "secrets.toml"
+    if extra_secrets:
+        sec.write_text(extra_secrets, encoding="utf-8")
+
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=sec,
+        job_executor=lambda f: f(),
+    )
+    return TestClient(app), cfg, sec
+
+
+# ── GET /api/v1/settings/llm ─────────────────────────────────────────────────
+
+
+def test_get_settings_llm_empty_config(tmp_path: Path) -> None:
+    """空設定檔回傳合理預設值與 presets 清單。"""
+    client, _, _ = _make_client(tmp_path)
+    resp = client.get("/api/v1/settings/llm")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # 必要欄位存在
+    assert "privacy" in data
+    assert "llm" in data
+    assert "correction_llm" in data
+    assert "summary_llm" in data
+    assert "providers" in data
+    assert "config_path" in data
+    assert "presets" in data
+
+    # 空設定時 providers 為空列表
+    assert data["providers"] == []
+
+    # 預設 presets 四個（lmstudio / vllm / litellm / ollama）
+    preset_ids = {p["id"] for p in data["presets"]}
+    assert {"lmstudio", "vllm", "litellm", "ollama"} == preset_ids
+
+    # presets 包含 label 與 base_url
+    for p in data["presets"]:
+        assert "label" in p
+        assert "base_url" in p
+
+
+def test_get_settings_llm_with_provider(tmp_path: Path) -> None:
+    """設定檔含 Provider 時，回傳正確的 locality 與 api_key_set/api_key_masked。"""
+    config_toml = """\
+privacy = "allow-cloud"
+llm = "profile:lmstudio"
+
+[providers.lmstudio]
+kind = "openai-compat"
+base_url = "http://localhost:1234/v1"
+model = "qwen3-14b"
+"""
+    secrets_toml = """\
+[providers.lmstudio]
+api_key = "sk-test-1234567890"
+"""
+    client, _, _ = _make_client(tmp_path, config_toml, extra_secrets=secrets_toml)
+    resp = client.get("/api/v1/settings/llm")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["privacy"] == "allow-cloud"
+    assert data["llm"] == "profile:lmstudio"
+
+    provs = {p["name"]: p for p in data["providers"]}
+    assert "lmstudio" in provs
+    p = provs["lmstudio"]
+
+    assert p["kind"] == "openai-compat"
+    assert p["base_url"] == "http://localhost:1234/v1"
+    assert p["model"] == "qwen3-14b"
+    assert p["locality"] is None  # 未覆寫
+    assert p["effective_locality"] == "local"  # localhost → local
+    assert p["api_key_set"] is True
+    assert p["api_key_masked"] is not None
+    # 明文金鑰不得出現
+    assert "sk-test-1234567890" not in json.dumps(data)
+    # 遮罩格式
+    assert "sk-te" in p["api_key_masked"]
+
+
+def test_get_settings_llm_cloud_provider_locality(tmp_path: Path) -> None:
+    """雲端 base_url 的 Provider locality 為 cloud。"""
+    config_toml = """\
+[providers.openai]
+kind = "openai-compat"
+base_url = "https://api.openai.com/v1"
+"""
+    client, _, _ = _make_client(tmp_path, config_toml)
+    resp = client.get("/api/v1/settings/llm")
+    data = resp.json()
+    provs = {p["name"]: p for p in data["providers"]}
+    assert provs["openai"]["locality"] is None
+    assert provs["openai"]["effective_locality"] == "cloud"
+    assert provs["openai"]["api_key_set"] is False
+    assert provs["openai"]["api_key_masked"] is None
+
+
+def test_get_settings_llm_locality_override(tmp_path: Path) -> None:
+    """locality 覆寫欄位應優先於 base_url 判定。"""
+    config_toml = """\
+[providers.custom]
+kind = "openai-compat"
+base_url = "https://my-remote.server.com/v1"
+locality = "local"
+"""
+    client, _, _ = _make_client(tmp_path, config_toml)
+    resp = client.get("/api/v1/settings/llm")
+    data = resp.json()
+    provs = {p["name"]: p for p in data["providers"]}
+    assert provs["custom"]["locality"] == "local"
+    assert provs["custom"]["effective_locality"] == "local"
+
+
+def test_get_settings_llm_api_key_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """api_key_env 環境變數存在時，api_key_set=True 且 api_key_masked 有值。"""
+    config_toml = """\
+[providers.lmstudio]
+kind = "openai-compat"
+base_url = "http://localhost:1234/v1"
+api_key_env = "MY_LMSTUDIO_KEY"
+"""
+    monkeypatch.setenv("MY_LMSTUDIO_KEY", "env-key-abcdefg")
+    client, _, _ = _make_client(tmp_path, config_toml)
+    resp = client.get("/api/v1/settings/llm")
+    data = resp.json()
+    p = {p["name"]: p for p in data["providers"]}["lmstudio"]
+    assert p["api_key_set"] is True
+    assert p["api_key_masked"] is not None
+    assert "env-key-abcdefg" not in json.dumps(data)
+
+
+# ── PUT /api/v1/settings/llm ─────────────────────────────────────────────────
+
+
+def test_put_settings_llm_writes_config(tmp_path: Path) -> None:
+    """PUT 成功後設定檔應被原子寫入，且 GET 回傳更新後的值。"""
+    client, cfg_path, _ = _make_client(tmp_path)
+
+    body = {
+        "privacy": "allow-cloud",
+        "llm": None,
+        "correction_llm": None,
+        "summary_llm": None,
+        "providers": [
+            {
+                "name": "lmstudio",
+                "kind": "openai-compat",
+                "base_url": "http://localhost:1234/v1",
+                "model": "qwen3-8b",
+            }
+        ],
+    }
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+
+    # 回傳形狀與 GET 相同
+    assert "providers" in data
+    provs = {p["name"]: p for p in data["providers"]}
+    assert "lmstudio" in provs
+    assert provs["lmstudio"]["model"] == "qwen3-8b"
+
+    # 設定檔確實被寫入
+    assert cfg_path.is_file()
+    with open(cfg_path, "rb") as f:
+        saved = tomllib.load(f)
+    assert "lmstudio" in saved.get("providers", {})
+    assert saved["providers"]["lmstudio"]["base_url"] == "http://localhost:1234/v1"
+
+
+def test_put_settings_llm_api_key_set_update_delete(tmp_path: Path) -> None:
+    """PUT providers[].api_key：省略=不變、空字串=刪除、值=更新。"""
+    client, _, secrets_path = _make_client(tmp_path)
+
+    # 1. 寫入金鑰
+    body = {
+        "providers": [
+            {
+                "name": "lmstudio",
+                "kind": "openai-compat",
+                "base_url": "http://localhost:1234/v1",
+                "api_key": "initial-key-12345678",
+            }
+        ]
+    }
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 200
+    prov = {p["name"]: p for p in resp.json()["providers"]}["lmstudio"]
+    assert prov["api_key_set"] is True
+
+    # secrets 檔不含明文金鑰（測試 side effect：只有 masked 存在）
+    sec_text = secrets_path.read_text(encoding="utf-8")
+    assert "initial-key-12345678" in sec_text  # secrets 檔可儲存原文
+
+    # 2. 省略 api_key → 不變
+    body2 = {
+        "providers": [
+            {
+                "name": "lmstudio",
+                "kind": "openai-compat",
+                "base_url": "http://localhost:1234/v1",
+                # api_key 省略
+            }
+        ]
+    }
+    resp2 = client.put("/api/v1/settings/llm", json=body2)
+    assert resp2.status_code == 200
+    prov2 = {p["name"]: p for p in resp2.json()["providers"]}["lmstudio"]
+    assert prov2["api_key_set"] is True  # 金鑰仍然存在
+
+    # 3. 空字串 → 刪除
+    body3 = {
+        "providers": [
+            {
+                "name": "lmstudio",
+                "kind": "openai-compat",
+                "base_url": "http://localhost:1234/v1",
+                "api_key": "",
+            }
+        ]
+    }
+    resp3 = client.put("/api/v1/settings/llm", json=body3)
+    assert resp3.status_code == 200
+    prov3 = {p["name"]: p for p in resp3.json()["providers"]}["lmstudio"]
+    assert prov3["api_key_set"] is False
+
+
+def test_put_settings_llm_removes_provider(tmp_path: Path) -> None:
+    """Provider 從列表移除時應從設定檔刪除。"""
+    config_toml = """\
+[providers.lmstudio]
+kind = "openai-compat"
+base_url = "http://localhost:1234/v1"
+
+[providers.vllm]
+kind = "openai-compat"
+base_url = "http://localhost:8000/v1"
+"""
+    client, cfg_path, _ = _make_client(tmp_path, config_toml)
+
+    # 只保留 vllm，移除 lmstudio
+    body = {
+        "providers": [
+            {
+                "name": "vllm",
+                "kind": "openai-compat",
+                "base_url": "http://localhost:8000/v1",
+            }
+        ]
+    }
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 200
+    provs = {p["name"]: p for p in resp.json()["providers"]}
+    assert "lmstudio" not in provs
+    assert "vllm" in provs
+
+    with open(cfg_path, "rb") as f:
+        saved = tomllib.load(f)
+    assert "lmstudio" not in saved.get("providers", {})
+
+
+def test_put_settings_llm_preserves_unknown_keys(tmp_path: Path) -> None:
+    """PUT 後未知頂層鍵（如 user）應被保留。"""
+    config_toml = """\
+user = "alice"
+glossary_url = "sqlite:///test.db"
+"""
+    client, cfg_path, _ = _make_client(tmp_path, config_toml)
+
+    body = {"privacy": "allow-cloud", "providers": []}
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 200
+
+    with open(cfg_path, "rb") as f:
+        saved = tomllib.load(f)
+    assert saved.get("user") == "alice"
+    assert saved.get("glossary_url") == "sqlite:///test.db"
+    assert saved.get("privacy") == "allow-cloud"
+
+
+def test_put_settings_llm_local_only_rejects_cloud_provider(tmp_path: Path) -> None:
+    """local-only 時若預設 LLM 指向雲端連線 → 400。"""
+    client, _, _ = _make_client(tmp_path)
+
+    body = {
+        "privacy": "local-only",
+        "llm": "profile:openai",
+        "providers": [
+            {
+                "name": "openai",
+                "kind": "openai-compat",
+                "base_url": "https://api.openai.com/v1",
+            }
+        ],
+    }
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 400
+    assert "local" in resp.json()["detail"].lower() or "雲端" in resp.json()["detail"]
+
+
+def test_put_settings_llm_invalid_provider_name(tmp_path: Path) -> None:
+    """無效的 Provider 名稱（含大寫）→ 400。"""
+    client, _, _ = _make_client(tmp_path)
+
+    body = {
+        "providers": [
+            {
+                "name": "Invalid-NAME",  # 含大寫
+                "kind": "openai-compat",
+                "base_url": "http://localhost:1234/v1",
+            }
+        ]
+    }
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 400
+
+
+def test_put_settings_llm_invalid_spec_reference(tmp_path: Path) -> None:
+    """llm 引用不存在的 profile → 400。"""
+    client, _, _ = _make_client(tmp_path)
+
+    body = {
+        "llm": "profile:nonexistent",
+        "providers": [],
+    }
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 400
+
+
+def test_put_settings_llm_atomic_write(tmp_path: Path) -> None:
+    """PUT 後設定檔不存在 .tmp 殘留。"""
+    client, cfg_path, _ = _make_client(tmp_path)
+    body = {"providers": []}
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 200
+    assert not cfg_path.with_suffix(".toml.tmp").exists()
+
+
+# ── POST /api/v1/settings/llm/test ───────────────────────────────────────────
+
+
+class _FakeOpenAIHandler(BaseHTTPRequestHandler):
+    """假 OpenAI 相容 HTTP server 處理器。"""
+
+    MODELS_RESPONSE = json.dumps(
+        {"data": [{"id": "fake-model-1"}, {"id": "fake-model-2"}]}
+    ).encode()
+    CHAT_RESPONSE = json.dumps(
+        {
+            "id": "chatcmpl-fake",
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                    "index": 0,
+                }
+            ],
+        }
+    ).encode()
+
+    def do_GET(self) -> None:
+        if self.path == "/v1/models":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(self.MODELS_RESPONSE)
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:
+        if self.path == "/v1/chat/completions":
+            # 讀掉 request body
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(self.CHAT_RESPONSE)
+        else:
+            self.send_error(404)
+
+    def log_message(self, fmt: str, *args: object) -> None:  # 靜音測試日誌
+        pass
+
+
+def _start_fake_server() -> tuple[HTTPServer, int]:
+    """啟動假 OpenAI 相容 server，回傳 (server, port)。"""
+    server = HTTPServer(("127.0.0.1", 0), _FakeOpenAIHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server, port
+
+
+def test_post_settings_llm_test_draft_base_url(tmp_path: Path) -> None:
+    """POST /test：草稿模式（base_url + model）→ ok=True，含 models 清單與 latency_ms。"""
+    server, port = _start_fake_server()
+    try:
+        client, _, _ = _make_client(tmp_path)
+        resp = client.post(
+            "/api/v1/settings/llm/test",
+            json={"base_url": f"http://127.0.0.1:{port}/v1", "model": "fake-model-1"},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assert "fake-model-1" in data["models"]
+        assert data["latency_ms"] >= 0
+        assert data["locality"] == "local"
+        assert data["error"] is None
+    finally:
+        server.shutdown()
+
+
+def test_post_settings_llm_test_saved_profile(tmp_path: Path) -> None:
+    """POST /test：name 模式（已存的設定檔）→ ok=True。"""
+    server, port = _start_fake_server()
+    try:
+        config_toml = f"""\
+[providers.fake]
+kind = "openai-compat"
+base_url = "http://127.0.0.1:{port}/v1"
+model = "fake-model-1"
+"""
+        client, _, _ = _make_client(tmp_path, config_toml)
+        resp = client.post("/api/v1/settings/llm/test", json={"name": "fake"})
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assert "fake-model-1" in data["models"]
+    finally:
+        server.shutdown()
+
+
+def test_post_settings_llm_test_unreachable_server(tmp_path: Path) -> None:
+    """無法連線的 server 回傳 ok=False 而非 5xx。"""
+    client, _, _ = _make_client(tmp_path)
+    # 使用不可達的埠（測試環境不太可能有服務在此）
+    resp = client.post(
+        "/api/v1/settings/llm/test",
+        json={"base_url": "http://127.0.0.1:19999/v1", "model": "default"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert data["error"] is not None
+
+
+def test_post_settings_llm_test_unknown_profile(tmp_path: Path) -> None:
+    """name 指向不存在的設定檔 → ok=False。"""
+    client, _, _ = _make_client(tmp_path)
+    resp = client.post("/api/v1/settings/llm/test", json={"name": "nonexistent"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert data["error"] is not None
+
+
+def test_post_settings_llm_test_first_model_used_when_no_model(tmp_path: Path) -> None:
+    """model 省略時使用 models 清單中的第一個模型執行 chat completion。"""
+    server, port = _start_fake_server()
+    try:
+        client, _, _ = _make_client(tmp_path)
+        resp = client.post(
+            "/api/v1/settings/llm/test",
+            json={"base_url": f"http://127.0.0.1:{port}/v1"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert len(data["models"]) > 0
+    finally:
+        server.shutdown()
+
+
+# ── Bearer Auth ───────────────────────────────────────────────────────────────
+
+
+def test_settings_endpoints_require_bearer_when_api_key_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """設定 SERVICE_API_KEY 後，三個 settings 端點無 token 均回傳 401。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    monkeypatch.setenv("SERVICE_API_KEY", "settings-secret-key")
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("", encoding="utf-8")
+    sec = tmp_path / "secrets.toml"
+
+    client = TestClient(
+        create_app(
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            secrets_path=sec,
+            job_executor=lambda f: f(),
+        )
+    )
+
+    for method, path, kwargs in [
+        ("GET", "/api/v1/settings/llm", {}),
+        ("PUT", "/api/v1/settings/llm", {"json": {"providers": []}}),
+        ("POST", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1"}}),
+    ]:
+        resp = client.request(method, path, **kwargs)
+        assert resp.status_code == 401, f"{method} {path} 應回傳 401，實際 {resp.status_code}"
+
+
+def _roundtrip_body(data: dict) -> dict:
+    """模擬前端：把 GET 回應原樣組成 PUT body。"""
+    body = {k: data[k] for k in ("privacy", "llm", "correction_llm", "summary_llm")}
+    body["providers"] = [
+        {k: p[k] for k in ("name", "kind", "base_url", "model", "api_key_env", "locality")}
+        for p in data["providers"]
+    ]
+    return body
+
+
+def test_put_settings_llm_roundtrip_does_not_pin_derived_locality(tmp_path: Path) -> None:
+    """GET→PUT 原樣回寫不可把推算的 locality 固化為覆寫值（否則改成遠端 URL 仍被視為本機）。"""
+    config_toml = """\
+[providers.lmstudio]
+kind = "openai-compat"
+base_url = "http://localhost:1234/v1"
+"""
+    client, cfg, _ = _make_client(tmp_path, config_toml)
+    body = _roundtrip_body(client.get("/api/v1/settings/llm").json())
+    assert client.put("/api/v1/settings/llm", json=body).status_code == 200
+    assert "locality" not in tomllib.loads(cfg.read_text(encoding="utf-8"))["providers"]["lmstudio"]
+
+    body["providers"][0]["base_url"] = "https://remote.example.com/v1"
+    resp = client.put("/api/v1/settings/llm", json=body)
+    assert resp.status_code == 200
+    provs = {p["name"]: p for p in resp.json()["providers"]}
+    assert provs["lmstudio"]["effective_locality"] == "cloud"
+
+
+def test_put_settings_llm_preserves_nested_unknown_tables(tmp_path: Path) -> None:
+    """同時含純量與子表的未知表、多層巢狀表都必須完整保留。"""
+    config_toml = """\
+domain = "資安"
+
+[server]
+port = 9000
+hosts = ["a", "b"]
+
+[server.tls]
+enabled = true
+
+[a.b.c]
+x = 1.5
+"""
+    client, cfg, _ = _make_client(tmp_path, config_toml)
+    before = tomllib.loads(config_toml)
+    body = _roundtrip_body(client.get("/api/v1/settings/llm").json())
+    assert client.put("/api/v1/settings/llm", json=body).status_code == 200
+    after = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    for key in ("domain", "server", "a"):
+        assert after[key] == before[key]
+
+
+def test_put_settings_llm_refuses_to_overwrite_unparseable_config(tmp_path: Path) -> None:
+    """現有設定檔解析失敗時回 409，且檔案內容保持不變。"""
+    broken = 'domain = "資安"\n[server\nport = 9000\n'
+    client, cfg, _ = _make_client(tmp_path, "")
+    cfg.write_text(broken, encoding="utf-8")
+    resp = client.put("/api/v1/settings/llm", json={"privacy": "allow-cloud", "providers": []})
+    assert resp.status_code == 409
+    assert cfg.read_text(encoding="utf-8") == broken

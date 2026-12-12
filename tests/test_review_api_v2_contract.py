@@ -32,6 +32,10 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("DELETE", "/api/v1/glossary/aliases/{alias_id}"),
     ("PATCH", "/api/v1/glossary/terms/{term_id}/status"),
     ("POST", "/api/v1/glossary/revoke"),
+    # Ticket 28：LLM 設定 API
+    ("GET", "/api/v1/settings/llm"),
+    ("PUT", "/api/v1/settings/llm"),
+    ("POST", "/api/v1/settings/llm/test"),
 }
 
 
@@ -54,6 +58,7 @@ def isolated_app(tmp_path: Path):
         jobs_db_url=j_url,
         config_path=empty_cfg,
         jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
     )
 
 
@@ -96,7 +101,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 18 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 21 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -137,11 +142,15 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("DELETE", "/api/v1/glossary/aliases/{alias_id}", "/api/v1/glossary/aliases/1", {}),
     ("PATCH", "/api/v1/glossary/terms/{term_id}/status", "/api/v1/glossary/terms/1/status", {"json": {"status": "active"}}),
     ("POST", "/api/v1/glossary/revoke", "/api/v1/glossary/revoke", {"json": {"created_by": "tester", "dry_run": True}}),
+    # Ticket 28：LLM 設定 API
+    ("GET", "/api/v1/settings/llm", "/api/v1/settings/llm", {}),
+    ("PUT", "/api/v1/settings/llm", "/api/v1/settings/llm", {"json": {"providers": []}}),
+    ("POST", "/api/v1/settings/llm/test", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1"}}),
 ]
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 17 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 21 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -151,7 +160,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 18
+    assert len(tested_v1) == 21
 
 
 @pytest.mark.parametrize(
@@ -187,6 +196,7 @@ def test_all_api_v1_endpoints_require_valid_bearer_token(
             jobs_db_url=j_url,
             config_path=empty_cfg,
             jobs_base_dir=tmp_path / "jobs",
+            secrets_path=tmp_path / "secrets.toml",
         )
     )
 
@@ -222,6 +232,7 @@ def test_health_remains_public_when_service_api_key_set(
             jobs_db_url=f"sqlite:///{tmp_path / 'jobs.db'}",
             config_path=empty_cfg,
             jobs_base_dir=tmp_path / "jobs",
+            secrets_path=tmp_path / "secrets.toml",
         )
     )
     resp = client.get("/health")
