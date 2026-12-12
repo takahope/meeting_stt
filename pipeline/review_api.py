@@ -504,7 +504,7 @@ def create_app(
             return self
 
     class PutJobFinalResponse(BaseModel):
-        """送出人工定稿後軌道 B 學習回應模型。"""
+        """送出人工定稿後軌道 B 學習與重新匯出回應模型。"""
 
         job_id: str
         transcript_path: str
@@ -512,6 +512,8 @@ def create_app(
         new_terms: list[str]
         skipped: list[LearnSkippedChangeOut]
         exit_code: int
+        re_exported_kinds: list[str] = Field(default_factory=list)
+        warnings: list[str] = Field(default_factory=list)
 
     app = FastAPI(
         title="Meeting Pipeline 審閱 API",
@@ -1804,7 +1806,7 @@ def create_app(
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
     ) -> PutJobFinalResponse:
-        """送出人工定稿，觸發軌道 B 回寫。
+        """送出人工定稿，觸發軌道 B 回寫並重新匯出 jobs_base_dir 內的產物。
 
         body 格式（二擇一）：
         - ``{"segments": {"<segment_id>": "final text", ...}}``
@@ -1813,16 +1815,13 @@ def create_app(
         透過與 ``meeting learn`` 相同的 ``run_learn_from_text`` 函式產生詞庫變更，
         確保二者對同一份編輯產生完全相同的結果。
         """
+        import tempfile  # noqa: PLC0415
         from pipeline.glossary.learn import run_learn_from_text  # noqa: PLC0415
+        from pipeline.import_service import _pick_segment_text, project_and_export_cues  # noqa: PLC0415
+        from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+        from pipeline.speakers import parse_display_names  # noqa: PLC0415
 
-        # 解析 body：支援 segments dict 或全文 transcript
-        if body.transcript is not None:
-            final_text: str = body.transcript
-        elif body.segments is not None:
-            # 以 segment_id 升序拼接成逐字稿文字（供 run_learn_from_text 使用）
-            ordered_segments = _parse_llm_corrected_segments(body.segments)
-            final_text = " ".join(ordered_segments.values())
-        else:
+        if body.transcript is None and body.segments is None:
             raise HTTPException(status_code=422, detail="body 需含 'transcript' 或 'segments' 欄位")
 
         cfg = _resolve_config()
@@ -1841,7 +1840,28 @@ def create_app(
             _close_quietly(j_repo)
             raise HTTPException(status_code=500, detail="詞庫 Repository 開啟失敗")
 
+        re_exported_kinds: list[str] = []
+        re_export_warnings: list[str] = []
+
         try:
+            job_record = j_repo.get_job(job_id) if j_repo is not None else None
+            merged_segments: dict[str, str] = {}
+
+            if body.transcript is not None:
+                final_text: str = body.transcript
+            else:
+                # segments 模式：以定稿段落覆蓋 llm_corrected_text（未送出的段落沿用 LLM 校正文字）
+                merged_segments = _parse_llm_corrected_segments(
+                    job_record.get("llm_corrected_text") if job_record else None
+                )
+                for seg_k, seg_v in _parse_llm_corrected_segments(body.segments).items():
+                    merged_segments[seg_k] = seg_v
+                ordered_merged = sorted(
+                    merged_segments.items(), key=lambda kv: _segment_sort_key(kv[0])
+                )
+                merged_segments = dict(ordered_merged)
+                final_text = " ".join(merged_segments.values())
+
             report = run_learn_from_text(
                 final_text,
                 g_repo,
@@ -1851,6 +1871,9 @@ def create_app(
                 created_by=created_by,
                 job_id=job_id,
             )
+
+            # 重新取得最新任務記錄以進行匯出
+            latest_record = j_repo.get_job(job_id) if j_repo is not None else job_record
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -1858,7 +1881,109 @@ def create_app(
         finally:
             _close_quietly(g_repo, j_repo)
 
-        return PutJobFinalResponse.model_validate(report.to_json())
+        # ── 重新匯出逐字稿、字幕與既有的 docx ────────────────────────────────
+        transcript_raw = latest_record.get("transcript_path") if latest_record else None
+        if transcript_raw:
+            t_path = Path(transcript_raw)
+            effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+            if not t_path.resolve().is_relative_to(effective_base):
+                re_export_warnings.append(
+                    "任務檔案位於 jobs_base_dir 以外（CLI 輸出），僅學習詞庫未寫檔"
+                )
+            else:
+                resolved_files = _resolve_job_files(latest_record or {})
+                stem = (
+                    t_path.name[: -len("_transcript.md")]
+                    if t_path.name.endswith("_transcript.md")
+                    else t_path.stem
+                )
+                docx_target = resolved_files.get("transcript_docx")
+
+                if body.transcript is not None:
+                    # transcript 模式：只寫入 transcript.md（及既有 docx），不動 .srt
+                    _atomic_write_jobs_dir(t_path, body.transcript)
+                    re_exported_kinds.append("transcript")
+                    if docx_target is not None:
+                        if _reexport_docx_atomic(t_path, docx_target, re_export_warnings):
+                            re_exported_kinds.append("transcript_docx")
+                    re_export_warnings.append(
+                        "transcript 模式僅更新逐字稿（與既有的 docx），字幕（.srt）未同步更新"
+                    )
+                else:
+                    # segments 模式：沿用 raw_asr 時間軸與 request_params.speakers 重新匯出
+                    raw_asr_raw = latest_record.get("raw_asr_path") if latest_record else None
+                    if not raw_asr_raw or not Path(raw_asr_raw).is_file():
+                        re_export_warnings.append(
+                            "找不到 raw_asr.json，無法重新投影時間軸與匯出逐字稿／字幕"
+                        )
+                    else:
+                        try:
+                            raw_asr = read_raw_asr(Path(raw_asr_raw))
+                        except (RawAsrValidationError, Exception) as exc:
+                            re_export_warnings.append(f"raw_asr.json 讀取失敗，未重新匯出：{exc}")
+                            raw_asr = None
+
+                        if raw_asr is not None:
+                            req_params: dict[str, Any] = {}
+                            req_params_raw = latest_record.get("request_params") if latest_record else None
+                            if req_params_raw:
+                                try:
+                                    req_params = (
+                                        json.loads(req_params_raw)
+                                        if isinstance(req_params_raw, str)
+                                        else dict(req_params_raw)
+                                    )
+                                except Exception:
+                                    req_params = {}
+                            timing_engine = str(req_params.get("timing_engine") or "cohere")
+                            speakers_str = req_params.get("speakers")
+                            display_names = (
+                                parse_display_names(speakers_str) if speakers_str else {}
+                            )
+
+                            fused_texts: dict[int, str] = {}
+                            for seg_k, seg_v in merged_segments.items():
+                                if seg_k.lstrip("-").isdigit():
+                                    fused_texts[int(seg_k)] = seg_v
+                            for seg in raw_asr.segments:
+                                if seg.segment_id not in fused_texts:
+                                    fallback_txt, _ = _pick_segment_text(seg, timing_engine)
+                                    if fallback_txt is not None:
+                                        fused_texts[seg.segment_id] = fallback_txt
+
+                            with tempfile.TemporaryDirectory() as tmpdir:
+                                tmp_dir_path = Path(tmpdir)
+                                tmp_srt = tmp_dir_path / f"{stem}.srt"
+                                tmp_transcript = tmp_dir_path / f"{stem}_transcript.md"
+                                project_and_export_cues(
+                                    raw_asr,
+                                    timing_engine,
+                                    fused_texts,
+                                    display_names=display_names,
+                                    srt_path=tmp_srt,
+                                    transcript_path=tmp_transcript,
+                                    job_id=job_id,
+                                )
+                                srt_target = resolved_files.get("srt") or (
+                                    t_path.parent / f"{stem}.srt"
+                                )
+                                _atomic_write_jobs_dir(
+                                    t_path, tmp_transcript.read_text(encoding="utf-8")
+                                )
+                                re_exported_kinds.append("transcript")
+                                _atomic_write_jobs_dir(
+                                    srt_target, tmp_srt.read_text(encoding="utf-8")
+                                )
+                                re_exported_kinds.append("srt")
+
+                            if docx_target is not None:
+                                if _reexport_docx_atomic(t_path, docx_target, re_export_warnings):
+                                    re_exported_kinds.append("transcript_docx")
+
+        payload = report.to_json()
+        payload["re_exported_kinds"] = re_exported_kinds
+        payload["warnings"] = re_export_warnings
+        return PutJobFinalResponse.model_validate(payload)
 
     # ── GET /api/v1/glossary/terms ────────────────────────────────────────
 
@@ -3151,6 +3276,30 @@ def create_app(
         except Exception as exc:
             tmp_path.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"檔案寫入失敗：{exc}") from exc
+
+    def _reexport_docx_atomic(
+        transcript_path: Path,
+        docx_path: Path,
+        warnings_list: list[str],
+    ) -> bool:
+        """從逐字稿 Markdown 重新轉出 docx 並原子寫入（含 .prev 備份）。"""
+        import tempfile  # noqa: PLC0415
+
+        try:
+            import pypandoc  # type: ignore[import-untyped]  # noqa: PLC0415
+        except ImportError:
+            warnings_list.append("pypandoc 未安裝，略過重新產生 transcript.docx")
+            return False
+
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_docx = Path(tmpdir) / docx_path.name
+                pypandoc.convert_file(str(transcript_path), "docx", outputfile=str(tmp_docx))
+                _atomic_write_jobs_dir(docx_path, tmp_docx.read_bytes(), binary=True)
+            return True
+        except Exception as exc:
+            warnings_list.append(f"重新產生 transcript.docx 失敗：{exc}")
+            return False
 
     @app.put(
         "/api/v1/jobs/{job_id}/speakers",

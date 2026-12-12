@@ -534,7 +534,7 @@ meeting serve --glossary-url $G        # 預設只綁 127.0.0.1:8765
 | `DELETE` | `/api/v1/jobs/{job_id}/audio` | 刪除錄音任務所保留的原始音訊（釋放磁碟空間；404 任務不存在，409 任務仍在進行中） |
 | `GET` | `/api/v1/jobs/{job_id}/files/{kind}` | 白名單產物線上預覽（預設 `inline`）或下載（`?download=true`）；`kind` 限 `srt`、`transcript`、`ensemble_report`、`summary`、`raw_asr`、`transcript_docx`、`ensemble_report_docx`、`summary_docx` |
 | `GET` | `/api/v1/jobs/{job_id}/segments` | 逐段檢視各引擎原文（轉繁體）、LLM 校正稿與套用修正；每段附 `start`、`end`、`speaker`、`display_name` |
-| `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習 |
+| `PUT` | `/api/v1/jobs/{job_id}/final` | 送出人工定稿（`{"segments": {"1": "…"}}` 或 `{"transcript": "…"}`），觸發軌道 B 詞庫學習並重新匯出逐字稿、字幕（segments 模式）與既有的 docx；回傳 `re_exported_kinds` 與 `warnings` |
 | `POST` | `/api/v1/jobs/{job_id}/eval` | 貼上正確稿執行唯讀評測（回傳各階段 CER、標準詞命中率、漏詞與規則誤改，不寫入磁碟或詞庫） |
 | `POST` | `/api/v1/jobs/{job_id}/learn-reference` | 貼上正確稿（可選 `terms_only`）從各引擎初稿挖掘既有標準詞的誤聽別名 |
 | `GET` | `/api/v1/glossary/terms` | 查詢詞庫標準詞與別名明細（支援 `domain`、`language`（預設 `zh`）、`status`、`q` 與 `pending=true` 待審篩選） |

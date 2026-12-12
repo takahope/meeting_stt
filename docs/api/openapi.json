@@ -1997,7 +1997,7 @@
         "type": "object"
       },
       "PutJobFinalResponse": {
-        "description": "送出人工定稿後軌道 B 學習回應模型。",
+        "description": "送出人工定稿後軌道 B 學習與重新匯出回應模型。",
         "properties": {
           "added_aliases": {
             "items": {
@@ -2021,6 +2021,13 @@
             "title": "New Terms",
             "type": "array"
           },
+          "re_exported_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Re Exported Kinds",
+            "type": "array"
+          },
           "skipped": {
             "items": {
               "$ref": "#/components/schemas/LearnSkippedChangeOut"
@@ -2031,6 +2038,13 @@
           "transcript_path": {
             "title": "Transcript Path",
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -3925,7 +3939,7 @@
     },
     "/api/v1/jobs/{job_id}/final": {
       "put": {
-        "description": "送出人工定稿，觸發軌道 B 回寫。\n\nbody 格式（二擇一）：\n- ``{\"segments\": {\"<segment_id>\": \"final text\", ...}}``\n- ``{\"transcript\": \"<full transcript.md text>\"}``\n\n透過與 ``meeting learn`` 相同的 ``run_learn_from_text`` 函式產生詞庫變更，\n確保二者對同一份編輯產生完全相同的結果。",
+        "description": "送出人工定稿，觸發軌道 B 回寫並重新匯出 jobs_base_dir 內的產物。\n\nbody 格式（二擇一）：\n- ``{\"segments\": {\"<segment_id>\": \"final text\", ...}}``\n- ``{\"transcript\": \"<full transcript.md text>\"}``\n\n透過與 ``meeting learn`` 相同的 ``run_learn_from_text`` 函式產生詞庫變更，\n確保二者對同一份編輯產生完全相同的結果。",
         "operationId": "put_job_final_api_v1_jobs__job_id__final_put",
         "parameters": [
           {

@@ -311,6 +311,8 @@ def test_put_job_final_accepts_segments_dict_with_typed_response(tmp_path: Path)
         "new_terms",
         "skipped",
         "exit_code",
+        "re_exported_kinds",
+        "warnings",
     }
     assert body["exit_code"] == 0
     assert any(a["canonical_term"] == "SoIC" for a in body["added_aliases"])

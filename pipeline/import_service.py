@@ -103,6 +103,36 @@ def _pick_segment_text(seg: Any, timing_engine: str) -> tuple[str | None, str | 
     return None, None
 
 
+def project_and_export_cues(
+    raw_asr: Any,
+    timing_engine: str,
+    fused_texts: dict[int, str],
+    *,
+    display_names: dict[str, str] | None = None,
+    srt_path: Path,
+    transcript_path: Path,
+    job_id: str | None = None,
+    before_export: "Callable[[list[Any]], None] | None" = None,
+) -> tuple[list[Any], list[Any]]:
+    """將融合或定稿文字投影到 raw_asr 時間軸、切分字幕並匯出 SRT 與逐字稿 Markdown。
+
+    供 ``run_import_raw`` 與審閱 API 定稿後重新匯出共用，確保兩條路徑產出完全一致。
+    """
+    from pipeline.aligner import chunk_subtitles
+    from pipeline.exporters import export_srt, export_transcript_md
+    from pipeline.timing import project_raw_asr_with_report
+
+    aligned_words, timing_reports = project_raw_asr_with_report(
+        raw_asr, timing_engine, fused_texts
+    )
+    cues = chunk_subtitles(aligned_words)
+    if before_export is not None:
+        before_export(cues)
+    export_srt(cues, srt_path, display_names)
+    export_transcript_md(cues, transcript_path, display_names, job_id=job_id)
+    return cues, timing_reports
+
+
 def run_import_raw(
     request: ImportRawRequest,
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
@@ -120,12 +150,9 @@ def run_import_raw(
     Raises:
         ImportRawError: 在建立輸出目錄前的驗證失敗（對應 exit 2）。
     """
-    from pipeline.aligner import chunk_subtitles
-    from pipeline.exporters import export_srt, export_transcript_md
     from pipeline.outputs import allocate_output_set
     from pipeline.raw_asr import RawAsrValidationError, read_raw_asr
     from pipeline.speakers import parse_display_names, unknown_labels
-    from pipeline.timing import project_raw_asr_with_report
 
     warnings: list[str] = []
 
@@ -356,12 +383,35 @@ def run_import_raw(
             warnings.append(w)
             _log(w)
 
-    # ── 計時投影 ──────────────────────────────────────────────────────────
+    # ── 計時投影與字幕分塊 & 匯出 ─────────────────────────────────────────
     if not request.json_output:
         step = "2" if can_do_fusion else "1"
         total = "4" if can_do_fusion else "3"
         _log(f"[{step}/{total}] 計時投影…")
-    aligned_words, timing_reports = project_raw_asr_with_report(raw_asr, request.timing_engine, fused_texts)
+
+    def _before_export(cues: list[Any]) -> None:
+        if display_names:
+            for label in unknown_labels(display_names, {cue.speaker for cue in cues}):
+                w = f"警告：--speakers 指定的 {label} 不存在於本次錄音的說話者標籤中，已忽略"
+                warnings.append(w)
+                _log(w)
+
+        next_step = 3 if can_do_fusion else 2
+        total_steps = 4 if can_do_fusion else 3
+        if not request.json_output:
+            _log(f"[{next_step}/{total_steps}] 匯出字幕、逐字稿與引擎比對報告…")
+        _report("exporting")
+
+    _cues, timing_reports = project_and_export_cues(
+        raw_asr,
+        request.timing_engine,
+        fused_texts,
+        display_names=display_names,
+        srt_path=outputs.srt,
+        transcript_path=outputs.transcript,
+        job_id=job_id,
+        before_export=_before_export,
+    )
 
     timing_counts: dict[str, int] = {"aligned": 0, "proportional": 0}
     for tr in timing_reports:
@@ -372,22 +422,6 @@ def run_import_raw(
         if not entry.get("skipped"):
             entry["timing_method"] = timing_by_seg.get(entry["segment_id"], "unknown")
 
-    # ── 字幕分塊 & 匯出 ───────────────────────────────────────────────────
-    cues = chunk_subtitles(aligned_words)
-
-    if display_names:
-        for label in unknown_labels(display_names, {cue.speaker for cue in cues}):
-            w = f"警告：--speakers 指定的 {label} 不存在於本次錄音的說話者標籤中，已忽略"
-            warnings.append(w)
-            _log(w)
-
-    next_step = 3 if can_do_fusion else 2
-    total_steps = 4 if can_do_fusion else 3
-    if not request.json_output:
-        _log(f"[{next_step}/{total_steps}] 匯出字幕、逐字稿與引擎比對報告…")
-    _report("exporting")
-    export_srt(cues, outputs.srt, display_names)
-    export_transcript_md(cues, outputs.transcript, display_names, job_id=job_id)
     if not request.json_output:
         _log(f"已輸出 {outputs.srt}")
         _log(f"已輸出 {outputs.transcript}")
