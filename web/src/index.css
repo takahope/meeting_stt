@@ -62,6 +62,15 @@
     outline-offset: 2px;
   }
 
+  /* @tailwindcss/forms 的 select 以 padding-right 預留箭頭空間；頁面上的 px-* 會蓋掉它造成箭頭壓字，
+     其上下 padding 也會讓 h-7／h-8 的選單文字被裁切。 */
+  select {
+    padding-top: 0;
+    padding-bottom: 0;
+    padding-right: 2rem !important;
+    background-position: right 0.5rem center;
+  }
+
   dialog:modal {
     overscroll-behavior: contain;
   }

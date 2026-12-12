@@ -37,7 +37,10 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-ui-xs font-medium whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 py-0.5 rounded text-ui-xs font-medium whitespace-nowrap ${TONE_CLASSES[tone]} ${
+        // 設計稿：帶狀態圓點的徽章有細框，其餘標籤只有底色
+        dot ? 'px-2 border' : 'px-1.5 border-0'
+      } ${className}`}
     >
       {dot ? (
         <span

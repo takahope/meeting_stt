@@ -23,8 +23,9 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: 'h-7 px-2.5 text-ui-sm',
-  md: 'h-8 px-3 text-ui-base',
+  // 與設計稿一致：一般按鈕 12px、小按鈕 11px
+  sm: 'h-7 px-2.5 text-ui-xs',
+  md: 'h-8 px-3 text-ui-sm',
   lg: 'h-10 px-5 text-ui-md',
 };
 
