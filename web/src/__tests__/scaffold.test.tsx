@@ -1,4 +1,4 @@
-import { act, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -22,11 +22,19 @@ describe('Ticket 32 前端骨架', () => {
     expect(nav).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '← 回到一鍵首頁' })).toBeInTheDocument();
 
+    // 與設計稿一致：預設為收合的 52px 圖示列，導覽項目仍有可存取名稱
     const sidebar = nav.closest('aside');
-    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
-
-    await user.click(screen.getByRole('button', { name: '收合側欄' }));
     expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    expect(within(nav).getByRole('link', { name: '任務' })).toBeInTheDocument();
+    // 底部系統狀態燈連到系統狀態頁
+    expect(await screen.findByRole('link', { name: /系統狀態：/ })).toHaveAttribute(
+      'href',
+      '/studio/system',
+    );
+
+    await user.click(screen.getByRole('button', { name: '展開側欄' }));
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+    expect(window.localStorage.getItem('studio-sidebar-collapsed')).toBe('false');
   });
 
   it('收到 HTTP 401 時彈出 SERVICE_API_KEY 對話框，儲存後以 Bearer 送出並重試查詢', async () => {

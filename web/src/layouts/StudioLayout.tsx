@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Home,
   BookOpen,
   ClipboardList,
   Cpu,
@@ -12,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
+import { apiRequest, type Schemas } from '../api/client';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 
 interface NavItem {
@@ -31,8 +34,40 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/studio/system', label: '系統狀態', icon: Activity },
 ];
 
+const SIDEBAR_COLLAPSED_KEY = 'studio-sidebar-collapsed';
+
+// 設計稿預設為收合的 52px 圖示列；使用者展開或收合後記住選擇
+function loadCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+const STATUS_DOT: Record<string, { cls: string; label: string }> = {
+  green: { cls: 'bg-success', label: '系統狀態：正常' },
+  yellow: { cls: 'bg-amber-line', label: '系統狀態：處理中或模型載入中' },
+  red: { cls: 'bg-danger', label: '系統狀態：有服務未就緒' },
+};
+
 export function StudioLayout() {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? 'true' : 'false');
+    } catch {
+      // 忽略儲存區存取錯誤
+    }
+  }, [collapsed]);
+
+  const statusQuery = useQuery({
+    queryKey: ['system', 'status'],
+    queryFn: () => apiRequest<Schemas['SystemStatusResponse']>('/api/v1/system/status'),
+    staleTime: 30_000,
+  });
+  const dot = statusQuery.data ? STATUS_DOT[statusQuery.data.ready] : undefined;
 
   return (
     <div className="min-h-screen flex bg-canvas text-text-main">
@@ -52,7 +87,11 @@ export function StudioLayout() {
                 collapsed ? 'justify-center px-0' : 'px-2.5'
               }`}
             >
-              <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {collapsed ? (
+                <Home className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+              ) : (
+                <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
               {!collapsed ? <span className="text-ui-sm font-medium truncate">回到一鍵首頁</span> : null}
             </Link>
           </div>
@@ -77,6 +116,7 @@ export function StudioLayout() {
                   to={item.to}
                   end={item.end}
                   title={item.label}
+                  aria-label={item.label}
                   className={({ isActive }) =>
                     `h-9 rounded-md flex items-center gap-2.5 text-ui-base transition-colors ${
                       collapsed ? 'justify-center px-0' : 'px-2.5'
@@ -98,6 +138,16 @@ export function StudioLayout() {
         <div
           className={`px-2 flex ${collapsed ? 'flex-col items-center gap-2' : 'items-center justify-between'}`}
         >
+          {dot ? (
+            <Link
+              to="/studio/system"
+              title={dot.label}
+              aria-label={dot.label}
+              className="h-8 w-8 rounded-md flex items-center justify-center hover:bg-surface-hover"
+            >
+              <span className={`w-2 h-2 rounded-full ${dot.cls}`} aria-hidden="true" />
+            </Link>
+          ) : null}
           <ThemeToggle />
           <button
             type="button"
