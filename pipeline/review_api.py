@@ -287,6 +287,8 @@ def create_app(
         summary_queue_position: int | None = None
         can_summarize: bool = False
         summarize_disabled_reason: str | None = None
+        # ticket 50 新增欄位（是否啟用說話者辨識）
+        diarization_enabled: bool = True
 
     class SummarizeJobRequest(BaseModel):
         """單獨補產會議總結請求模型。"""
@@ -600,6 +602,7 @@ def create_app(
         """任務逐段審閱資料回應模型。"""
 
         job_id: str
+        diarization_backend: str | None = None
         segments: list[JobSegmentOut]
 
     class PutJobFinalRequest(BaseModel):
@@ -894,9 +897,11 @@ def create_app(
 
         # 格式驗證（同步 400，必須在建立輸出目錄與任務記錄前執行）
         raw_bytes = raw_asr.file.read()
-        invalid_reason = _raw_asr_invalid_reason(raw_bytes)
-        if invalid_reason is not None:
+        parsed_raw_asr, invalid_reason = _parse_raw_asr_bytes(raw_bytes)
+        if invalid_reason is not None or parsed_raw_asr is None:
             raise HTTPException(status_code=400, detail=f"raw_asr 格式不合法：{invalid_reason}")
+        raw_diarization: str = parsed_raw_asr.diarization_backend
+        effective_speakers: str | None = None if raw_diarization == "none" else speakers
 
         job_id = str(_uuid_module.uuid4())
         base_dir = (jobs_base_dir or _DEFAULT_JOBS_BASE) / job_id
@@ -912,7 +917,8 @@ def create_app(
         # 建立 request_params（不含金鑰；儲存展開後的有效值）
         req_params_dict = {
             "timing_engine": effective_timing_engine,
-            "speakers": speakers,
+            "diarization": raw_diarization,
+            "speakers": effective_speakers,
             "language": language,
             "no_summary": effective_no_summary,
             "no_correction": effective_no_correction,
@@ -947,7 +953,7 @@ def create_app(
             raw_asr_path=raw_asr_save_path,
             output_dir=base_dir,
             timing_engine=effective_timing_engine,
-            speakers=speakers,
+            speakers=effective_speakers,
             language=language,
             no_summary=effective_no_summary,
             effective_summary_llm=effective_summary_llm,
@@ -1227,6 +1233,8 @@ def create_app(
                 "diarization": rerun_diarization,
                 "engine_concurrency": rerun_concurrency,
             })
+        elif params.get("diarization"):
+            new_req_params_dict["diarization"] = params["diarization"]
         new_req_params_json = json.dumps(new_req_params_dict, ensure_ascii=False)
 
         # 預先建立新任務記錄（狀態：queued）
@@ -1484,6 +1492,18 @@ def create_app(
         audio: UploadFile = File(..., description="音訊檔（.m4a/.mp3/.mp4/.wav）"),
         title: str | None = Form(None, description="錄音標題（選填）"),
         speakers: str | None = Form(None, description='顯示名稱，例如 "SPEAKER_00=王經理"'),
+        diarization: str | None = Form(
+            None, description="說話者辨識後端覆寫（例如 nemotron3、pyannote-community-1、none）"
+        ),
+        engines: str | None = Form(
+            None, description="逗號分隔的 ASR 引擎組合覆寫（例如 cohere,breeze,qwen3）"
+        ),
+        timing_engine: str | None = Form(
+            None, description="計時引擎覆寫（須在本次啟用的 engines 內）"
+        ),
+        engine_concurrency: int | None = Form(
+            None, description="ASR 引擎並行數覆寫（正整數）"
+        ),
         language: str | None = Form(None),
         no_summary: bool | None = Form(None),
         no_correction: bool | None = Form(None),
@@ -1533,12 +1553,67 @@ def create_app(
         effective_docx: bool = docx if docx is not None else (
             (_pl.docx if _pl and _pl.docx is not None else False)
         )
-        effective_engines: list[str] = _pl.engines if _pl and _pl.engines else ["cohere", "breeze", "qwen3"]
-        effective_timing_engine: str = (
-            (_pl.timing_engine if _pl and _pl.timing_engine else "cohere")
-        )
-        effective_diarization: str = _pl.diarization if _pl and _pl.diarization else "nemotron3"
-        effective_concurrency: int = _pl.engine_concurrency if _pl and _pl.engine_concurrency else 3
+        # ── 解析並驗證 engines / timing_engine / diarization / engine_concurrency ──
+        _VALID_MAC_ENGINES = {"cohere", "breeze", "qwen3"}
+        if engines is not None:
+            parsed_engines: list[str] = []
+            for item in engines.split(","):
+                name = item.strip()
+                if name and name not in parsed_engines:
+                    parsed_engines.append(name)
+            if not parsed_engines:
+                raise HTTPException(
+                    status_code=400,
+                    detail="engines 不可為空，請至少指定一個合法引擎（cohere、breeze、qwen3）",
+                )
+            unknown_engines = [e for e in parsed_engines if e not in _VALID_MAC_ENGINES]
+            if unknown_engines:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"不支援的 ASR 引擎：{', '.join(unknown_engines)}；合法引擎：cohere、breeze、qwen3",
+                )
+            effective_engines = parsed_engines
+        else:
+            effective_engines = _pl.engines if _pl and _pl.engines else ["cohere", "breeze", "qwen3"]
+
+        timing_input = timing_engine.strip() if timing_engine is not None else ""
+        if timing_input:
+            if timing_input not in effective_engines:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"timing_engine（{timing_input!r}）必須在本次啟用的 engines（{', '.join(effective_engines)}）內",
+                )
+            effective_timing_engine = timing_input
+        else:
+            default_timing_engine = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
+            effective_timing_engine = (
+                default_timing_engine
+                if default_timing_engine in effective_engines
+                else effective_engines[0]
+            )
+
+        diar_input = diarization.strip() if diarization is not None else ""
+        if diar_input:
+            from pipeline.diarization_backends import list_backends  # noqa: PLC0415
+
+            valid_backends = list_backends()
+            if diar_input not in valid_backends:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"未知的說話者辨識後端：{diar_input!r}；可用後端：{', '.join(valid_backends)}",
+                )
+            effective_diarization = diar_input
+        else:
+            effective_diarization = _pl.diarization if _pl and _pl.diarization else "nemotron3"
+
+        if engine_concurrency is not None:
+            if engine_concurrency <= 0:
+                raise HTTPException(status_code=400, detail="engine_concurrency 須為正整數")
+            effective_concurrency = engine_concurrency
+        else:
+            effective_concurrency = _pl.engine_concurrency if _pl and _pl.engine_concurrency else 3
+
+        effective_speakers: str | None = None if effective_diarization == "none" else speakers
         effective_language: str = language or (_pl.language if _pl and _pl.language else "zh")
 
         pipeline_domain = _pl.domain if _pl else None
@@ -1688,7 +1763,7 @@ def create_app(
             "timing_engine": effective_timing_engine,
             "diarization": effective_diarization,
             "engine_concurrency": effective_concurrency,
-            "speakers": speakers,
+            "speakers": effective_speakers,
             "language": effective_language,
             "no_summary": effective_no_summary,
             "no_correction": effective_no_correction,
@@ -1732,7 +1807,7 @@ def create_app(
             raw_asr_path=raw_asr_path_placeholder,
             output_dir=job_dir,
             timing_engine=effective_timing_engine,
-            speakers=speakers,
+            speakers=effective_speakers,
             language=effective_language,
             no_summary=effective_no_summary,
             effective_summary_llm=effective_summary_llm,
@@ -2106,9 +2181,11 @@ def create_app(
         raw_asr_path = record.get("raw_asr_path")
         engine_texts_by_seg: dict[str, dict[str, str | None]] = {}
         timing_by_seg: dict[str, tuple[float, float, str]] = {}  # sid → (start, end, speaker)
+        diarization_backend: str | None = None
         if raw_asr_path:
             try:
                 raw_asr = read_raw_asr(Path(raw_asr_path))
+                diarization_backend = raw_asr.diarization_backend
                 for seg in raw_asr.segments:
                     sid = str(seg.segment_id)
                     engine_texts_by_seg[sid] = {
@@ -2159,7 +2236,11 @@ def create_app(
                 )
             )
 
-        return JobSegmentsResponse(job_id=job_id, segments=segments_out)
+        return JobSegmentsResponse(
+            job_id=job_id,
+            diarization_backend=diarization_backend,
+            segments=segments_out,
+        )
 
     # ── PUT /api/v1/jobs/{id}/final ───────────────────────────────────────
 
@@ -3235,12 +3316,22 @@ def create_app(
                     detail=f"local-only 模式下不能使用雲端 Provider（{field_label}={spec}）",
                 )
 
-        # 2. 驗證 engine_concurrency
+        # 2. 驗證 engine_concurrency 與 diarization
         if body.engine_concurrency is not None and body.engine_concurrency <= 0:
             raise HTTPException(
                 status_code=400,
                 detail="pipeline.engine_concurrency 須為正整數",
             )
+        if body.diarization is not None and body.diarization.strip():
+            from pipeline.diarization_backends import list_backends  # noqa: PLC0415
+
+            diar_val = body.diarization.strip()
+            valid_backends = list_backends()
+            if diar_val not in valid_backends:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"未知的說話者辨識後端：{diar_val!r}；可用後端：{', '.join(valid_backends)}",
+                )
 
         # 3. 原子寫入
         def _update(existing: dict[str, Any]) -> dict[str, Any]:
@@ -3272,6 +3363,7 @@ def create_app(
             return existing
 
         _atomic_config_write(_update)
+        _sys_status_cache[0] = None
         return _build_pipeline_settings_response()
 
     # ── GET /api/v1/settings/llm ──────────────────────────────────────────────
@@ -3733,8 +3825,9 @@ def create_app(
             _close_quietly(j_repo)
             raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法重新匯出")
 
-        # 1. 讀取 raw_asr 取得有效說話者標籤
+        # 1. 讀取 raw_asr 取得有效說話者標籤，並檢查是否停用說話者辨識
         raw_asr_path_str = record.get("raw_asr_path")
+        raw_data = None
         valid_labels: set[str] = set()
         if raw_asr_path_str and Path(raw_asr_path_str).is_file():
             try:
@@ -3742,6 +3835,18 @@ def create_app(
                 valid_labels = {seg.speaker for seg in raw_data.segments if seg.speaker}
             except (RawAsrValidationError, Exception):
                 pass
+
+        req_params_raw = record.get("request_params")
+        req_params_parsed = _parse_json_dict(req_params_raw)
+        if (
+            req_params_parsed.get("diarization") == "none"
+            or (raw_data is not None and raw_data.diarization_backend == "none")
+        ):
+            _close_quietly(j_repo)
+            raise HTTPException(
+                status_code=409,
+                detail="此任務已停用說話者辨識，無法設定說話者名稱",
+            )
 
         # 若 raw_asr 不可用，接受所有傳入標籤（寬鬆模式）
         if valid_labels:
@@ -3755,11 +3860,9 @@ def create_app(
 
         # 2. 讀取現有 display_names（供正確替換連續重新命名）
         old_display_names: dict[str, str] = {}
-        req_params_raw = record.get("request_params")
-        if req_params_raw:
+        if req_params_parsed:
             try:
-                rp = json.loads(req_params_raw) if isinstance(req_params_raw, str) else req_params_raw
-                old_spk_str = rp.get("speakers") if isinstance(rp, dict) else None
+                old_spk_str = req_params_parsed.get("speakers")
                 if old_spk_str:
                     old_display_names = parse_display_names(old_spk_str)
             except Exception:
@@ -4025,7 +4128,10 @@ def create_app(
         "breeze": "mlx_whisper",
         "qwen3": "qwen3_asr_mlx",
     }
-    _DIARIZATION_RUNTIME_MODULE: dict[str, str] = {"nemotron3": "transformers"}
+    _DIARIZATION_RUNTIME_MODULE: dict[str, str] = {
+        "nemotron3": "transformers",
+        "pyannote-community-1": "pyannote.audio",
+    }
 
     def _compute_system_status() -> dict[str, Any]:
         """計算目前系統狀態（不快取）。"""
@@ -4056,13 +4162,20 @@ def create_app(
 
         # ── 說話者辨識 ────────────────────────────────────────────────────
         diarization_name = (pl.diarization if pl and pl.diarization else "nemotron3")
-        diar_mod = _DIARIZATION_RUNTIME_MODULE.get(diarization_name)
-        diar_model_id = _status_model_ids().get(diarization_name, "")
-        diarization_out = {
-            "name": diarization_name,
-            "importable": _check_importable(diar_mod) if diar_mod else False,
-            "model_cached": _hf_model_cached(diar_model_id) if diar_model_id else False,
-        }
+        if diarization_name == "none":
+            diarization_out = {
+                "name": "none",
+                "importable": True,
+                "model_cached": True,
+            }
+        else:
+            diar_mod = _DIARIZATION_RUNTIME_MODULE.get(diarization_name)
+            diar_model_id = _status_model_ids().get(diarization_name, "")
+            diarization_out = {
+                "name": diarization_name,
+                "importable": _check_importable(diar_mod) if diar_mod else False,
+                "model_cached": _hf_model_cached(diar_model_id) if diar_model_id else False,
+            }
 
         # ── LLM Providers ─────────────────────────────────────────────────
         llm_specs: list[tuple[str, str]] = []
@@ -4351,6 +4464,7 @@ def _status_model_ids() -> dict[str, str]:
         "breeze": breeze.DEFAULT_MODEL_ID,
         "qwen3": qwen3.DEFAULT_MODEL_ID,
         "nemotron3": diarization_backends.NEMOTRON3_MODEL_ID,
+        "pyannote-community-1": "pyannote/speaker-diarization-community-1",
     }
 
 
@@ -4385,21 +4499,26 @@ def _default_mac_env_check() -> "tuple[bool, list[str]]":
     return len(missing) == 0, missing
 
 
-def _raw_asr_invalid_reason(raw_bytes: bytes) -> str | None:
-    """以 ``read_raw_asr`` 驗證上傳內容；合法回傳 ``None``，否則回傳原因。
-
-    寫入暫存檔再解析，確保與背景執行時使用同一套驗證規則。
-    """
+def _parse_raw_asr_bytes(raw_bytes: bytes) -> tuple[Any | None, str | None]:
+    """以 ``read_raw_asr`` 解析並驗證上傳內容；合法回傳 ``(raw_asr, None)``，否則回傳 ``(None, reason)``。"""
     from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory(prefix="meeting-raw-asr-") as tmp:
         tmp_path = Path(tmp) / "raw_asr.json"
         tmp_path.write_bytes(raw_bytes)
         try:
-            read_raw_asr(tmp_path)
+            return read_raw_asr(tmp_path), None
         except (RawAsrValidationError, ValueError, UnicodeDecodeError) as exc:
-            return str(exc)
-    return None
+            return None, str(exc)
+
+
+def _raw_asr_invalid_reason(raw_bytes: bytes) -> str | None:
+    """以 ``read_raw_asr`` 驗證上傳內容；合法回傳 ``None``，否則回傳原因。
+
+    寫入暫存檔再解析，確保與背景執行時使用同一套驗證規則。
+    """
+    _, err = _parse_raw_asr_bytes(raw_bytes)
+    return err
 
 
 def _default_transcribe() -> "Callable[..., Path]":
@@ -4669,6 +4788,11 @@ def _sanitize_job(record: dict[str, Any]) -> dict[str, Any]:
                 sanitized[json_field] = json.loads(raw)
             except (json.JSONDecodeError, ValueError):
                 sanitized[json_field] = [] if json_field == "warnings" else None
+    req_params_obj = sanitized.get("request_params")
+    sanitized["diarization_enabled"] = (
+        not isinstance(req_params_obj, dict)
+        or req_params_obj.get("diarization") != "none"
+    )
     return sanitized
 
 

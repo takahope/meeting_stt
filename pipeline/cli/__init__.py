@@ -655,8 +655,15 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     total_steps = 4 if can_do_fusion else 3
     if not json_output:
         _log(f"[{next_step}/{total_steps}] 匯出字幕、逐字稿與引擎比對報告…")
-    export_srt(cues, outputs.srt, display_names)
-    export_transcript_md(cues, outputs.transcript, display_names, job_id=job_id)
+    include_speakers = getattr(raw_asr, "diarization_backend", None) != "none"
+    export_srt(cues, outputs.srt, display_names, include_speakers=include_speakers)
+    export_transcript_md(
+        cues,
+        outputs.transcript,
+        display_names,
+        job_id=job_id,
+        include_speakers=include_speakers,
+    )
     if not json_output:
         _log(f"已輸出 {outputs.srt}")
         _log(f"已輸出 {outputs.transcript}")

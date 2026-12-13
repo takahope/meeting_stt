@@ -112,6 +112,7 @@ def project_and_export_cues(
     srt_path: Path,
     transcript_path: Path,
     job_id: str | None = None,
+    include_speakers: bool | None = None,
     before_export: "Callable[[list[Any]], None] | None" = None,
 ) -> tuple[list[Any], list[Any]]:
     """將融合或定稿文字投影到 raw_asr 時間軸、切分字幕並匯出 SRT 與逐字稿 Markdown。
@@ -128,8 +129,19 @@ def project_and_export_cues(
     cues = chunk_subtitles(aligned_words)
     if before_export is not None:
         before_export(cues)
-    export_srt(cues, srt_path, display_names)
-    export_transcript_md(cues, transcript_path, display_names, job_id=job_id)
+    effective_include_speakers = (
+        getattr(raw_asr, "diarization_backend", None) != "none"
+        if include_speakers is None
+        else include_speakers
+    )
+    export_srt(cues, srt_path, display_names, include_speakers=effective_include_speakers)
+    export_transcript_md(
+        cues,
+        transcript_path,
+        display_names,
+        job_id=job_id,
+        include_speakers=effective_include_speakers,
+    )
     return cues, timing_reports
 
 

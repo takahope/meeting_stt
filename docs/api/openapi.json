@@ -183,6 +183,18 @@
             ],
             "title": "Correction Llm"
           },
+          "diarization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "說話者辨識後端覆寫（例如 nemotron3、pyannote-community-1、none）",
+            "title": "Diarization"
+          },
           "docx": {
             "anyOf": [
               {
@@ -204,6 +216,30 @@
               }
             ],
             "title": "Domain"
+          },
+          "engine_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ASR 引擎並行數覆寫（正整數）",
+            "title": "Engine Concurrency"
+          },
+          "engines": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "逗號分隔的 ASR 引擎組合覆寫（例如 cohere,breeze,qwen3）",
+            "title": "Engines"
           },
           "language": {
             "anyOf": [
@@ -265,6 +301,18 @@
               }
             ],
             "title": "Summary Llm"
+          },
+          "timing_engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "計時引擎覆寫（須在本次啟用的 engines 內）",
+            "title": "Timing Engine"
           },
           "title": {
             "anyOf": [
@@ -1070,6 +1118,11 @@
             ],
             "title": "Created At"
           },
+          "diarization_enabled": {
+            "default": true,
+            "title": "Diarization Enabled",
+            "type": "boolean"
+          },
           "domain_tag": {
             "title": "Domain Tag",
             "type": "string"
@@ -1422,6 +1475,17 @@
       "JobSegmentsResponse": {
         "description": "任務逐段審閱資料回應模型。",
         "properties": {
+          "diarization_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diarization Backend"
+          },
           "job_id": {
             "title": "Job Id",
             "type": "string"
