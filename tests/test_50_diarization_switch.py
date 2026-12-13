@@ -344,6 +344,16 @@ def test_put_settings_pipeline_validates_diarization_backend(tmp_path: Path) -> 
     bad = client.put("/api/v1/settings/pipeline", json={"diarization": "pyannote-3.1"})
     assert bad.status_code == 400
 
+    for blank_val in ("", "   "):
+        blank = client.put("/api/v1/settings/pipeline", json={"diarization": blank_val})
+        assert blank.status_code == 400, f"diarization={blank_val!r} 應回傳 400"
+
+    padded = client.put("/api/v1/settings/pipeline", json={"diarization": " nemotron3 "})
+    assert padded.status_code == 200, padded.text
+    assert padded.json()["diarization"] == "nemotron3"
+    assert padded.json()["effective_diarization"] == "nemotron3"
+    assert 'diarization = "nemotron3"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
+
     for valid_name in ("none", "nemotron3", "pyannote-community-1"):
         ok = client.put("/api/v1/settings/pipeline", json={"diarization": valid_name})
         assert ok.status_code == 200, ok.text

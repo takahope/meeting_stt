@@ -944,6 +944,46 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByRole('heading', { name: '紅燈下匯入任務' })).toBeInTheDocument();
       expect(jobsPostCount).toBe(1);
     });
+
+    it('在 raw_asr 模式選了未勾選的計時引擎後切回錄音模式時，計時引擎會自動對齊回已勾選引擎清單內', async () => {
+      const user = userEvent.setup();
+
+      server.use(
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(makeSystemStatus({ ready: 'green' })),
+        ),
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              engines: ['cohere', 'breeze'],
+              effective_engines: ['cohere', 'breeze'],
+              timing_engine: 'cohere',
+              effective_timing_engine: 'cohere',
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      const recordingTimingSelect = (await screen.findByLabelText('計時引擎')) as HTMLSelectElement;
+      await waitFor(() => {
+        expect(screen.getByRole('checkbox', { name: '啟用 qwen3 引擎' })).not.toBeChecked();
+      });
+      expect(recordingTimingSelect.value).toBe('cohere');
+
+      // 切至 raw_asr 模式，改選未勾選的 qwen3 作為計時引擎
+      await user.click(screen.getByRole('tab', { name: '匯入 raw_asr.json' }));
+      const rawAsrTimingSelect = screen.getByLabelText('計時引擎') as HTMLSelectElement;
+      await user.selectOptions(rawAsrTimingSelect, 'qwen3');
+      expect(rawAsrTimingSelect.value).toBe('qwen3');
+
+      // 切回錄音模式 → 計時引擎應自動修正回已勾選引擎清單的第一個（cohere）
+      await user.click(screen.getByRole('tab', { name: '上傳錄音檔' }));
+      await waitFor(() => {
+        expect((screen.getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('cohere');
+      });
+    });
   });
 
   describe('4. 任務詳情 (/studio/jobs/:id)', () => {

@@ -13,6 +13,7 @@ import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormE
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
 import { formatDuration, formatFileSize } from '../../components/jobs/jobFormatters';
+import { stripFileExtension } from '../../components/oneclick/formatters';
 import { Button } from '../../components/ui/Button';
 
 type JobInputMode = 'recording' | 'raw_asr';
@@ -35,12 +36,6 @@ function hasSupportedAudioExtension(filename: string): boolean {
 
 function isJsonFile(file: File): boolean {
   return file.name.toLowerCase().endsWith('.json') || file.type === 'application/json';
-}
-
-function stripFileExtension(filename: string): string {
-  const lastDot = filename.lastIndexOf('.');
-  if (lastDot <= 0) return filename;
-  return filename.slice(0, lastDot);
 }
 
 function tryInspectRawAsr(text: string): RawAsrPreview | null {
@@ -162,7 +157,7 @@ export function NewJobPage() {
 
     if (!touched.has('timingEngine')) {
       const nextTiming = pl.timing_engine ?? pl.effective_timing_engine ?? 'cohere';
-      setTimingEngine(nextTiming);
+      setTimingEngine(initialEngines.includes(nextTiming) ? nextTiming : initialEngines[0]);
     }
 
     if (!touched.has('engineConcurrency')) {
@@ -285,6 +280,12 @@ export function NewJobPage() {
     }
     return [...ASR_ENGINE_OPTIONS];
   }, [mode, engines]);
+
+  useEffect(() => {
+    if (mode === 'recording' && engines.length > 0 && !engines.includes(timingEngine)) {
+      setTimingEngine(engines[0]);
+    }
+  }, [mode, engines, timingEngine]);
 
   const selectedCorrProvider = useMemo(
     () => providers.find((p) => `profile:${p.name}` === correctionLlm),
@@ -409,6 +410,21 @@ export function NewJobPage() {
 
     const touched = touchedRef.current;
 
+    const appendCommonFields = (fd: FormData) => {
+      if (touched.has('language') && language) fd.append('language', language);
+      if (touched.has('domain') && domain.trim()) fd.append('domain', domain.trim());
+      if (touched.has('noCorrection')) fd.append('no_correction', String(noCorrection));
+      if (touched.has('noSummary')) fd.append('no_summary', String(noSummary));
+      if (touched.has('docx')) fd.append('docx', String(docx));
+      fd.append('local_only', String(localOnly));
+      if (!noCorrection && correctionLlm) {
+        fd.append('correction_llm', correctionLlm);
+      }
+      if (!noSummary && summaryLlm) {
+        fd.append('summary_llm', summaryLlm);
+      }
+    };
+
     if (mode === 'recording') {
       if (isRed) return;
       if (!audioFile) {
@@ -449,18 +465,7 @@ export function NewJobPage() {
       if (touched.has('diarization')) {
         fd.append('diarization', diarizationEnabled ? diarizationBackend : 'none');
       }
-      if (touched.has('language') && language) fd.append('language', language);
-      if (touched.has('domain') && domain.trim()) fd.append('domain', domain.trim());
-      if (touched.has('noCorrection')) fd.append('no_correction', String(noCorrection));
-      if (touched.has('noSummary')) fd.append('no_summary', String(noSummary));
-      if (touched.has('docx')) fd.append('docx', String(docx));
-      fd.append('local_only', String(localOnly));
-      if (!noCorrection && correctionLlm) {
-        fd.append('correction_llm', correctionLlm);
-      }
-      if (!noSummary && summaryLlm) {
-        fd.append('summary_llm', summaryLlm);
-      }
+      appendCommonFields(fd);
 
       createJobMutation.mutate({ endpoint: '/api/v1/recordings', formData: fd });
       return;
@@ -489,18 +494,7 @@ export function NewJobPage() {
     }
 
     if (touched.has('timingEngine') && timingEngine) fd.append('timing_engine', timingEngine);
-    if (touched.has('language') && language) fd.append('language', language);
-    if (touched.has('domain') && domain.trim()) fd.append('domain', domain.trim());
-    if (touched.has('noCorrection')) fd.append('no_correction', String(noCorrection));
-    if (touched.has('noSummary')) fd.append('no_summary', String(noSummary));
-    if (touched.has('docx')) fd.append('docx', String(docx));
-    fd.append('local_only', String(localOnly));
-    if (!noCorrection && correctionLlm) {
-      fd.append('correction_llm', correctionLlm);
-    }
-    if (!noSummary && summaryLlm) {
-      fd.append('summary_llm', summaryLlm);
-    }
+    appendCommonFields(fd);
 
     createJobMutation.mutate({ endpoint: '/api/v1/jobs', formData: fd });
   };

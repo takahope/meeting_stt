@@ -1476,6 +1476,19 @@ def create_app(
 
         return SummarizeJobAcceptedResponse(job_id=job_id, summary_status="queued")
 
+    def _validate_diarization_backend(raw_value: str) -> str:
+        """驗證並修剪說話者辨識後端名稱；空值或未知後端時拋出 400 HTTPException。"""
+        from pipeline.diarization_backends import list_backends  # noqa: PLC0415
+
+        cleaned = raw_value.strip()
+        valid_backends = list_backends()
+        if not cleaned or cleaned not in valid_backends:
+            raise HTTPException(
+                status_code=400,
+                detail=f"未知的說話者辨識後端：{cleaned!r}；可用後端：{', '.join(valid_backends)}",
+            )
+        return cleaned
+
     # ── POST /api/v1/recordings ───────────────────────────────────────────
 
     @app.post(
@@ -1592,17 +1605,8 @@ def create_app(
                 else effective_engines[0]
             )
 
-        diar_input = diarization.strip() if diarization is not None else ""
-        if diar_input:
-            from pipeline.diarization_backends import list_backends  # noqa: PLC0415
-
-            valid_backends = list_backends()
-            if diar_input not in valid_backends:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"未知的說話者辨識後端：{diar_input!r}；可用後端：{', '.join(valid_backends)}",
-                )
-            effective_diarization = diar_input
+        if diarization is not None and diarization.strip():
+            effective_diarization = _validate_diarization_backend(diarization)
         else:
             effective_diarization = _pl.diarization if _pl and _pl.diarization else "nemotron3"
 
@@ -3322,16 +3326,11 @@ def create_app(
                 status_code=400,
                 detail="pipeline.engine_concurrency 須為正整數",
             )
-        if body.diarization is not None and body.diarization.strip():
-            from pipeline.diarization_backends import list_backends  # noqa: PLC0415
-
-            diar_val = body.diarization.strip()
-            valid_backends = list_backends()
-            if diar_val not in valid_backends:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"未知的說話者辨識後端：{diar_val!r}；可用後端：{', '.join(valid_backends)}",
-                )
+        cleaned_diarization: str | None = (
+            _validate_diarization_backend(body.diarization)
+            if body.diarization is not None
+            else None
+        )
 
         # 3. 原子寫入
         def _update(existing: dict[str, Any]) -> dict[str, Any]:
@@ -3340,7 +3339,7 @@ def create_app(
             fields_map = {
                 "engines": body.engines,
                 "timing_engine": body.timing_engine,
-                "diarization": body.diarization,
+                "diarization": cleaned_diarization,
                 "engine_concurrency": body.engine_concurrency,
                 "language": body.language,
                 "domain": body.domain,
@@ -3783,7 +3782,7 @@ def create_app(
         responses={
             400: {"description": "說話者標籤不存在於任務中"},
             404: {"description": "任務不存在"},
-            409: {"description": "任務仍在等待/執行中"},
+            409: {"description": "任務仍在等待/執行中，或任務已停用說話者辨識"},
             500: {"description": "路徑安全性驗證失敗或檔案寫入錯誤"},
         },
     )
@@ -4510,15 +4509,6 @@ def _parse_raw_asr_bytes(raw_bytes: bytes) -> tuple[Any | None, str | None]:
             return read_raw_asr(tmp_path), None
         except (RawAsrValidationError, ValueError, UnicodeDecodeError) as exc:
             return None, str(exc)
-
-
-def _raw_asr_invalid_reason(raw_bytes: bytes) -> str | None:
-    """以 ``read_raw_asr`` 驗證上傳內容；合法回傳 ``None``，否則回傳原因。
-
-    寫入暫存檔再解析，確保與背景執行時使用同一套驗證規則。
-    """
-    _, err = _parse_raw_asr_bytes(raw_bytes)
-    return err
 
 
 def _default_transcribe() -> "Callable[..., Path]":

@@ -2653,7 +2653,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 任務仍在等待/執行中 */
+            /** @description 任務仍在等待/執行中，或任務已停用說話者辨識 */
             409: {
                 headers: {
                     [name: string]: unknown;
