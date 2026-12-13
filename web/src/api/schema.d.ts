@@ -200,6 +200,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/batch-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch Delete Jobs
+         * @description 批次刪除多筆任務紀錄（採部分成功容錯，回傳已刪與略過明細）。
+         */
+        post: operations["batch_delete_jobs_api_v1_jobs_batch_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{job_id}": {
         parameters: {
             query?: never;
@@ -214,7 +234,11 @@ export interface paths {
         get: operations["get_job_api_v1_jobs__job_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Job
+         * @description 永久刪除單筆任務紀錄與網頁任務專屬產物目錄（不影響外部 CLI 目錄與共用詞庫）。
+         */
+        delete: operations["delete_job_api_v1_jobs__job_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -609,6 +633,34 @@ export interface components {
             /** Wrong Span */
             wrong_span: string;
         };
+        /**
+         * BatchDeleteJobsRequest
+         * @description 批次刪除任務請求模型。
+         */
+        BatchDeleteJobsRequest: {
+            /** Job Ids */
+            job_ids: string[];
+        };
+        /**
+         * BatchDeleteJobsResponse
+         * @description 批次刪除任務回應模型。
+         */
+        BatchDeleteJobsResponse: {
+            /** Deleted Ids */
+            deleted_ids: string[];
+            /** Skipped */
+            skipped: components["schemas"]["BatchDeleteSkippedItem"][];
+        };
+        /**
+         * BatchDeleteSkippedItem
+         * @description 批次刪除略過項目模型。
+         */
+        BatchDeleteSkippedItem: {
+            /** Job Id */
+            job_id: string;
+            /** Reason */
+            reason: string;
+        };
         /** Body_create_job_api_v1_jobs_post */
         Body_create_job_api_v1_jobs_post: {
             /** Correction Llm */
@@ -826,6 +878,19 @@ export interface components {
             deleted: boolean;
             /** Term Id */
             term_id: number;
+        };
+        /**
+         * DeleteJobResponse
+         * @description 單筆刪除任務回應模型。
+         */
+        DeleteJobResponse: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /** Job Id */
+            job_id: string;
         };
         /**
          * DiarizationStatus
@@ -2265,6 +2330,46 @@ export interface operations {
             };
         };
     };
+    batch_delete_jobs_api_v1_jobs_batch_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchDeleteJobsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchDeleteJobsResponse"];
+                };
+            };
+            /** @description 未提供有效的任務 ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_job_api_v1_jobs__job_id__get: {
         parameters: {
             query?: never;
@@ -2284,6 +2389,51 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JobOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_job_api_v1_jobs__job_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteJobResponse"];
+                };
+            };
+            /** @description 任務不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務仍在排隊、執行中或正在補產會議總結，無法刪除 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

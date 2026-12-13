@@ -551,6 +551,17 @@ class JobRepo(ABC):
         """
 
     @abstractmethod
+    def delete_job(self, job_id: str) -> bool:
+        """刪除指定任務記錄（靠既有外鍵級聯清除 correction_logs）。
+
+        Args:
+            job_id: 任務 ID。
+
+        Returns:
+            是否實際刪除了記錄。
+        """
+
+    @abstractmethod
     def close(self) -> None:
         """關閉連線。"""
 
@@ -981,6 +992,14 @@ class _SqliteGlossaryRepo(GlossaryRepo):
     def close(self) -> None:
         self._conn.close()
 
+    def delete_job(self, job_id: str) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM transcription_jobs WHERE job_id=?", (job_id,)
+        )
+        deleted = cur.rowcount > 0
+        self._conn.commit()
+        return deleted
+
 
 # ── PostgreSQL GlossaryRepo ───────────────────────────────────────────────
 
@@ -1375,6 +1394,14 @@ class _PgGlossaryRepo(GlossaryRepo):
     def close(self) -> None:
         self._conn.close()
 
+    def delete_job(self, job_id: str) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM transcription_jobs WHERE job_id=?", (job_id,)
+        )
+        deleted = cur.rowcount > 0
+        self._conn.commit()
+        return deleted
+
 
 # ── SQLite JobRepo ────────────────────────────────────────────────────────
 
@@ -1749,6 +1776,14 @@ class _SqliteJobRepo(JobRepo):
 
     def close(self) -> None:
         self._conn.close()
+
+    def delete_job(self, job_id: str) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM transcription_jobs WHERE job_id=?", (job_id,)
+        )
+        deleted = cur.rowcount > 0
+        self._conn.commit()
+        return deleted
 
 
 # ── 工廠函式 ──────────────────────────────────────────────────────────────

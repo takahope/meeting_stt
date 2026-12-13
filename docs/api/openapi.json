@@ -30,6 +30,69 @@
         "title": "AppliedCorrectionOut",
         "type": "object"
       },
+      "BatchDeleteJobsRequest": {
+        "description": "批次刪除任務請求模型。",
+        "properties": {
+          "job_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Job Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_ids"
+        ],
+        "title": "BatchDeleteJobsRequest",
+        "type": "object"
+      },
+      "BatchDeleteJobsResponse": {
+        "description": "批次刪除任務回應模型。",
+        "properties": {
+          "deleted_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Deleted Ids",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/BatchDeleteSkippedItem"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "deleted_ids",
+          "skipped"
+        ],
+        "title": "BatchDeleteJobsResponse",
+        "type": "object"
+      },
+      "BatchDeleteSkippedItem": {
+        "description": "批次刪除略過項目模型。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "reason"
+        ],
+        "title": "BatchDeleteSkippedItem",
+        "type": "object"
+      },
       "Body_create_job_api_v1_jobs_post": {
         "properties": {
           "correction_llm": {
@@ -528,6 +591,25 @@
           "alias_text"
         ],
         "title": "DeleteAliasResponse",
+        "type": "object"
+      },
+      "DeleteJobResponse": {
+        "description": "單筆刪除任務回應模型。",
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "DeleteJobResponse",
         "type": "object"
       },
       "DiarizationStatus": {
@@ -3953,7 +4035,103 @@
         "summary": "Create Job"
       }
     },
+    "/api/v1/jobs/batch-delete": {
+      "post": {
+        "description": "批次刪除多筆任務紀錄（採部分成功容錯，回傳已刪與略過明細）。",
+        "operationId": "batch_delete_jobs_api_v1_jobs_batch_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDeleteJobsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchDeleteJobsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "未提供有效的任務 ID"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Batch Delete Jobs"
+      }
+    },
     "/api/v1/jobs/{job_id}": {
+      "delete": {
+        "description": "永久刪除單筆任務紀錄與網頁任務專屬產物目錄（不影響外部 CLI 目錄與共用詞庫）。",
+        "operationId": "delete_job_api_v1_jobs__job_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "任務仍在排隊、執行中或正在補產會議總結，無法刪除"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Job"
+      },
       "get": {
         "description": "回傳任務狀態與輸出路徑。",
         "operationId": "get_job_api_v1_jobs__job_id__get",
