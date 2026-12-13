@@ -992,14 +992,6 @@ class _SqliteGlossaryRepo(GlossaryRepo):
     def close(self) -> None:
         self._conn.close()
 
-    def delete_job(self, job_id: str) -> bool:
-        cur = self._conn.execute(
-            "DELETE FROM transcription_jobs WHERE job_id=?", (job_id,)
-        )
-        deleted = cur.rowcount > 0
-        self._conn.commit()
-        return deleted
-
 
 # ── PostgreSQL GlossaryRepo ───────────────────────────────────────────────
 
@@ -1393,14 +1385,6 @@ class _PgGlossaryRepo(GlossaryRepo):
 
     def close(self) -> None:
         self._conn.close()
-
-    def delete_job(self, job_id: str) -> bool:
-        cur = self._conn.execute(
-            "DELETE FROM transcription_jobs WHERE job_id=?", (job_id,)
-        )
-        deleted = cur.rowcount > 0
-        self._conn.commit()
-        return deleted
 
 
 # ── SQLite JobRepo ────────────────────────────────────────────────────────

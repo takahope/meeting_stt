@@ -29,6 +29,14 @@ export function isJobActive(status: string): boolean {
   return ACTIVE_JOB_STATUSES.has(status);
 }
 
+export function isSummaryActive(summaryStatus?: string | null): boolean {
+  return summaryStatus === 'queued' || summaryStatus === 'running';
+}
+
+export function isJobBusy(job: Pick<JobOut, 'job_status' | 'summary_status'>): boolean {
+  return isJobActive(job.job_status) || isSummaryActive(job.summary_status);
+}
+
 export function getStageLabel(stage: string): string {
   return STAGE_LABELS[stage] ?? stage;
 }

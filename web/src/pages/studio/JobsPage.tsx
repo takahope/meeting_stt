@@ -7,7 +7,7 @@ import { ArtifactIcons } from '../../components/jobs/ArtifactIcons';
 import {
   formatDateTime,
   getJobDisplayTitle,
-  isJobActive,
+  isJobBusy,
 } from '../../components/jobs/jobFormatters';
 import { clearReviewDraft } from '../../components/review/reviewUtils';
 import { Badge } from '../../components/ui/Badge';
@@ -20,11 +20,7 @@ import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 
 function isJobDeletable(job: Schemas['JobOut']): boolean {
-  return (
-    !isJobActive(job.job_status) &&
-    job.summary_status !== 'queued' &&
-    job.summary_status !== 'running'
-  );
+  return !isJobBusy(job);
 }
 
 type JobOut = Schemas['JobOut'];
@@ -120,14 +116,7 @@ export function JobsPage() {
           offset,
         },
       });
-      setHasActiveJobs(
-        data.jobs.some(
-          (job) =>
-            isJobActive(job.job_status) ||
-            job.summary_status === 'queued' ||
-            job.summary_status === 'running',
-        ),
-      );
+      setHasActiveJobs(data.jobs.some(isJobBusy));
       return data;
     },
     refetchInterval,
@@ -204,13 +193,21 @@ export function JobsPage() {
       setSelectedIds(new Set());
       setConfirmDeleteOpen(false);
 
-      if (res.deleted_ids.length >= jobs.length && offset > 0) {
+      const deletedSet = new Set(res.deleted_ids);
+      const missingSet = new Set(
+        res.skipped.filter((item) => item.reason === '任務不存在').map((item) => item.job_id),
+      );
+      const remainingOnPage = jobs.filter(
+        (j) => !deletedSet.has(j.job_id) && !missingSet.has(j.job_id),
+      ).length;
+      if (remainingOnPage === 0 && offset > 0) {
         setOffset((prev) => Math.max(0, prev - PAGE_LIMIT));
       }
 
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['oneclick-jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['system-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['system', 'status'] });
 
       if (res.skipped.length === 0) {
         pushToast({
@@ -227,6 +224,9 @@ export function JobsPage() {
           description: skipDetails,
         });
       }
+    },
+    onError: () => {
+      setConfirmDeleteOpen(false);
     },
   });
 

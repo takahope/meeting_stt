@@ -27,6 +27,8 @@ import {
   getJobDisplayTitle,
   getStageLabel,
   isJobActive,
+  isJobBusy,
+  isSummaryActive,
   parseSrtBlocks,
   parseStageProgress,
   type PreviewArtifactKind,
@@ -103,11 +105,7 @@ export function JobDetailPage() {
     enabled: Boolean(id),
     queryFn: async () => {
       const data = await apiRequest<Schemas['JobOut']>(`/api/v1/jobs/${encodeURIComponent(id!)}`);
-      setPollingActive(
-        isJobActive(data.job_status) ||
-          data.summary_status === 'queued' ||
-          data.summary_status === 'running',
-      );
+      setPollingActive(isJobBusy(data));
       return data;
     },
     refetchInterval,
@@ -115,9 +113,7 @@ export function JobDetailPage() {
 
   const job = jobQuery.data;
   const active = job ? isJobActive(job.job_status) : false;
-  const isSummarizing = job
-    ? job.summary_status === 'queued' || job.summary_status === 'running'
-    : false;
+  const isSummarizing = job ? isSummaryActive(job.summary_status) : false;
   const availableFiles = useMemo(() => job?.available_files ?? [], [job?.available_files]);
   const availableSet = useMemo(() => new Set(availableFiles), [availableFiles]);
 
@@ -280,11 +276,15 @@ export function JobDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['oneclick-jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['system-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['system', 'status'] });
       pushToast({ variant: 'success', title: '已刪除任務' });
       navigate('/studio/jobs');
     },
     onError: () => {
       setDeleteJobOpen(false);
+      if (id) {
+        void queryClient.invalidateQueries({ queryKey: ['job', id] });
+      }
     },
   });
 

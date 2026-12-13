@@ -146,6 +146,7 @@ def test_single_delete_web_job_removes_dir_and_preserves_glossary(
 
     g_url, j_url = _db_urls
     g_repo = open_glossary_repo(g_url)
+    assert not hasattr(g_repo, "delete_job")
     term_id = g_repo.add_term("零信任", domain_tag="資安", language="zh")
     g_repo.upsert_alias(term_id, "靈信任", source="human_diff", is_verified=1)
     g_repo.close()

@@ -1934,16 +1934,16 @@ def create_app(
         """安全刪除單筆任務；回傳 ``(ok, http_status_if_failed, reason)``。"""
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
 
-        if not job_id or "/" in job_id or "\\" in job_id or job_id in (".", ".."):
+        if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or job_id == ".":
             return False, 404, "任務不存在"
 
         j_repo = open_job_repo(j_url)
         try:
-            record = j_repo.get_job(job_id)
-            if record is None:
-                return False, 404, "任務不存在"
-
             with _queue_lock:
+                record = j_repo.get_job(job_id)
+                if record is None:
+                    return False, 404, "任務不存在"
+
                 summary_state = _summary_tasks.get(job_id)
                 sum_qid = _summarize_queue_id(job_id)
                 is_active = (
@@ -1965,15 +1965,14 @@ def create_app(
             _close_quietly(j_repo)
 
         # 安全清理 <jobs_base_dir>/<job_id>/（絕不刪除 symlink 或外部目錄）
-        if job_id and "/" not in job_id and "\\" not in job_id and job_id not in (".", ".."):
-            effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
-            candidate = effective_base / job_id
-            if (
-                not candidate.is_symlink()
-                and candidate.is_dir()
-                and candidate.resolve().parent == effective_base
-            ):
-                shutil.rmtree(candidate, ignore_errors=True)
+        effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+        candidate = effective_base / job_id
+        if (
+            not candidate.is_symlink()
+            and candidate.is_dir()
+            and candidate.resolve().parent == effective_base
+        ):
+            shutil.rmtree(candidate, ignore_errors=True)
 
         return True, 200, None
 

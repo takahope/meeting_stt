@@ -530,6 +530,54 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByText('第一頁任務 1')).toBeInTheDocument();
       expect(screen.getByText('顯示第 1–20 筆，共 20 筆')).toBeInTheDocument();
     });
+
+    it('末頁 2 筆全選刪除時 1 筆已不存在（略過）＋1 筆成功清空該頁，仍自動退回前一頁', async () => {
+      const user = userEvent.setup();
+      let phase: 'initial' | 'after-emptied' = 'initial';
+
+      const page1Jobs = Array.from({ length: 20 }, (_, i) =>
+        makeJob({ job_id: `p1-${i + 1}`, title: `第一頁任務 ${i + 1}`, available_files: ['transcript'] }),
+      );
+      const page2Jobs = [
+        makeJob({ job_id: 'p2-gone', title: '已被別分頁刪除', available_files: ['transcript'] }),
+        makeJob({ job_id: 'p2-ok', title: '末頁可刪任務', available_files: ['transcript'] }),
+      ];
+
+      server.use(
+        http.get('/api/v1/jobs', ({ request }) => {
+          const url = new URL(request.url);
+          const offset = Number(url.searchParams.get('offset') ?? '0');
+          if (phase === 'initial') {
+            if (offset >= 20) {
+              return HttpResponse.json(makeJobListResponse(page2Jobs, { total: 22, limit: 20, offset: 20 }));
+            }
+            return HttpResponse.json(makeJobListResponse(page1Jobs, { total: 22, limit: 20, offset: 0 }));
+          }
+          return HttpResponse.json(makeJobListResponse(page1Jobs, { total: 20, limit: 20, offset: 0 }));
+        }),
+        http.post('/api/v1/jobs/batch-delete', () => {
+          phase = 'after-emptied';
+          return HttpResponse.json({
+            deleted_ids: ['p2-ok'],
+            skipped: [{ job_id: 'p2-gone', reason: '任務不存在' }],
+          } satisfies Schemas['BatchDeleteJobsResponse']);
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+      expect(await screen.findByText('第一頁任務 1')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '下一頁' }));
+      expect(await screen.findByText('末頁可刪任務')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('checkbox', { name: '全選本頁可刪除任務' }));
+      await user.click(screen.getByRole('button', { name: '刪除已選取' }));
+      const dialog = await screen.findByRole('dialog');
+      await user.click(within(dialog).getByRole('button', { name: '確認刪除' }));
+
+      expect(await screen.findByText('已刪除 1 筆，略過 1 筆')).toBeInTheDocument();
+      expect(await screen.findByText('第一頁任務 1')).toBeInTheDocument();
+      expect(screen.getByText('顯示第 1–20 筆，共 20 筆')).toBeInTheDocument();
+    });
   });
 
   describe('3. 新建任務 (/studio/jobs/new)', () => {
@@ -1563,6 +1611,49 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(window.localStorage.getItem(getDraftStorageKey('job-del-ok'))).toBeNull();
       expect(await screen.findByText('已刪除任務')).toBeInTheDocument();
       expect(await screen.findByRole('heading', { name: '任務列表' })).toBeInTheDocument();
+    });
+
+    it('詳情頁刪除收到 409 時關閉對話框、顯示錯誤訊息並重抓任務狀態', async () => {
+      const user = userEvent.setup();
+      let nowRunning = false;
+
+      server.use(
+        http.get('/api/v1/jobs/job-del-409', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-del-409',
+              title: '競態衝突詳情',
+              job_status: nowRunning ? 'running' : 'llm_done',
+              available_files: ['transcript'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-del-409/segments', () =>
+          HttpResponse.json({ job_id: 'job-del-409', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-del-409/files/:kind', () => HttpResponse.text('內容')),
+        http.delete('/api/v1/jobs/job-del-409', () => {
+          nowRunning = true;
+          return HttpResponse.json(
+            { detail: '任務仍在排隊、執行中或正在補產會議總結，無法刪除' },
+            { status: 409 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-del-409']);
+      const delBtn = await screen.findByRole('button', { name: '刪除任務' });
+      await user.click(delBtn);
+      const dialog = await screen.findByRole('dialog');
+      await user.click(within(dialog).getByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+      expect(await screen.findByText('任務仍在排隊、執行中或正在補產會議總結，無法刪除')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: '刪除任務' })).toBeDisabled();
+      });
     });
   });
 
