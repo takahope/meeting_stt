@@ -316,6 +316,29 @@ def create_app(
         job_id: str
         job_status: Literal["queued"]
 
+    class DeleteJobResponse(BaseModel):
+        """單筆刪除任務回應模型。"""
+
+        deleted: bool = True
+        job_id: str
+
+    class BatchDeleteJobsRequest(BaseModel):
+        """批次刪除任務請求模型。"""
+
+        job_ids: list[str] = Field(..., min_length=1, max_length=200)
+
+    class BatchDeleteSkippedItem(BaseModel):
+        """批次刪除略過項目模型。"""
+
+        job_id: str
+        reason: str
+
+    class BatchDeleteJobsResponse(BaseModel):
+        """批次刪除任務回應模型。"""
+
+        deleted_ids: list[str]
+        skipped: list[BatchDeleteSkippedItem]
+
     class GlossaryAliasOut(BaseModel):
         """誤聽別名輸出模型。"""
 
@@ -1906,6 +1929,122 @@ def create_app(
             raise HTTPException(status_code=500, detail=f"資料庫更新失敗：{exc}") from exc
 
         return {"deleted": True, "job_id": job_id}
+
+    def _delete_single_job(j_url: str, job_id: str) -> tuple[bool, int, str | None]:
+        """安全刪除單筆任務；回傳 ``(ok, http_status_if_failed, reason)``。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        if not job_id or "/" in job_id or "\\" in job_id or job_id in (".", ".."):
+            return False, 404, "任務不存在"
+
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+            if record is None:
+                return False, 404, "任務不存在"
+
+            with _queue_lock:
+                summary_state = _summary_tasks.get(job_id)
+                sum_qid = _summarize_queue_id(job_id)
+                is_active = (
+                    record.get("job_status") in ("queued", "running")
+                    or job_id == _running_job_id[0]
+                    or job_id in _queued_job_ids
+                    or sum_qid == _running_job_id[0]
+                    or sum_qid in _queued_job_ids
+                    or (summary_state is not None and summary_state.status in ("queued", "running"))
+                )
+                if is_active:
+                    return False, 409, "任務仍在排隊、執行中或正在補產會議總結，無法刪除"
+
+                deleted = j_repo.delete_job(job_id)
+                if not deleted:
+                    return False, 404, "任務不存在"
+                _summary_tasks.pop(job_id, None)
+        finally:
+            _close_quietly(j_repo)
+
+        # 安全清理 <jobs_base_dir>/<job_id>/（絕不刪除 symlink 或外部目錄）
+        if job_id and "/" not in job_id and "\\" not in job_id and job_id not in (".", ".."):
+            effective_base = (jobs_base_dir or _DEFAULT_JOBS_BASE).resolve()
+            candidate = effective_base / job_id
+            if (
+                not candidate.is_symlink()
+                and candidate.is_dir()
+                and candidate.resolve().parent == effective_base
+            ):
+                shutil.rmtree(candidate, ignore_errors=True)
+
+        return True, 200, None
+
+    # ── DELETE /api/v1/jobs/{job_id} ──────────────────────────────────────
+
+    @app.delete(
+        "/api/v1/jobs/{job_id}",
+        response_model=DeleteJobResponse,
+        status_code=200,
+        responses={
+            404: {"description": "任務不存在"},
+            409: {"description": "任務仍在排隊、執行中或正在補產會議總結，無法刪除"},
+        },
+    )
+    def delete_job(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> DeleteJobResponse:
+        """永久刪除單筆任務紀錄與網頁任務專屬產物目錄（不影響外部 CLI 目錄與共用詞庫）。"""
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        ok, err_status, reason = _delete_single_job(j_url, job_id)
+        if not ok:
+            raise HTTPException(status_code=err_status, detail=reason or "無法刪除任務")
+        return DeleteJobResponse(deleted=True, job_id=job_id)
+
+    # ── POST /api/v1/jobs/batch-delete ────────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/batch-delete",
+        response_model=BatchDeleteJobsResponse,
+        status_code=200,
+        responses={
+            400: {"description": "未提供有效的任務 ID"},
+        },
+    )
+    def batch_delete_jobs(
+        body: BatchDeleteJobsRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> BatchDeleteJobsResponse:
+        """批次刪除多筆任務紀錄（採部分成功容錯，回傳已刪與略過明細）。"""
+        deduped_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in body.job_ids:
+            cleaned = raw_id.strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            deduped_ids.append(cleaned)
+
+        if not deduped_ids:
+            raise HTTPException(status_code=400, detail="請提供至少一筆有效的任務 ID")
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+
+        deleted_ids: list[str] = []
+        skipped: list[BatchDeleteSkippedItem] = []
+        for jid in deduped_ids:
+            ok, _, reason = _delete_single_job(j_url, jid)
+            if ok:
+                deleted_ids.append(jid)
+            else:
+                skipped.append(
+                    BatchDeleteSkippedItem(
+                        job_id=jid,
+                        reason=reason or "無法刪除任務",
+                    )
+                )
+
+        return BatchDeleteJobsResponse(deleted_ids=deleted_ids, skipped=skipped)
 
     # ── GET /api/v1/jobs ──────────────────────────────────────────────────
 

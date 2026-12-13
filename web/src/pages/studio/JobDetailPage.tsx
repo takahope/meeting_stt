@@ -32,6 +32,7 @@ import {
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
 import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
+import { clearReviewDraft } from '../../components/review/reviewUtils';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
 import { resolveSpecLocality } from '../../components/settings/llmHelpers';
 import { Badge } from '../../components/ui/Badge';
@@ -85,6 +86,7 @@ export function JobDetailPage() {
   const [activeTab, setActiveTab] = useState<PreviewArtifactKind>('srt');
   const [userPickedTab, setUserPickedTab] = useState(false);
   const [deleteAudioOpen, setDeleteAudioOpen] = useState(false);
+  const [deleteJobOpen, setDeleteJobOpen] = useState(false);
   const [downloadingKind, setDownloadingKind] = useState<string | null>(null);
   const [pollingActive, setPollingActive] = useState(false);
   const [summarizeModalOpen, setSummarizeModalOpen] = useState(false);
@@ -113,6 +115,9 @@ export function JobDetailPage() {
 
   const job = jobQuery.data;
   const active = job ? isJobActive(job.job_status) : false;
+  const isSummarizing = job
+    ? job.summary_status === 'queued' || job.summary_status === 'running'
+    : false;
   const availableFiles = useMemo(() => job?.available_files ?? [], [job?.available_files]);
   const availableSet = useMemo(() => new Set(availableFiles), [availableFiles]);
 
@@ -134,6 +139,7 @@ export function JobDetailPage() {
     summarizeModalTouchedRef.current = false;
     setSummarizeModalOpen(false);
     setSummarizeModalError(null);
+    setDeleteJobOpen(false);
   }, [id]);
 
   // 偵測補產會議總結完成後刷新檔案預覽並通知使用者
@@ -259,6 +265,29 @@ export function JobDetailPage() {
     },
   });
 
+  const deleteJobMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<Schemas['DeleteJobResponse']>(
+        `/api/v1/jobs/${encodeURIComponent(id!)}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: () => {
+      if (id) {
+        clearReviewDraft(id);
+        queryClient.removeQueries({ queryKey: ['job', id] });
+      }
+      setDeleteJobOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['oneclick-jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['system-status'] });
+      pushToast({ variant: 'success', title: '已刪除任務' });
+      navigate('/studio/jobs');
+    },
+    onError: () => {
+      setDeleteJobOpen(false);
+    },
+  });
+
   const handleDownload = async (kind: string) => {
     if (!id || !job || downloadingKind) return;
     setDownloadingKind(kind);
@@ -375,6 +404,16 @@ export function JobDetailPage() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="danger-solid"
+            size="md"
+            disabled={active || isSummarizing || deleteJobMutation.isPending}
+            onClick={() => setDeleteJobOpen(true)}
+          >
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
+            <span>刪除任務</span>
+          </Button>
+
           {job.has_audio ? (
             <Button
               variant="danger"
@@ -846,6 +885,22 @@ export function JobDetailPage() {
         busy={deleteAudioMutation.isPending}
         onConfirm={() => deleteAudioMutation.mutate()}
         onCancel={() => setDeleteAudioOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={deleteJobOpen}
+        title="刪除任務"
+        description={`確定要永久刪除「${getJobDisplayTitle(job)}」嗎？此操作將移除此任務紀錄與網頁任務目錄內的所有錄音與產物檔，且無法復原。\n外部 CLI 原始檔與共用詞庫已學詞彙不受影響。`}
+        confirmLabel="確認刪除"
+        cancelLabel="取消"
+        danger
+        busy={deleteJobMutation.isPending}
+        onConfirm={() => deleteJobMutation.mutate()}
+        onCancel={() => {
+          if (!deleteJobMutation.isPending) {
+            setDeleteJobOpen(false);
+          }
+        }}
       />
     </div>
   );

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
+import { getDraftStorageKey } from '../../../components/review/reviewUtils';
 import { makeGlossaryStats, makeJob, makePipelineSettings, makeSettingsLlm, makeSystemStatus } from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
@@ -365,6 +366,169 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         await vi.advanceTimersByTimeAsync(6000);
       });
       expect(fetchCount).toBe(2);
+    });
+
+    it('支援逐列勾選不觸發導頁、跳過進行中與補產總結列、半選態與切換條件清空勾選', async () => {
+      const user = userEvent.setup();
+      const jobs = [
+        makeJob({ job_id: 'job-del-1', title: '可刪任務甲', job_status: 'llm_done' }),
+        makeJob({ job_id: 'job-del-2', title: '可刪任務乙', job_status: 'failed' }),
+        makeJob({ job_id: 'job-run-3', title: '執行中任務', job_status: 'running' }),
+        makeJob({
+          job_id: 'job-sum-4',
+          title: '補產總結任務',
+          job_status: 'human_reviewed',
+          summary_status: 'running',
+        }),
+      ];
+
+      server.use(
+        http.get('/api/v1/jobs', ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get('status') === 'failed') {
+            return HttpResponse.json(makeJobListResponse([jobs[1]], { total: 1 }));
+          }
+          return HttpResponse.json(makeJobListResponse(jobs, { total: 4 }));
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      expect(await screen.findByText('可刪任務甲')).toBeInTheDocument();
+
+      const headerCheckbox = screen.getByRole('checkbox', {
+        name: '全選本頁可刪除任務',
+      }) as HTMLInputElement;
+      const cb1 = screen.getByRole('checkbox', { name: '選取任務 可刪任務甲' }) as HTMLInputElement;
+      const cb2 = screen.getByRole('checkbox', { name: '選取任務 可刪任務乙' }) as HTMLInputElement;
+      const cbRun = screen.getByRole('checkbox', { name: '選取任務 執行中任務' }) as HTMLInputElement;
+      const cbSum = screen.getByRole('checkbox', { name: '選取任務 補產總結任務' }) as HTMLInputElement;
+
+      expect(cb1).toBeEnabled();
+      expect(cb2).toBeEnabled();
+      expect(cbRun).toBeDisabled();
+      expect(cbSum).toBeDisabled();
+      expect(cbRun).toHaveAttribute('title', '任務進行中，無法刪除');
+      expect(cbSum).toHaveAttribute('title', '任務進行中，無法刪除');
+
+      // 勾選單筆不會觸發導頁至詳情頁，且表頭呈現半選態 indeterminate
+      await user.click(cb1);
+      expect(screen.getByRole('heading', { name: '任務列表' })).toBeInTheDocument();
+      expect(cb1.checked).toBe(true);
+      expect(headerCheckbox.checked).toBe(false);
+      expect(headerCheckbox.indeterminate).toBe(true);
+      expect(screen.getByText('已選 1 筆')).toBeInTheDocument();
+
+      // 點擊表頭全選：選取所有可刪項目，自動跳過進行中與補產總結列
+      await user.click(headerCheckbox);
+      expect(cb1.checked).toBe(true);
+      expect(cb2.checked).toBe(true);
+      expect(cbRun.checked).toBe(false);
+      expect(cbSum.checked).toBe(false);
+      expect(headerCheckbox.checked).toBe(true);
+      expect(headerCheckbox.indeterminate).toBe(false);
+      expect(screen.getByText('已選 2 筆')).toBeInTheDocument();
+
+      // 切換狀態篩選時清空選取
+      await user.selectOptions(screen.getByLabelText('篩選狀態'), 'failed');
+      await waitFor(() => {
+        expect(screen.queryByText('已選 2 筆')).not.toBeInTheDocument();
+      });
+      expect(
+        (screen.getByRole('checkbox', { name: '選取任務 可刪任務乙' }) as HTMLInputElement).checked,
+      ).toBe(false);
+    });
+
+    it('確認批次刪除送出 job_ids、清除審閱草稿、回報部分略過並於末頁刪空退回前一頁', async () => {
+      const user = userEvent.setup();
+      let batchCalls: Array<{ job_ids: string[] }> = [];
+      let phase: 'initial' | 'after-partial' | 'after-last-page' = 'initial';
+
+      const page1Jobs = Array.from({ length: 20 }, (_, i) =>
+        makeJob({ job_id: `p1-${i + 1}`, title: `第一頁任務 ${i + 1}`, job_status: 'llm_done' }),
+      );
+      const page2Jobs = [
+        makeJob({ job_id: 'p2-1', title: '末頁任務甲', job_status: 'llm_done' }),
+        makeJob({ job_id: 'p2-2', title: '末頁任務乙', job_status: 'llm_done' }),
+      ];
+
+      window.localStorage.setItem(getDraftStorageKey('p2-1'), '{"version":1,"edits":{"1":"a"}}');
+      window.localStorage.setItem(getDraftStorageKey('p2-2'), '{"version":1,"edits":{"1":"b"}}');
+
+      server.use(
+        http.get('/api/v1/jobs', ({ request }) => {
+          const url = new URL(request.url);
+          const off = url.searchParams.get('offset') ?? '0';
+          if (phase === 'initial') {
+            if (off === '20') {
+              return HttpResponse.json(makeJobListResponse(page2Jobs, { total: 22, limit: 20, offset: 20 }));
+            }
+            return HttpResponse.json(makeJobListResponse(page1Jobs, { total: 22, limit: 20, offset: 0 }));
+          }
+          if (phase === 'after-partial') {
+            if (off === '20') {
+              return HttpResponse.json(makeJobListResponse([page2Jobs[1]], { total: 21, limit: 20, offset: 20 }));
+            }
+            return HttpResponse.json(makeJobListResponse(page1Jobs, { total: 21, limit: 20, offset: 0 }));
+          }
+          // after-last-page：第 2 頁已被刪空，只剩第 1 頁 20 筆
+          return HttpResponse.json(makeJobListResponse(page1Jobs, { total: 20, limit: 20, offset: 0 }));
+        }),
+        http.post('/api/v1/jobs/batch-delete', async ({ request }) => {
+          const body = (await request.json()) as { job_ids: string[] };
+          batchCalls.push(body);
+          if (batchCalls.length === 1) {
+            phase = 'after-partial';
+            return HttpResponse.json({
+              deleted_ids: ['p2-1'],
+              skipped: [{ job_id: 'p2-2', reason: '任務仍在補產會議總結，無法刪除' }],
+            } satisfies Schemas['BatchDeleteJobsResponse']);
+          }
+          phase = 'after-last-page';
+          return HttpResponse.json({
+            deleted_ids: ['p2-2'],
+            skipped: [],
+          } satisfies Schemas['BatchDeleteJobsResponse']);
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      expect(await screen.findByText('第一頁任務 1')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '下一頁' }));
+      expect(await screen.findByText('末頁任務甲')).toBeInTheDocument();
+
+      // 第一次批次刪除：全選末頁 2 筆，模擬 1 筆成功、1 筆略過
+      await user.click(screen.getByRole('checkbox', { name: '全選本頁可刪除任務' }));
+      await user.click(screen.getByRole('button', { name: '刪除已選取' }));
+
+      const dialog1 = await screen.findByRole('dialog');
+      expect(within(dialog1).getByText(/外部 CLI/)).toBeInTheDocument();
+      expect(within(dialog1).getByText(/共用詞庫/)).toBeInTheDocument();
+      await user.click(within(dialog1).getByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => {
+        expect(batchCalls).toHaveLength(1);
+      });
+      expect(new Set(batchCalls[0].job_ids)).toEqual(new Set(['p2-1', 'p2-2']));
+      expect(window.localStorage.getItem(getDraftStorageKey('p2-1'))).toBeNull();
+      expect(window.localStorage.getItem(getDraftStorageKey('p2-2'))).not.toBeNull();
+      expect(await screen.findByText('已刪除 1 筆，略過 1 筆')).toBeInTheDocument();
+      expect(screen.getByText(/任務仍在補產會議總結，無法刪除/)).toBeInTheDocument();
+
+      // 第二次刪除：刪掉末頁最後 1 筆後，自動退回第 1 頁並顯示全數成功 toast
+      await user.click(screen.getByRole('checkbox', { name: '選取任務 末頁任務乙' }));
+      await user.click(screen.getByRole('button', { name: '刪除已選取' }));
+      const dialog2 = await screen.findByRole('dialog');
+      await user.click(within(dialog2).getByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => {
+        expect(batchCalls).toHaveLength(2);
+      });
+      expect(window.localStorage.getItem(getDraftStorageKey('p2-2'))).toBeNull();
+      expect(await screen.findByText('已刪除 1 筆任務')).toBeInTheDocument();
+      expect(await screen.findByText('第一頁任務 1')).toBeInTheDocument();
+      expect(screen.getByText('顯示第 1–20 筆，共 20 筆')).toBeInTheDocument();
     });
   });
 
@@ -1313,6 +1477,92 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       expect(await screen.findByRole('heading', { name: '單人演講錄音' })).toBeInTheDocument();
       expect(screen.getByText('說話者：已停用（靜音切分）')).toBeInTheDocument();
+    });
+
+    it('進行中或補產會議總結期間停用「刪除任務」按鈕；確認後呼叫 DELETE /api/v1/jobs/{id}、清草稿並導回 /studio/jobs', async () => {
+      const user = userEvent.setup();
+
+      // 1. 主任務進行中時「刪除任務」停用
+      server.use(
+        http.get('/api/v1/jobs/job-del-running', () =>
+          HttpResponse.json(
+            makeJob({ job_id: 'job-del-running', title: '執行中詳情', job_status: 'running', available_files: [] }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-del-running/segments', () =>
+          HttpResponse.json({ job_id: 'job-del-running', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+      const view1 = renderAppAt(['/studio/jobs/job-del-running']);
+      expect(await screen.findByRole('button', { name: '刪除任務' })).toBeDisabled();
+      view1.unmount();
+
+      // 2. 補產會議總結進行中時「刪除任務」停用
+      server.use(
+        http.get('/api/v1/jobs/job-del-sum', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-del-sum',
+              title: '補產總結詳情',
+              job_status: 'llm_done',
+              summary_status: 'running',
+              available_files: ['srt', 'transcript'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-del-sum/segments', () =>
+          HttpResponse.json({ job_id: 'job-del-sum', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-del-sum/files/:kind', () => HttpResponse.text('內容')),
+      );
+      const view2 = renderAppAt(['/studio/jobs/job-del-sum']);
+      expect(await screen.findByRole('button', { name: '刪除任務' })).toBeDisabled();
+      view2.unmount();
+
+      // 3. 終止狀態可點擊「刪除任務」，確認後呼叫 DELETE、清草稿並導回列表
+      let deleteCalled = false;
+      window.localStorage.setItem(getDraftStorageKey('job-del-ok'), '{"version":1,"edits":{"1":"draft"}}');
+
+      server.use(
+        http.get('/api/v1/jobs/job-del-ok', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-del-ok',
+              title: '待刪除詳情任務',
+              job_status: 'llm_done',
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-del-ok/segments', () =>
+          HttpResponse.json({ job_id: 'job-del-ok', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-del-ok/files/:kind', () => HttpResponse.text('1\n00:00:00,000 --> 00:00:01,000\n測試')),
+        http.delete('/api/v1/jobs/job-del-ok', () => {
+          deleteCalled = true;
+          return HttpResponse.json({ deleted: true, job_id: 'job-del-ok' } satisfies Schemas['DeleteJobResponse']);
+        }),
+        http.get('/api/v1/jobs', () =>
+          HttpResponse.json(makeJobListResponse([], { total: 0 })),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-del-ok']);
+      const delBtn = await screen.findByRole('button', { name: '刪除任務' });
+      expect(delBtn).toBeEnabled();
+      await user.click(delBtn);
+
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText(/外部 CLI/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/共用詞庫/)).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => {
+        expect(deleteCalled).toBe(true);
+      });
+      expect(window.localStorage.getItem(getDraftStorageKey('job-del-ok'))).toBeNull();
+      expect(await screen.findByText('已刪除任務')).toBeInTheDocument();
+      expect(await screen.findByRole('heading', { name: '任務列表' })).toBeInTheDocument();
     });
   });
 
