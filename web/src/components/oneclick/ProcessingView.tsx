@@ -8,10 +8,10 @@ import {
   formatElapsed,
   formatStageProgressText,
   getJobDisplayName,
+  getStageSequenceForJob,
   isJobInProgress,
   parseStageProgress,
   STAGE_LABELS,
-  STAGE_SEQUENCE,
   type JobOut,
 } from './formatters';
 
@@ -53,7 +53,8 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
   const progressPct = computeJobProgressPercent(job);
   const stageProgress = parseStageProgress(job.stage_progress);
   const stageProgressText = formatStageProgressText(job.stage, stageProgress);
-  const activeStageIndex = job.stage ? STAGE_SEQUENCE.findIndex((s) => s.key === job.stage) : -1;
+  const stages = getStageSequenceForJob(job);
+  const activeStageIndex = job.stage ? stages.findIndex((s) => s.key === job.stage) : -1;
   const isFailed = job.job_status === 'failed';
   const isQueued = job.job_status === 'queued' || job.job_status === 'pending';
 
@@ -89,9 +90,9 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
           className="rounded-lg bg-surface border border-border p-6 flex flex-col gap-6"
           aria-label="處理步驟"
         >
-          {/* 五階段步驟條 */}
-          <ol className="grid grid-cols-5 gap-3">
-            {STAGE_SEQUENCE.map((step, idx) => {
+          {/* 階段步驟條（停用說話者辨識時為四步驟） */}
+          <ol className={`grid ${stages.length === 4 ? 'grid-cols-4' : 'grid-cols-5'} gap-3`}>
+            {stages.map((step, idx) => {
               let stepState: 'done' | 'active' | 'failed' | 'pending' = 'pending';
               if (isFailed) {
                 if (activeStageIndex >= 0) {
@@ -106,7 +107,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
               // The connector after step idx leads TO step idx+1; colour by next step's state.
               const nextIdx = idx + 1;
               const nextState = (() => {
-                if (nextIdx >= STAGE_SEQUENCE.length) return 'pending' as const;
+                if (nextIdx >= stages.length) return 'pending' as const;
                 if (isFailed) {
                   if (activeStageIndex >= 0) {
                     if (nextIdx < activeStageIndex) return 'done' as const;
@@ -160,7 +161,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
                         {idx + 1}
                       </span>
                     )}
-                    {idx < STAGE_SEQUENCE.length - 1 ? (
+                    {idx < stages.length - 1 ? (
                       <div className={`flex-1 h-0.5 ${connectorCls}`} aria-hidden="true" />
                     ) : null}
                   </div>

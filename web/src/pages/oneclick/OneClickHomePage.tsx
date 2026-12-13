@@ -65,12 +65,25 @@ export function OneClickHomePage() {
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [diarizeEnabled, setDiarizeEnabled] = useState(true);
+  const [diarizeTouched, setDiarizeTouched] = useState(false);
 
   const statusQuery = useQuery({
     queryKey: ['system-status'],
     queryFn: () => apiRequest<Schemas['SystemStatusResponse']>('/api/v1/system/status'),
     staleTime: 4000,
   });
+
+  const pipelineQuery = useQuery({
+    queryKey: ['settings', 'pipeline'],
+    queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
+    staleTime: 10_000,
+  });
+
+  useEffect(() => {
+    if (diarizeTouched || !pipelineQuery.data) return;
+    setDiarizeEnabled(pipelineQuery.data.effective_diarization !== 'none');
+  }, [diarizeTouched, pipelineQuery.data]);
 
   const isRed = statusQuery.data?.ready === 'red';
   const redReasons = statusQuery.data?.reasons ?? [];
@@ -197,6 +210,15 @@ export function OneClickHomePage() {
         if (trimmedTitle) {
           formData.append('title', trimmedTitle);
         }
+        if (diarizeTouched) {
+          if (!diarizeEnabled) {
+            formData.append('diarization', 'none');
+          } else {
+            const effective = pipelineQuery.data?.effective_diarization;
+            const backend = effective && effective !== 'none' ? effective : 'nemotron3';
+            formData.append('diarization', backend);
+          }
+        }
 
         try {
           const res = await apiRequest<Schemas['CreateJobAcceptedResponse']>(
@@ -225,6 +247,10 @@ export function OneClickHomePage() {
         setQueuedFiles((prev) => prev.filter((item) => !succeededIds.has(item.id)));
         void queryClient.invalidateQueries({ queryKey: ['oneclick-jobs'] });
         void queryClient.invalidateQueries({ queryKey: ['system-status'] });
+      }
+
+      if (createdJobs.length === batch.length) {
+        setDiarizeTouched(false);
       }
 
       // 單檔全部成功時直接導向處理頁；多檔時留在首頁並刷新列表
@@ -404,7 +430,21 @@ export function OneClickHomePage() {
                 ))}
               </div>
 
-              <div className="flex items-center justify-end pt-1">
+              <div className="flex items-center justify-between gap-4 pt-1 flex-wrap">
+                <label className="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={diarizeEnabled}
+                    disabled={submitting}
+                    onChange={(e) => {
+                      setDiarizeEnabled(e.target.checked);
+                      setDiarizeTouched(true);
+                    }}
+                    className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4 disabled:opacity-50"
+                  />
+                  <span>辨識不同說話者</span>
+                </label>
+
                 <Button
                   variant="primary"
                   size="lg"

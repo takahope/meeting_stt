@@ -255,6 +255,12 @@ export function ResultView({ job }: ResultViewProps) {
     [transcriptQuery.data],
   );
 
+  const hideSpeakerPanel =
+    job.diarization_enabled === false ||
+    (serverSpeakers.length === 0 &&
+      transcriptBlocks.length > 0 &&
+      transcriptBlocks.every((b) => !b.speaker));
+
   // 若 400 錯誤提到重複名稱，標記衝突欄位便於使用者辨識
   const duplicateLabels = useMemo(() => {
     if (!speakerError) return new Set<string>();
@@ -352,8 +358,14 @@ export function ResultView({ job }: ResultViewProps) {
           )}
         </section>
 
-        {/* 下半部雙欄：逐字稿／字幕分頁 + 說話者命名 */}
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-6 items-start">
+        {/* 下半部：逐字稿／字幕分頁（有說話者時雙欄附說話者命名，無說話者時單欄全寬） */}
+        <div
+          className={
+            hideSpeakerPanel
+              ? 'grid grid-cols-1 gap-6 items-start'
+              : 'grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-6 items-start'
+          }
+        >
           <section
             className="rounded-lg bg-surface border border-border overflow-hidden"
             aria-label="逐字稿與字幕"
@@ -403,7 +415,9 @@ export function ResultView({ job }: ResultViewProps) {
                     {transcriptBlocks.map((block, idx) => (
                       <div key={idx} className="py-3.5 first:pt-0 last:pb-0 flex flex-col gap-1">
                         <div className="flex items-center gap-2.5 text-ui-xs">
-                          <span className="font-semibold text-primary-accent">{block.speaker}</span>
+                          {block.speaker ? (
+                            <span className="font-semibold text-primary-accent">{block.speaker}</span>
+                          ) : null}
                           {/* 設計稿只顯示開始時間 */}
                           <span className="font-mono text-text-muted tabular-nums">
                             {extractStartTime(block.timeRange)}
@@ -439,80 +453,82 @@ export function ResultView({ job }: ResultViewProps) {
           </section>
 
           {/* 說話者命名卡片 */}
-          <section
-            className="rounded-lg bg-surface border border-border p-4 flex flex-col gap-3.5"
-            aria-label="說話者命名"
-          >
-            <h2 className="text-ui-md font-semibold text-text-main">說話者命名</h2>
+          {!hideSpeakerPanel ? (
+            <section
+              className="rounded-lg bg-surface border border-border p-4 flex flex-col gap-3.5"
+              aria-label="說話者命名"
+            >
+              <h2 className="text-ui-md font-semibold text-text-main">說話者命名</h2>
 
-            {serverSpeakers.length === 0 ? (
-              <p className="text-ui-xs text-text-muted">目前無法取得說話者標籤。</p>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (speakerMutation.isPending) return;
-                  const payload: Record<string, string> = {};
-                  for (const s of serverSpeakers) {
-                    payload[s.label] = (speakerDrafts[s.label] ?? '').trim();
-                  }
-                  speakerMutation.mutate(payload);
-                }}
-                className="flex flex-col gap-3"
-              >
-                <div className="flex flex-col gap-2.5">
-                  {serverSpeakers.map((s) => {
-                    const hasFieldError = duplicateLabels.has(s.label);
-                    return (
-                      <label key={s.label} className="flex flex-col gap-1">
-                        <span className="font-mono text-ui-xs text-text-muted">{s.label}</span>
-                        <input
-                          type="text"
-                          value={speakerDrafts[s.label] ?? ''}
-                          placeholder="輸入說話者名稱…"
-                          aria-invalid={hasFieldError || undefined}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setSpeakerDrafts((prev) => ({ ...prev, [s.label]: val }));
-                            setSpeakerError(null);
-                            setSpeakerSavedMessage(null);
-                          }}
-                          className={`h-8 px-2.5 rounded-md bg-canvas border text-ui-sm text-text-main placeholder:text-text-muted focus:ring-2 ${
-                            hasFieldError
-                              ? 'border-danger focus:border-danger focus:ring-danger/30'
-                              : 'border-border focus:border-primary focus:ring-primary/30'
-                          }`}
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-
-                {speakerError ? (
-                  <p role="alert" className="text-ui-xs text-danger break-words">
-                    {speakerError}
-                  </p>
-                ) : null}
-
-                {speakerSavedMessage ? (
-                  <p role="status" className="text-ui-xs text-success">
-                    {speakerSavedMessage}
-                  </p>
-                ) : null}
-
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={speakerMutation.isPending}
-                  className="w-full"
+              {serverSpeakers.length === 0 ? (
+                <p className="text-ui-xs text-text-muted">目前無法取得說話者標籤。</p>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (speakerMutation.isPending) return;
+                    const payload: Record<string, string> = {};
+                    for (const s of serverSpeakers) {
+                      payload[s.label] = (speakerDrafts[s.label] ?? '').trim();
+                    }
+                    speakerMutation.mutate(payload);
+                  }}
+                  className="flex flex-col gap-3"
                 >
-                  {speakerMutation.isPending ? '套用中…' : '套用'}
-                </Button>
-              </form>
-            )}
+                  <div className="flex flex-col gap-2.5">
+                    {serverSpeakers.map((s) => {
+                      const hasFieldError = duplicateLabels.has(s.label);
+                      return (
+                        <label key={s.label} className="flex flex-col gap-1">
+                          <span className="font-mono text-ui-xs text-text-muted">{s.label}</span>
+                          <input
+                            type="text"
+                            value={speakerDrafts[s.label] ?? ''}
+                            placeholder="輸入說話者名稱…"
+                            aria-invalid={hasFieldError || undefined}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSpeakerDrafts((prev) => ({ ...prev, [s.label]: val }));
+                              setSpeakerError(null);
+                              setSpeakerSavedMessage(null);
+                            }}
+                            className={`h-8 px-2.5 rounded-md bg-canvas border text-ui-sm text-text-main placeholder:text-text-muted focus:ring-2 ${
+                              hasFieldError
+                                ? 'border-danger focus:border-danger focus:ring-danger/30'
+                                : 'border-border focus:border-primary focus:ring-primary/30'
+                            }`}
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
 
-            <p className="text-ui-xs text-text-muted">總結內容不會隨改名更新</p>
-          </section>
+                  {speakerError ? (
+                    <p role="alert" className="text-ui-xs text-danger break-words">
+                      {speakerError}
+                    </p>
+                  ) : null}
+
+                  {speakerSavedMessage ? (
+                    <p role="status" className="text-ui-xs text-success">
+                      {speakerSavedMessage}
+                    </p>
+                  ) : null}
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={speakerMutation.isPending}
+                    className="w-full"
+                  >
+                    {speakerMutation.isPending ? '套用中…' : '套用'}
+                  </Button>
+                </form>
+              )}
+
+              <p className="text-ui-xs text-text-muted">總結內容不會隨改名更新</p>
+            </section>
+          ) : null}
         </div>
 
         {/* 底部工作台審閱連結 */}
