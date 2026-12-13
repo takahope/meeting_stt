@@ -659,10 +659,25 @@ export interface components {
             audio: string;
             /** Correction Llm */
             correction_llm?: string | null;
+            /**
+             * Diarization
+             * @description 說話者辨識後端覆寫（例如 nemotron3、pyannote-community-1、none）
+             */
+            diarization?: string | null;
             /** Docx */
             docx?: boolean | null;
             /** Domain */
             domain?: string | null;
+            /**
+             * Engine Concurrency
+             * @description ASR 引擎並行數覆寫（正整數）
+             */
+            engine_concurrency?: number | null;
+            /**
+             * Engines
+             * @description 逗號分隔的 ASR 引擎組合覆寫（例如 cohere,breeze,qwen3）
+             */
+            engines?: string | null;
             /** Language */
             language?: string | null;
             /**
@@ -681,6 +696,11 @@ export interface components {
             speakers?: string | null;
             /** Summary Llm */
             summary_llm?: string | null;
+            /**
+             * Timing Engine
+             * @description 計時引擎覆寫（須在本次啟用的 engines 內）
+             */
+            timing_engine?: string | null;
             /**
              * Title
              * @description 錄音標題（選填）
@@ -1069,6 +1089,11 @@ export interface components {
             can_summarize: boolean;
             /** Created At */
             created_at?: string | null;
+            /**
+             * Diarization Enabled
+             * @default true
+             */
+            diarization_enabled: boolean;
             /** Domain Tag */
             domain_tag: string;
             /** Error Message */
@@ -1164,6 +1189,8 @@ export interface components {
          * @description 任務逐段審閱資料回應模型。
          */
         JobSegmentsResponse: {
+            /** Diarization Backend */
+            diarization_backend?: string | null;
             /** Job Id */
             job_id: string;
             /** Segments */

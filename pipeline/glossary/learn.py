@@ -41,9 +41,9 @@ if TYPE_CHECKING:
 _JOB_COMMENT_RE = re.compile(r"<!--\s*meeting-job:\s*([0-9a-f-]+)\s*-->", re.IGNORECASE)
 
 # 逐字稿段落標題的正則式
-# 格式：**[HH:MM:SS,mmm - HH:MM:SS,mmm] [顯示名稱]**
+# 格式：**[HH:MM:SS,mmm - HH:MM:SS,mmm] [顯示名稱]** 或 **[HH:MM:SS,mmm - HH:MM:SS,mmm]**
 _PARAGRAPH_HEADER_RE = re.compile(
-    r"^\*\*\[[\d:,]+ - [\d:,]+\] \[.+?\]\*\*$"
+    r"^\*\*\[[\d:,]+ - [\d:,]+\](?: \[.+?\])?\*\*$"
 )
 
 # 修改字元數上限（超過此值跳過，僅存入 human_final_text）

@@ -112,8 +112,9 @@ def run_transcription(
         with wave.open(str(wav_path), "rb") as wf:
             duration = wf.getnframes() / wf.getframerate()
 
-        # 說話者辨識（失敗時退回靜音切分）
-        _report("diarizing")
+        # 說話者辨識（停用時不發送 diarizing 進度；失敗時退回靜音切分）
+        if backend_name != "none":
+            _report("diarizing")
         turns = []
         try:
             turns = backend.diarize(wav_path, num_speakers=num_speakers)

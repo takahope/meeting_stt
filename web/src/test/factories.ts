@@ -41,6 +41,7 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     summary_queue_position: null,
     can_summarize: defaultCanSummarize,
     summarize_disabled_reason: null,
+    diarization_enabled: true,
     ...overrides,
   };
 }
