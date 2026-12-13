@@ -470,4 +470,78 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     expect(editor.value).toBe('VPN 雙因素認證下週二上線。');
     expect(screen.getByTestId('review-stats')).toHaveTextContent('已修改 0 段');
   });
+
+  it('diarization_backend 為 none 時，段落清單與編輯器均隱藏 SPEAKER_00 標籤，僅顯示段落編號與起訖時間', async () => {
+    setupReviewHandlers(
+      makeSegmentsResponse({
+        diarization_backend: 'none',
+        segments: [
+          {
+            segment_id: 1,
+            start: 252,
+            end: 285,
+            speaker: 'SPEAKER_00',
+            display_name: null,
+            engine_texts: { cohere: '單人演講第一段內容。' },
+            llm_corrected_text: '單人演講第一段內容。',
+            applied_corrections: [],
+          },
+          {
+            segment_id: 2,
+            start: 288,
+            end: 319,
+            speaker: 'SPEAKER_00',
+            display_name: null,
+            engine_texts: { cohere: '單人演講第二段內容。' },
+            llm_corrected_text: '單人演講第二段內容。',
+            applied_corrections: [],
+          },
+        ],
+      }),
+      makeJob({ job_id: JOB_ID, title: '單人演講', diarization_enabled: true }),
+    );
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const listSection = await screen.findByRole('region', { name: '段落清單' });
+    const editorSection = screen.getByRole('region', { name: '定稿編輯區' });
+
+    expect(within(listSection).getByText('#1')).toBeInTheDocument();
+    expect(within(listSection).getByText('04:12–04:45')).toBeInTheDocument();
+    expect(within(listSection).queryByText('SPEAKER_00')).not.toBeInTheDocument();
+
+    expect(within(editorSection).getByText('#1')).toBeInTheDocument();
+    expect(within(editorSection).getByText('04:12–04:45')).toBeInTheDocument();
+    expect(within(editorSection).queryByText('SPEAKER_00')).not.toBeInTheDocument();
+  });
+
+  it('job.diarization_enabled 為 false 時，即使 diarization_backend 未提供亦隱藏說話者標籤', async () => {
+    setupReviewHandlers(
+      makeSegmentsResponse({
+        diarization_backend: null,
+        segments: [
+          {
+            segment_id: 1,
+            start: 10,
+            end: 25,
+            speaker: 'SPEAKER_00',
+            display_name: null,
+            engine_texts: { cohere: '無說話者模式測試。' },
+            llm_corrected_text: '無說話者模式測試。',
+            applied_corrections: [],
+          },
+        ],
+      }),
+      makeJob({ job_id: JOB_ID, title: '靜音切分任務', diarization_enabled: false }),
+    );
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const listSection = await screen.findByRole('region', { name: '段落清單' });
+    const editorSection = screen.getByRole('region', { name: '定稿編輯區' });
+
+    expect(within(listSection).getByText('00:10–00:25')).toBeInTheDocument();
+    expect(within(listSection).queryByText('SPEAKER_00')).not.toBeInTheDocument();
+    expect(within(editorSection).queryByText('SPEAKER_00')).not.toBeInTheDocument();
+  });
 });

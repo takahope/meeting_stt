@@ -10,6 +10,7 @@ interface SegmentEditorPanelProps {
   isModified: boolean;
   isDone: boolean;
   hasNext: boolean;
+  showSpeaker?: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onChangeText: (nextText: string) => void;
   onRevert: () => void;
@@ -23,6 +24,7 @@ export function SegmentEditorPanel({
   isModified,
   isDone,
   hasNext,
+  showSpeaker = true,
   textareaRef,
   onChangeText,
   onRevert,
@@ -62,10 +64,12 @@ export function SegmentEditorPanel({
           <span className="text-ui-xs font-mono text-text-muted tabular-nums whitespace-nowrap">
             {formatTimeRange(segment.start, segment.end)}
           </span>
-          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-elevated border border-border text-ui-xs font-medium text-text-main whitespace-nowrap">
-            <User className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
-            <span>{speakerLabel}</span>
-          </div>
+          {showSpeaker ? (
+            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-elevated border border-border text-ui-xs font-medium text-text-main whitespace-nowrap">
+              <User className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+              <span>{speakerLabel}</span>
+            </div>
+          ) : null}
           {isDone ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-success-soft text-success border border-success/30 text-ui-xs font-medium">
               已完成
