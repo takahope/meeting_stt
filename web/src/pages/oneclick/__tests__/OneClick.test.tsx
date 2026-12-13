@@ -1100,3 +1100,289 @@ describe('Ticket 49 一鍵結果頁單獨補產會議總結', () => {
     expect(await within(q0Card).findByText('排隊中，前面還有 0 個…')).toBeInTheDocument();
   });
 });
+
+describe('Ticket 51 一鍵層說話者辨識開關與無說話者呈現', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('一鍵首頁「辨識不同說話者」跟隨流程設定、未切換不送 diarization、取消勾選送 none 且不改寫全域設定', async () => {
+    const user = userEvent.setup();
+    const sentForms: Array<{ filename: string; diarization: FormDataEntryValue | null }> = [];
+    let pipelinePutCalls = 0;
+
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/recordings') && init?.body instanceof FormData) {
+        const audio = init.body.get('audio') as File | null;
+        sentForms.push({
+          filename: audio?.name ?? 'unknown',
+          diarization: init.body.get('diarization'),
+        });
+      }
+      return originalFetch(input, init);
+    });
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            diarization: 'nemotron3',
+            effective_diarization: 'nemotron3',
+          }),
+        ),
+      ),
+      http.put('/api/v1/settings/pipeline', () => {
+        pipelinePutCalls += 1;
+        return HttpResponse.json(makePipelineSettings());
+      }),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () =>
+        HttpResponse.json(
+          { job_id: `job-b-${sentForms.length}`, job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+          { status: 202 },
+        ),
+      ),
+    );
+
+    renderAppAt(['/']);
+
+    // 未選檔時不顯示「辨識不同說話者」勾選框
+    await screen.findByText('可以開始');
+    expect(screen.queryByLabelText('辨識不同說話者')).not.toBeInTheDocument();
+
+    // 1) 選入兩檔，未手動切換開關 → 預設勾選，送出時不附加 diarization 欄位
+    const fileInput = screen.getByLabelText('選擇錄音檔案');
+    await user.upload(fileInput, [
+      new File(['a'], 'a.m4a', { type: 'audio/mp4' }),
+      new File(['b'], 'b.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const checkbox = screen.getByLabelText('辨識不同說話者') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(sentForms).toHaveLength(2));
+    expect(sentForms).toEqual([
+      { filename: 'a.m4a', diarization: null },
+      { filename: 'b.m4a', diarization: null },
+    ]);
+
+    // 2) 再次選入兩檔並取消勾選 → 整批皆附帶 diarization=none，且完成後重設為跟隨流程設定
+    sentForms.length = 0;
+    await user.upload(fileInput, [
+      new File(['c'], 'c.m4a', { type: 'audio/mp4' }),
+      new File(['d'], 'd.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const checkbox2 = screen.getByLabelText('辨識不同說話者') as HTMLInputElement;
+    expect(checkbox2.checked).toBe(true);
+    await user.click(checkbox2);
+    expect(checkbox2.checked).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(sentForms).toHaveLength(2));
+    expect(sentForms).toEqual([
+      { filename: 'c.m4a', diarization: 'none' },
+      { filename: 'd.m4a', diarization: 'none' },
+    ]);
+    expect(pipelinePutCalls).toBe(0);
+
+    // 清空佇列後重新選檔，應已重設回跟隨流程設定（勾選）
+    await user.upload(fileInput, [new File(['e'], 'e.m4a', { type: 'audio/mp4' })]);
+    const checkbox3 = screen.getByLabelText('辨識不同說話者') as HTMLInputElement;
+    expect(checkbox3.checked).toBe(true);
+  });
+
+  it('全域流程設定為 none 時一鍵首頁預設不勾選，臨時勾選送出 nemotron3；全域為 pyannote-community-1 時重勾送回 pyannote-community-1', async () => {
+    const user = userEvent.setup();
+    const sentDiarizations: Array<FormDataEntryValue | null> = [];
+
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/recordings') && init?.body instanceof FormData) {
+        sentDiarizations.push(init.body.get('diarization'));
+      }
+      return originalFetch(input, init);
+    });
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            diarization: 'none',
+            effective_diarization: 'none',
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () =>
+        HttpResponse.json(
+          { job_id: `job-t-${sentDiarizations.length}`, job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+          { status: 202 },
+        ),
+      ),
+    );
+
+    const view1 = renderAppAt(['/']);
+    await screen.findByText('可以開始');
+
+    await user.upload(screen.getByLabelText('選擇錄音檔案'), [
+      new File(['1'], 'one.m4a', { type: 'audio/mp4' }),
+      new File(['2'], 'two.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const cb = screen.getByLabelText('辨識不同說話者') as HTMLInputElement;
+    await waitFor(() => expect(cb.checked).toBe(false));
+
+    // 臨時勾選 → 送出 nemotron3
+    await user.click(cb);
+    expect(cb.checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+
+    await waitFor(() => expect(sentDiarizations).toEqual(['nemotron3', 'nemotron3']));
+    view1.unmount();
+
+    // 全域設定為 pyannote-community-1：取消再勾選應送出 pyannote-community-1
+    sentDiarizations.length = 0;
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            diarization: 'pyannote-community-1',
+            effective_diarization: 'pyannote-community-1',
+          }),
+        ),
+      ),
+    );
+
+    renderAppAt(['/']);
+    await screen.findByText('可以開始');
+    await user.upload(screen.getByLabelText('選擇錄音檔案'), [
+      new File(['3'], 'three.m4a', { type: 'audio/mp4' }),
+      new File(['4'], 'four.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const cb2 = screen.getByLabelText('辨識不同說話者') as HTMLInputElement;
+    expect(cb2.checked).toBe(true);
+    await user.click(cb2);
+    await user.click(cb2);
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+
+    await waitFor(() =>
+      expect(sentDiarizations).toEqual(['pyannote-community-1', 'pyannote-community-1']),
+    );
+  });
+
+  it('處理中頁在 diarization_enabled=false 時移除「說話者辨識」步驟並依四步驟計算進度', async () => {
+    server.use(
+      http.get('/api/v1/jobs/job-nodiar-run', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-nodiar-run',
+            title: '單人演講',
+            job_status: 'running',
+            stage: 'correcting',
+            stage_progress: { done: 2, total: 4 },
+            diarization_enabled: false,
+            available_files: [],
+          }),
+        ),
+      ),
+    );
+
+    renderAppAt(['/m/job-nodiar-run']);
+
+    const stepsRegion = await screen.findByRole('region', { name: '處理步驟' });
+    const list = within(stepsRegion).getByRole('list');
+    const items = within(list).getAllByRole('listitem');
+    expect(items).toHaveLength(4);
+    expect(list.className).toContain('grid-cols-4');
+    expect(within(list).getByText('轉錄')).toBeInTheDocument();
+    expect(within(list).queryByText('說話者辨識')).not.toBeInTheDocument();
+    expect(within(list).getByText('融合校正')).toBeInTheDocument();
+    expect(within(list).getByText('會議總結')).toBeInTheDocument();
+    expect(within(list).getByText('匯出')).toBeInTheDocument();
+
+    // correcting 為四步驟中第 2 步 (index 1)：25% + (2/4)*25% = 38%
+    const progressbar = within(stepsRegion).getByRole('progressbar');
+    expect(progressbar).toHaveAttribute('aria-valuenow', '38');
+    expect(within(stepsRegion).getByText('38%')).toBeInTheDocument();
+  });
+
+  it('結果頁在 diarization_enabled=false 時隱藏說話者命名卡片、改單欄全寬且正常分段渲染無說話者逐字稿', async () => {
+    server.use(
+      http.get('/api/v1/jobs/job-nodiar-done', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-nodiar-done',
+            title: '教育訓練錄音',
+            job_status: 'llm_done',
+            diarization_enabled: false,
+            available_files: ['summary', 'transcript', 'srt'],
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-nodiar-done/files/summary', () =>
+        HttpResponse.text('### 課程重點\n\n- 完成系統導入說明'),
+      ),
+      http.get('/api/v1/jobs/job-nodiar-done/files/transcript', () =>
+        HttpResponse.text(
+          '<!-- meeting-job: job-nodiar-done -->\n\n**[00:00:01,000 - 00:00:10,000]**\n大家好，歡迎參加今天的訓練。\n\n**[00:00:12,500 - 00:00:25,000]**\n接著說明第二個章節。',
+        ),
+      ),
+      http.get('/api/v1/jobs/job-nodiar-done/segments', () =>
+        HttpResponse.json({
+          ...makeSegmentsResponse('job-nodiar-done', [{ speaker: 'SPEAKER_00' }]),
+          diarization_backend: 'none',
+        }),
+      ),
+    );
+
+    renderAppAt(['/m/job-nodiar-done']);
+
+    const transcriptPanel = await screen.findByRole('region', { name: '逐字稿與字幕' });
+    expect(await within(transcriptPanel).findByText('大家好，歡迎參加今天的訓練。')).toBeInTheDocument();
+    expect(within(transcriptPanel).getByText('接著說明第二個章節。')).toBeInTheDocument();
+    expect(within(transcriptPanel).getByText('00:00:01')).toBeInTheDocument();
+    expect(within(transcriptPanel).getByText('00:00:12')).toBeInTheDocument();
+    expect(within(transcriptPanel).queryByText(/SPEAKER_/)).not.toBeInTheDocument();
+
+    // 不顯示右側說話者命名卡片，下半部改為單欄（無 lg:grid-cols-[1fr_320px]）
+    expect(screen.queryByRole('region', { name: '說話者命名' })).not.toBeInTheDocument();
+    expect(transcriptPanel.parentElement?.className).not.toContain('lg:grid-cols-[1fr_320px]');
+  });
+
+  it('結果頁在無任何說話者標籤且逐字稿段落皆無說話者時，即使 diarization_enabled 未為 false 亦隱藏說話者命名卡片', async () => {
+    server.use(
+      http.get('/api/v1/jobs/job-nodiar-fallback', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-nodiar-fallback',
+            title: '舊任務無說話者',
+            job_status: 'llm_done',
+            diarization_enabled: true,
+            available_files: ['transcript'],
+            request_params: {},
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-nodiar-fallback/files/transcript', () =>
+        HttpResponse.text('**[00:01:05,000 - 00:01:20,000]**\n純文字內容。'),
+      ),
+      http.get('/api/v1/jobs/job-nodiar-fallback/segments', () =>
+        HttpResponse.json({ detail: '無' }, { status: 404 }),
+      ),
+    );
+
+    renderAppAt(['/m/job-nodiar-fallback']);
+
+    const transcriptPanel = await screen.findByRole('region', { name: '逐字稿與字幕' });
+    expect(await within(transcriptPanel).findByText('純文字內容。')).toBeInTheDocument();
+    expect(within(transcriptPanel).getByText('00:01:05')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '說話者命名' })).not.toBeInTheDocument();
+  });
+});

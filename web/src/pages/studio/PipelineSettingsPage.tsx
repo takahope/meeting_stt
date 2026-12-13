@@ -13,7 +13,7 @@ import { Spinner } from '../../components/ui/Spinner';
 import { useToast } from '../../context/ToastContext';
 
 const KNOWN_ENGINES = ['cohere', 'breeze', 'qwen3'] as const;
-const KNOWN_DIARIZATIONS = ['nemotron3', 'pyannote-3.1'] as const;
+const KNOWN_DIARIZATIONS = ['nemotron3', 'pyannote-community-1'] as const;
 const LANGUAGE_OPTIONS = [
   { value: 'zh', label: '繁體中文 (zh)' },
   { value: 'en', label: 'English (en)' },
@@ -70,13 +70,18 @@ export function PipelineSettingsPage() {
   const statsQuery = useGlossaryStatsQuery();
 
   const [form, setForm] = useState<PipelineFormState | null>(null);
+  const [lastActiveDiarization, setLastActiveDiarization] = useState<string>('nemotron3');
   const [dirtyFields, setDirtyFields] = useState<Set<PipelineFieldKey>>(() => new Set());
   const [validationError, setValidationError] = useState<string | null>(null);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
 
   useEffect(() => {
     if (!pipelineQuery.data) return;
-    setForm(buildInitialForm(pipelineQuery.data));
+    const initial = buildInitialForm(pipelineQuery.data);
+    setForm(initial);
+    if (initial.diarization && initial.diarization !== 'none') {
+      setLastActiveDiarization(initial.diarization);
+    }
     setDirtyFields(new Set());
     setValidationError(null);
   }, [pipelineQuery.data]);
@@ -123,7 +128,11 @@ export function PipelineSettingsPage() {
 
   const handleReset = () => {
     if (!pipelineQuery.data) return;
-    setForm(buildInitialForm(pipelineQuery.data));
+    const initial = buildInitialForm(pipelineQuery.data);
+    setForm(initial);
+    if (initial.diarization && initial.diarization !== 'none') {
+      setLastActiveDiarization(initial.diarization);
+    }
     setDirtyFields(new Set());
     setValidationError(null);
   };
@@ -215,8 +224,16 @@ export function PipelineSettingsPage() {
   const timingChoices = Array.from(
     new Set([...KNOWN_ENGINES, ...form.engines, form.timing_engine].filter(Boolean)),
   );
+  const diarizationEnabled = form.diarization !== 'none';
   const diarizationChoices = Array.from(
-    new Set([...KNOWN_DIARIZATIONS, data.effective_diarization, form.diarization].filter(Boolean)),
+    new Set(
+      [
+        ...KNOWN_DIARIZATIONS,
+        data.effective_diarization,
+        form.diarization,
+        lastActiveDiarization,
+      ].filter((d): d is string => Boolean(d) && d !== 'none'),
+    ),
   );
   const hasCustomLanguage =
     Boolean(form.language) && !LANGUAGE_OPTIONS.some((opt) => opt.value === form.language);
@@ -347,23 +364,49 @@ export function PipelineSettingsPage() {
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-ui-xs font-medium text-text-muted">
-                  說話者辨識（diarization）
-                  {data.diarization == null ? ` · 預設 ${data.effective_diarization}` : ''}
-                </span>
-                <select
-                  value={form.diarization}
-                  onChange={(e) => updateField('diarization', e.target.value)}
-                  className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
-                >
-                  {diarizationChoices.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="flex flex-col gap-1.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={diarizationEnabled}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        updateField('diarization', lastActiveDiarization || 'nemotron3');
+                      } else {
+                        if (form.diarization && form.diarization !== 'none') {
+                          setLastActiveDiarization(form.diarization);
+                        }
+                        updateField('diarization', 'none');
+                      }
+                    }}
+                    className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
+                  />
+                  <span className="text-ui-xs font-medium text-text-main">啟用說話者辨識</span>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-ui-xs font-medium text-text-muted">
+                    說話者辨識後端（diarization）
+                    {data.diarization == null ? ` · 預設 ${data.effective_diarization}` : ''}
+                  </span>
+                  <select
+                    value={diarizationEnabled ? form.diarization : lastActiveDiarization}
+                    disabled={!diarizationEnabled}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setLastActiveDiarization(nextVal);
+                      updateField('diarization', nextVal);
+                    }}
+                    className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {diarizationChoices.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

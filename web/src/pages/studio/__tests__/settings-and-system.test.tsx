@@ -622,6 +622,118 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(screen.getByText('目前繼承系統預設：agy')).toBeInTheDocument();
       expect(screen.getByText('預設：不指定領域')).toBeInTheDocument();
     });
+
+    it('啟用說話者辨識勾選框與後端選單（含 pyannote-community-1）、停用送 none、重勾恢復前次選項並保留自訂值', async () => {
+      const user = userEvent.setup();
+      const putPayloads: Record<string, unknown>[] = [];
+      let currentDiarization = 'nemotron3-cuda';
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              diarization: currentDiarization,
+              effective_diarization: currentDiarization,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          putPayloads.push(body);
+          if (typeof body.diarization === 'string') {
+            currentDiarization = body.diarization;
+          }
+          return HttpResponse.json(
+            makePipelineSettings({
+              diarization: currentDiarization,
+              effective_diarization: currentDiarization,
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const enableCheckbox = (await screen.findByLabelText('啟用說話者辨識')) as HTMLInputElement;
+      const backendSelect = screen.getByLabelText(/說話者辨識後端/) as HTMLSelectElement;
+
+      expect(enableCheckbox.checked).toBe(true);
+      expect(backendSelect).toBeEnabled();
+      expect(backendSelect.value).toBe('nemotron3-cuda');
+
+      // 選單含 nemotron3、pyannote-community-1 與既有的自訂值 nemotron3-cuda，不含舊的 pyannote-3.1 或 none
+      const optionValues = Array.from(backendSelect.options).map((o) => o.value);
+      expect(optionValues).toContain('nemotron3');
+      expect(optionValues).toContain('pyannote-community-1');
+      expect(optionValues).toContain('nemotron3-cuda');
+      expect(optionValues).not.toContain('pyannote-3.1');
+      expect(optionValues).not.toContain('none');
+
+      // 切換為 pyannote-community-1，再取消勾選 → 選單停用，儲存送出 { diarization: 'none' }
+      await user.selectOptions(backendSelect, 'pyannote-community-1');
+      expect(backendSelect.value).toBe('pyannote-community-1');
+
+      await user.click(enableCheckbox);
+      expect(enableCheckbox.checked).toBe(false);
+      expect(backendSelect).toBeDisabled();
+
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(1));
+      expect(putPayloads[0]).toEqual({ diarization: 'none' });
+
+      // 重新勾選 → 恢復先前選取的 pyannote-community-1
+      await user.click(enableCheckbox);
+      expect(enableCheckbox.checked).toBe(true);
+      expect(backendSelect).toBeEnabled();
+      expect(backendSelect.value).toBe('pyannote-community-1');
+
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(2));
+      expect(putPayloads[1]).toEqual({ diarization: 'pyannote-community-1' });
+    });
+
+    it('初始設定為 diarization=none 時取消勾選且停用選單，重新勾選預設恢復 nemotron3', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              diarization: 'none',
+              effective_diarization: 'none',
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          capturedPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            makePipelineSettings({
+              diarization: (capturedPut.diarization as string) ?? 'nemotron3',
+              effective_diarization: (capturedPut.diarization as string) ?? 'nemotron3',
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const enableCheckbox = (await screen.findByLabelText('啟用說話者辨識')) as HTMLInputElement;
+      const backendSelect = screen.getByLabelText(/說話者辨識後端/) as HTMLSelectElement;
+
+      expect(enableCheckbox.checked).toBe(false);
+      expect(backendSelect).toBeDisabled();
+
+      await user.click(enableCheckbox);
+      expect(enableCheckbox.checked).toBe(true);
+      expect(backendSelect).toBeEnabled();
+      expect(backendSelect.value).toBe('nemotron3');
+
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(capturedPut).toEqual({ diarization: 'nemotron3' }));
+    });
   });
 
   describe('系統狀態頁 (/studio/system)', () => {
@@ -824,6 +936,32 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(screen.getByText('詞庫已設定但無法連線：connection refused')).toBeInTheDocument();
       expect(screen.getByText('連線異常')).toBeInTheDocument();
       expect(screen.getByText('connection refused')).toBeInTheDocument();
+    });
+
+    it('diarization 為 none 時以中性色顯示「已停用（靜音切分）」', async () => {
+      server.use(
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(
+            makeSystemStatus({
+              ready: 'green',
+              diarization: {
+                name: 'none',
+                importable: true,
+                model_cached: true,
+              },
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/system']);
+
+      const diarCard = await screen.findByRole('region', { name: '說話者辨識' });
+      expect(within(diarCard).getByText('none')).toBeInTheDocument();
+      const statusEl = within(diarCard).getByText('已停用（靜音切分）');
+      expect(statusEl).toBeInTheDocument();
+      expect(statusEl.className).toContain('text-text-muted');
+      expect(within(diarCard).queryByText('就緒')).not.toBeInTheDocument();
     });
   });
 });

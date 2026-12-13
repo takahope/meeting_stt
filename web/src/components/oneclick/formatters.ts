@@ -29,6 +29,13 @@ export const STAGE_SEQUENCE = [
 
 export type StageKey = (typeof STAGE_SEQUENCE)[number]['key'];
 
+export function getStageSequenceForJob(job: Pick<JobOut, 'diarization_enabled'>) {
+  if (job.diarization_enabled === false) {
+    return STAGE_SEQUENCE.filter((s) => s.key !== 'diarizing');
+  }
+  return STAGE_SEQUENCE;
+}
+
 const ONECLICK_STAGE_LABELS: Record<string, string> = Object.fromEntries(
   STAGE_SEQUENCE.map((s) => [s.key, s.label]),
 );
@@ -95,9 +102,10 @@ export function computeJobProgressPercent(job: JobOut): number {
   if (job.job_status === 'queued' || job.job_status === 'pending' || !job.stage) {
     return 0;
   }
-  const idx = STAGE_SEQUENCE.findIndex((s) => s.key === job.stage);
+  const stages = getStageSequenceForJob(job);
+  const idx = stages.findIndex((s) => s.key === job.stage);
   if (idx < 0) return 0;
-  const slice = 100 / STAGE_SEQUENCE.length;
+  const slice = 100 / stages.length;
   const base = idx * slice;
   const sp = parseStageProgress(job.stage_progress);
   if (sp) {
@@ -167,7 +175,7 @@ export interface TranscriptBlock {
   text: string;
 }
 
-const TRANSCRIPT_HEADER_RE = /^\*\*\[([^\]]+)\] \[([^\]\n]+)\]\*\*$/;
+const TRANSCRIPT_HEADER_RE = /^\*\*\[([^\]]+)\](?: \[([^\]\n]+)\])?\*\*$/;
 
 export function parseTranscriptBlocks(markdown: string): TranscriptBlock[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
@@ -190,7 +198,7 @@ export function parseTranscriptBlocks(markdown: string): TranscriptBlock[] {
       }
       current = {
         timeRange: match[1],
-        speaker: match[2],
+        speaker: match[2] ?? '',
         lines: [],
       };
     } else if (current) {

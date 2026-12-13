@@ -272,18 +272,24 @@ export function SystemStatusPage() {
                   {data.diarization.name}
                 </span>
               </div>
-              <span className={`text-ui-xs font-medium ${
-                !data.diarization.importable
-                  ? 'text-danger'
-                  : !data.diarization.model_cached
-                    ? 'text-amber-text'
-                    : 'text-success'
-              }`}>
-                {!data.diarization.importable
-                  ? '無法匯入'
-                  : !data.diarization.model_cached
-                    ? '尚未快取'
-                    : '就緒'}
+              <span
+                className={`text-ui-xs font-medium ${
+                  data.diarization.name === 'none'
+                    ? 'text-text-muted'
+                    : !data.diarization.importable
+                      ? 'text-danger'
+                      : !data.diarization.model_cached
+                        ? 'text-amber-text'
+                        : 'text-success'
+                }`}
+              >
+                {data.diarization.name === 'none'
+                  ? '已停用（靜音切分）'
+                  : !data.diarization.importable
+                    ? '無法匯入'
+                    : !data.diarization.model_cached
+                      ? '尚未快取'
+                      : '就緒'}
               </span>
             </section>
 
