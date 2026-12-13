@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
-import { makeGlossaryStats, makeJob, makePipelineSettings, makeSettingsLlm } from '../../../test/factories';
+import { makeGlossaryStats, makeJob, makePipelineSettings, makeSettingsLlm, makeSystemStatus } from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
 
@@ -589,6 +589,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       renderAppAt(['/studio/jobs/new']);
 
+      await user.click(await screen.findByRole('tab', { name: '匯入 raw_asr.json' }));
       const fileInput = screen.getByLabelText('選擇 raw_asr.json 檔案') as HTMLInputElement;
       const file = new File(['{"segments":[]}'], 'selected_raw_asr.json', {
         type: 'application/json',
@@ -671,6 +672,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(screen.getByLabelText(/略過 LLM 校正/)).toBeChecked();
       expect(screen.getByLabelText(/不產出會議總結/)).toBeChecked();
 
+      await user.click(screen.getByRole('tab', { name: '匯入 raw_asr.json' }));
       const fileInput = screen.getByLabelText('選擇 raw_asr.json 檔案') as HTMLInputElement;
       const file = new File(['{"segments":[]}'], 'pl_raw_asr.json', {
         type: 'application/json',
@@ -688,6 +690,259 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(capturedFields.timing_engine).toBeUndefined();
       expect(capturedFields.language).toBeUndefined();
       expect(capturedFields.domain).toBeUndefined();
+    });
+
+    it('預設為「上傳錄音檔」模式，拖放 .json 與 .m4a 時自動切換模式，且無說話者辨識的 raw_asr.json 隱藏說話者對應並顯示提示', async () => {
+      const user = userEvent.setup();
+      renderAppAt(['/studio/jobs/new']);
+
+      const recordingTab = await screen.findByRole('tab', { name: '上傳錄音檔' });
+      const rawAsrTab = screen.getByRole('tab', { name: '匯入 raw_asr.json' });
+      expect(recordingTab).toHaveAttribute('aria-selected', 'true');
+      expect(rawAsrTab).toHaveAttribute('aria-selected', 'false');
+
+      // 拖放 diarization_backend='none' 的 raw_asr.json → 自動切換至 raw_asr 模式並隱藏說話者對應輸入
+      const dropzone = screen.getByTestId('raw-asr-dropzone');
+      const jsonFile = new File(
+        [
+          JSON.stringify({
+            diarization_backend: 'none',
+            segments: [{ speaker: 'SPEAKER_00', results: { cohere: { text: '單人講課' } } }],
+          }),
+        ],
+        'solo_raw_asr.json',
+        { type: 'application/json' },
+      );
+      fireEvent.drop(dropzone, { dataTransfer: { files: [jsonFile] } });
+
+      await waitFor(() => {
+        expect(rawAsrTab).toHaveAttribute('aria-selected', 'true');
+      });
+      expect(await screen.findByText('solo_raw_asr.json')).toBeInTheDocument();
+      expect(await screen.findByText(/此檔案未啟用說話者辨識/)).toBeInTheDocument();
+      expect(screen.queryByLabelText('SPEAKER_00 顯示名稱')).not.toBeInTheDocument();
+      expect(screen.queryByRole('textbox', { name: '說話者對應' })).not.toBeInTheDocument();
+
+      // 在 raw_asr 模式下拖放 .m4a → 自動切回錄音模式並自動帶入會議名稱
+      const audioFile = new File(['fake-audio'], '2026_週會錄音.m4a', { type: 'audio/mp4' });
+      fireEvent.drop(screen.getByTestId('raw-asr-dropzone'), {
+        dataTransfer: { files: [audioFile] },
+      });
+
+      await waitFor(() => {
+        expect(recordingTab).toHaveAttribute('aria-selected', 'true');
+      });
+      expect(await screen.findByText('2026_週會錄音.m4a')).toBeInTheDocument();
+      expect((screen.getByLabelText('會議名稱') as HTMLInputElement).value).toBe('2026_週會錄音');
+
+      // 手動點擊分頁也能自由切換
+      await user.click(rawAsrTab);
+      expect(rawAsrTab).toHaveAttribute('aria-selected', 'true');
+    });
+
+    it('錄音模式：ASR 引擎與計時引擎連動、取消勾選說話者辨識隱藏說話者對應並送出 diarization=none 至 POST /api/v1/recordings', async () => {
+      const user = userEvent.setup();
+      let capturedFields: Record<string, string> = {};
+      let capturedAudioName = '';
+      let recordingsPostCount = 0;
+
+      const originalFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (
+          String(input) === '/api/v1/recordings' &&
+          init?.method === 'POST' &&
+          init.body instanceof FormData
+        ) {
+          capturedFields = {};
+          for (const [k, v] of init.body.entries()) {
+            if (v instanceof File) {
+              capturedAudioName = v.name;
+            } else {
+              capturedFields[k] = String(v);
+            }
+          }
+        }
+        return originalFetch(input, init);
+      });
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              engines: ['cohere', 'breeze', 'qwen3'],
+              effective_engines: ['cohere', 'breeze', 'qwen3'],
+              timing_engine: 'cohere',
+              effective_timing_engine: 'cohere',
+              engine_concurrency: 3,
+              effective_engine_concurrency: 3,
+              diarization: 'nemotron3',
+              effective_diarization: 'nemotron3',
+            }),
+          ),
+        ),
+        http.post('/api/v1/recordings', () => {
+          recordingsPostCount += 1;
+          return HttpResponse.json(
+            { job_id: 'job-rec-001', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+        http.get('/api/v1/jobs/job-rec-001', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-rec-001',
+              title: '單人演講',
+              job_status: 'queued',
+              diarization_enabled: false,
+              available_files: [],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-rec-001/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-rec-001',
+            diarization_backend: 'none',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      // 等待管線預設載入
+      const timingSelect = (await screen.findByLabelText('計時引擎')) as HTMLSelectElement;
+      await waitFor(() => {
+        expect(timingSelect.value).toBe('cohere');
+      });
+
+      // 選取錄音檔
+      const fileInput = screen.getByLabelText('選擇錄音檔或 raw_asr.json 檔案') as HTMLInputElement;
+      const audioFile = new File(['audio-bytes'], 'solo_talk.m4a', { type: 'audio/mp4' });
+      await user.upload(fileInput, audioFile);
+      expect(await screen.findByText('solo_talk.m4a')).toBeInTheDocument();
+
+      const titleInput = screen.getByLabelText('會議名稱') as HTMLInputElement;
+      expect(titleInput.value).toBe('solo_talk');
+      await user.clear(titleInput);
+      await user.type(titleInput, '單人演講');
+
+      // 取消勾選目前的計時引擎 cohere → 計時引擎自動切至剩餘第一個已勾選引擎 breeze
+      const cohereCheckbox = screen.getByLabelText('啟用 cohere 引擎') as HTMLInputElement;
+      const breezeCheckbox = screen.getByLabelText('啟用 breeze 引擎') as HTMLInputElement;
+      const qwen3Checkbox = screen.getByLabelText('啟用 qwen3 引擎') as HTMLInputElement;
+      await user.click(cohereCheckbox);
+      expect(timingSelect.value).toBe('breeze');
+      expect(within(timingSelect).queryByRole('option', { name: 'cohere' })).not.toBeInTheDocument();
+
+      // 再取消勾選 qwen3 → 僅剩 breeze，且 breeze 不可取消勾選（至少保留 1 個）
+      await user.click(qwen3Checkbox);
+      expect(breezeCheckbox).toBeDisabled();
+
+      // 調整並行數
+      const concInput = screen.getByLabelText('引擎並行數') as HTMLInputElement;
+      await user.clear(concInput);
+      await user.type(concInput, '2');
+
+      // 說話者辨識開關與後端選單
+      const diarCheckbox = screen.getByLabelText('啟用說話者辨識') as HTMLInputElement;
+      const diarSelect = screen.getByLabelText('說話者辨識後端') as HTMLSelectElement;
+      expect(diarCheckbox.checked).toBe(true);
+      expect(diarSelect).toBeEnabled();
+      expect(screen.getByRole('textbox', { name: '說話者對應' })).toBeInTheDocument();
+
+      // 先填入說話者對應並改選 pyannote-community-1，確認重新勾選能記住先前選項
+      await user.type(screen.getByRole('textbox', { name: '說話者對應' }), 'SPEAKER_00=講師');
+      await user.selectOptions(diarSelect, 'pyannote-community-1');
+      expect(diarSelect.value).toBe('pyannote-community-1');
+
+      // 取消勾選說話者辨識 → 後端選單停用、左側說話者對應隱藏
+      await user.click(diarCheckbox);
+      expect(diarSelect).toBeDisabled();
+      expect(screen.queryByRole('textbox', { name: '說話者對應' })).not.toBeInTheDocument();
+
+      // 重新勾選 → 恢復先前選取的 pyannote-community-1，再取消勾選以送出 diarization=none
+      await user.click(diarCheckbox);
+      expect(diarSelect).toBeEnabled();
+      expect(diarSelect.value).toBe('pyannote-community-1');
+      await user.click(diarCheckbox);
+      expect(diarSelect).toBeDisabled();
+
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
+
+      expect(await screen.findByRole('heading', { name: '單人演講' })).toBeInTheDocument();
+      fetchSpy.mockRestore();
+
+      expect(recordingsPostCount).toBe(1);
+      expect(capturedAudioName).toBe('solo_talk.m4a');
+      expect(capturedFields).toMatchObject({
+        title: '單人演講',
+        engines: 'breeze',
+        timing_engine: 'breeze',
+        engine_concurrency: '2',
+        diarization: 'none',
+      });
+      expect(capturedFields.speakers).toBeUndefined();
+    });
+
+    it('系統狀態為紅燈時阻擋錄音模式並顯示原因，但切換至匯入 raw_asr.json 模式可正常建立任務', async () => {
+      const user = userEvent.setup();
+      let jobsPostCount = 0;
+
+      server.use(
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(
+            makeSystemStatus({
+              ready: 'red',
+              reasons: ['此主機非 Apple Silicon，無法執行本機 MLX 轉錄'],
+            }),
+          ),
+        ),
+        http.post('/api/v1/jobs', () => {
+          jobsPostCount += 1;
+          return HttpResponse.json(
+            { job_id: 'job-raw-red-1', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+        http.get('/api/v1/jobs/job-raw-red-1', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-raw-red-1',
+              title: '紅燈下匯入任務',
+              job_status: 'queued',
+              available_files: [],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-raw-red-1/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-raw-red-1',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      // 錄音模式下顯示紅燈警告且停用送出按鈕
+      const alertBanner = await screen.findByRole('alert');
+      expect(alertBanner).toHaveTextContent('此主機非 Apple Silicon，無法執行本機 MLX 轉錄');
+      expect(screen.getByRole('button', { name: '建立並開始處理' })).toBeDisabled();
+
+      // 切換至「匯入 raw_asr.json」模式 → 不顯示紅燈阻擋警告，且送出按鈕恢復可用
+      await user.click(screen.getByRole('tab', { name: '匯入 raw_asr.json' }));
+      expect(screen.queryByText('系統尚未就緒，暫時無法上傳錄音')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '建立並開始處理' })).toBeEnabled();
+
+      const fileInput = screen.getByLabelText('選擇 raw_asr.json 檔案') as HTMLInputElement;
+      const jsonFile = new File(['{"segments":[]}'], 'remote_raw_asr.json', {
+        type: 'application/json',
+      });
+      await user.upload(fileInput, jsonFile);
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
+
+      expect(await screen.findByRole('heading', { name: '紅燈下匯入任務' })).toBeInTheDocument();
+      expect(jobsPostCount).toBe(1);
     });
   });
 
@@ -990,6 +1245,34 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         expect(audioDeleted).toBe(true);
         expect(screen.queryByRole('button', { name: '清除錄音' })).not.toBeInTheDocument();
       });
+    });
+
+    it('diarization_enabled 為 false 時，任務資訊卡顯示「說話者：已停用（靜音切分）」', async () => {
+      server.use(
+        http.get('/api/v1/jobs/job-no-diar/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-no-diar',
+            diarization_backend: 'none',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-no-diar', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-no-diar',
+              title: '單人演講錄音',
+              job_status: 'llm_done',
+              diarization_enabled: false,
+              available_files: [],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-no-diar']);
+
+      expect(await screen.findByRole('heading', { name: '單人演講錄音' })).toBeInTheDocument();
+      expect(screen.getByText('說話者：已停用（靜音切分）')).toBeInTheDocument();
     });
   });
 

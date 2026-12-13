@@ -11,6 +11,7 @@ interface SegmentListPanelProps {
   edits: Record<string, string>;
   doneSet: Set<string>;
   timingEngine?: string | null;
+  showSpeaker?: boolean;
   onSelect: (segId: string) => void;
   onToggleDone: (segId: string) => void;
 }
@@ -21,6 +22,7 @@ export function SegmentListPanel({
   edits,
   doneSet,
   timingEngine,
+  showSpeaker = true,
   onSelect,
   onToggleDone,
 }: SegmentListPanelProps) {
@@ -157,7 +159,9 @@ export function SegmentListPanel({
                     <span className="font-mono shrink-0">
                       {formatTimeRange(seg.start, seg.end)}
                     </span>
-                    <span className="truncate font-medium text-text-main/90">{speakerLabel}</span>
+                    {showSpeaker ? (
+                      <span className="truncate font-medium text-text-main/90">{speakerLabel}</span>
+                    ) : null}
                   </div>
 
                   <p

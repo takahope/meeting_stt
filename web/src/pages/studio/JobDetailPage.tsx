@@ -559,7 +559,7 @@ export function JobDetailPage() {
                 <span className="text-text-main">跟隨系統預設</span>
               )}
               <span className="text-ui-xs text-text-muted truncate">
-                說話者：{speakersText || '預設標籤'}
+                說話者：{job.diarization_enabled === false ? '已停用（靜音切分）' : speakersText || '預設標籤'}
               </span>
             </div>
           </section>

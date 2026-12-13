@@ -81,6 +81,8 @@ export function SegmentReviewPage() {
 
   const segments = useMemo(() => segmentsQuery.data?.segments ?? [], [segmentsQuery.data]);
   const doneSet = useMemo(() => new Set(doneIds), [doneIds]);
+  const showSpeaker =
+    job?.diarization_enabled !== false && segmentsQuery.data?.diarization_backend !== 'none';
 
   // 初次載入段落與草稿、檢查伺服器版本衝突（等待 job 載入完成以取得 timing_engine）
   useEffect(() => {
@@ -554,6 +556,7 @@ export function SegmentReviewPage() {
             edits={edits}
             doneSet={doneSet}
             timingEngine={timingEngine}
+            showSpeaker={showSpeaker}
             onSelect={handleSelectSegment}
             onToggleDone={handleToggleDone}
           />
@@ -564,6 +567,7 @@ export function SegmentReviewPage() {
             isModified={currentIsModified}
             isDone={doneSet.has(currentSegId)}
             hasNext={currentIndex >= 0 && currentIndex < segments.length - 1}
+            showSpeaker={showSpeaker}
             textareaRef={textareaRef}
             onChangeText={(nextText) =>
               updateSegmentText(currentSegId, currentInitialText, nextText)
