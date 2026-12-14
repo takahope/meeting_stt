@@ -1701,3 +1701,91 @@ describe('Ticket 58 一鍵首頁領域選擇與快捷新增', () => {
     await waitFor(() => expect(sentDomains).toEqual(['資安', '資安']));
   });
 });
+
+describe('Ticket 64 一鍵結果頁聲紋自動預填相容檢查', () => {
+  it('直接顯示後端高信心預填的說話者顯示名稱，維持極簡單次改名介面且不出現聲紋入庫或名冊控制項', async () => {
+    const user = userEvent.setup();
+    let putSpeakersBody: Record<string, string> | null = null;
+    let renamed = false;
+
+    server.use(
+      http.get('/api/v1/jobs/job-oc-vp', () =>
+        HttpResponse.json(
+          makeJob({
+            job_id: 'job-oc-vp',
+            title: '自動認人週會',
+            job_status: 'llm_done',
+            diarization_enabled: true,
+            available_files: ['summary', 'transcript', 'srt'],
+            request_params: {
+              speakers: renamed
+                ? 'SPEAKER_00=王經理,SPEAKER_01=林工程師'
+                : 'SPEAKER_00=王經理',
+            },
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs/job-oc-vp/files/summary', () =>
+        HttpResponse.text('### 會議摘要\n\n- 確認進度。'),
+      ),
+      http.get('/api/v1/jobs/job-oc-vp/files/transcript', () =>
+        HttpResponse.text(
+          renamed
+            ? '**[00:00:01,000 - 00:00:06,000] [王經理]**\n早安。\n\n**[00:00:07,000 - 00:00:12,000] [林工程師]**\n進度正常。'
+            : '**[00:00:01,000 - 00:00:06,000] [王經理]**\n早安。\n\n**[00:00:07,000 - 00:00:12,000] [SPEAKER_01]**\n進度正常。',
+        ),
+      ),
+      http.get('/api/v1/jobs/job-oc-vp/files/srt', () =>
+        HttpResponse.text('1\n00:00:01,000 --> 00:00:06,000\n[王經理] 早安。'),
+      ),
+      http.get('/api/v1/jobs/job-oc-vp/segments', () =>
+        HttpResponse.json(
+          makeSegmentsResponse('job-oc-vp', [
+            { speaker: 'SPEAKER_00', display_name: '王經理' },
+            { speaker: 'SPEAKER_01', display_name: renamed ? '林工程師' : null },
+          ]),
+        ),
+      ),
+      http.put('/api/v1/jobs/job-oc-vp/speakers', async ({ request }) => {
+        putSpeakersBody = (await request.json()) as Record<string, string>;
+        renamed = true;
+        return HttpResponse.json({
+          job_id: 'job-oc-vp',
+          speakers: putSpeakersBody,
+          re_exported_kinds: ['transcript', 'srt'],
+        } satisfies Schemas['PutSpeakersResponse']);
+      }),
+    );
+
+    renderAppAt(['/m/job-oc-vp']);
+
+    // 逐字稿直接顯示高信心預填的「王經理」，未匹配者維持「SPEAKER_01」
+    const transcriptPanel = await screen.findByRole('region', { name: '逐字稿與字幕' });
+    expect(await within(transcriptPanel).findByText('王經理')).toBeInTheDocument();
+    expect(within(transcriptPanel).getByText('SPEAKER_01')).toBeInTheDocument();
+
+    // 說話者命名卡片預填「王經理」，不出現聲紋入庫勾選、名冊下拉或音訊試聽
+    const speakerSection = screen.getByRole('region', { name: '說話者命名' });
+    const spk0Input = within(speakerSection).getByLabelText('SPEAKER_00') as HTMLInputElement;
+    const spk1Input = within(speakerSection).getByLabelText('SPEAKER_01') as HTMLInputElement;
+    expect(spk0Input.value).toBe('王經理');
+    expect(spk1Input.value).toBe('');
+
+    expect(screen.queryByText(/加入／更新聲紋/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/新增人物/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+    expect(document.querySelector('audio')).toBeNull();
+
+    // 仍維持單次改名呼叫 PUT /speakers
+    await user.type(spk1Input, '林工程師');
+    await user.click(within(speakerSection).getByRole('button', { name: '套用' }));
+
+    await waitFor(() => {
+      expect(putSpeakersBody).toEqual({
+        SPEAKER_00: '王經理',
+        SPEAKER_01: '林工程師',
+      });
+    });
+    expect(await within(transcriptPanel).findByText('林工程師')).toBeInTheDocument();
+  });
+});

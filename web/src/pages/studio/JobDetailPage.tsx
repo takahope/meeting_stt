@@ -33,6 +33,7 @@ import {
   parseStageProgress,
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
+import { JobSpeakersVoiceprintPanel } from '../../components/jobs/JobSpeakersVoiceprintPanel';
 import { RerunJobModal, type RerunStageOption } from '../../components/jobs/RerunJobModal';
 import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
 import { clearReviewDraft } from '../../components/review/reviewUtils';
@@ -608,6 +609,11 @@ export function JobDetailPage() {
             </section>
           ) : null}
         </div>
+
+        {/* 說話者與聲紋確認面板 */}
+        {!active && job.diarization_enabled !== false ? (
+          <JobSpeakersVoiceprintPanel job={job} />
+        ) : null}
 
         {/* 產物預覽與下載面板 */}
         <section
