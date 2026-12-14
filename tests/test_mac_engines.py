@@ -480,3 +480,23 @@ class TestEnsembleConcurrency:
         assert results["cohere"][0].text == "我們的系統"
         assert results["qwen3"][0].text == "我們的系統"
         assert results["breeze"][0].text == "天気软件"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("auto", None),
+        ("AUTO", None),
+        (" Auto ", None),
+        ("zh", "zh"),
+        (" zh-TW ", "zh-TW"),
+        ("en", "en"),
+    ],
+)
+def test_normalize_language_hint(raw: str | None, expected: str | None) -> None:
+    from pipeline.engines.base import normalize_language_hint
+
+    assert normalize_language_hint(raw) == expected

@@ -204,6 +204,7 @@ def create_app(
         glossary_url: "str | None" = None,
         domain: str = "資安",
         progress: "Callable[..., None] | None" = None,
+        engine_languages: "dict[str, str] | None" = None,
     ) -> Path:
         assert e2e_fake_raw_asr_path is not None
         if not e2e_fake_raw_asr_path.is_file():
@@ -3455,6 +3456,7 @@ def create_app(
             PipelineSettings as _PS,
             resolve_engine_language,
         )
+        from pipeline.engines.base import normalize_language_hint  # noqa: PLC0415
         if pl is None:
             pl = _PS()
 
@@ -3462,8 +3464,8 @@ def create_app(
         eff_engine_langs: dict[str, str] = {}
         for eng_name in KNOWN_ASR_ENGINES:
             resolved = resolve_engine_language(eng_name, effective_lang, pl.engine_languages) or "zh"
-            if eng_name == "cohere" and resolved.lower() == "auto":
-                resolved = "zh"
+            if eng_name == "cohere":
+                resolved = normalize_language_hint(resolved) or "zh"
             eff_engine_langs[eng_name] = resolved
 
         return PipelineSettingsOut(
@@ -3514,7 +3516,7 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> PipelineSettingsOut:
         """原子寫入流程設定（保留未知鍵；local-only 下拒絕雲端 LLM）。"""
-        from pipeline.config import KNOWN_ASR_ENGINES, _PROVIDER_NAME_RE  # noqa: PLC0415
+        from pipeline.config import validate_engine_languages  # noqa: PLC0415
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
         # 1. 驗證 LLM 規格（correction_llm / summary_llm）
@@ -3554,21 +3556,13 @@ def create_app(
         )
 
         # 2b. 驗證 engine_languages（已知引擎鍵；cohere 不可設為 auto）
-        if body.engine_languages is not None:
-            allowed_str = "、".join(KNOWN_ASR_ENGINES)
-            for eng_name, lang_val in body.engine_languages.items():
-                if eng_name not in KNOWN_ASR_ENGINES:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"pipeline.engine_languages 包含不支援的引擎：{eng_name!r}；目前僅支援 {allowed_str}",
-                    )
-                if lang_val is not None:
-                    cleaned = lang_val.strip()
-                    if eng_name == "cohere" and cleaned.lower() == "auto":
-                        raise HTTPException(
-                            status_code=400,
-                            detail="pipeline.engine_languages.cohere 不可設為 'auto'（Cohere 不支援自動偵測）",
-                        )
+        try:
+            validated_engine_languages = validate_engine_languages(
+                body.engine_languages,
+                allow_none_values=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         # 3. 原子寫入
         def _update(existing: dict[str, Any]) -> dict[str, Any]:
@@ -3594,16 +3588,15 @@ def create_app(
                     pipeline_data.pop(key, None)
 
             if "engine_languages" in body.model_fields_set:
-                if body.engine_languages is None:
+                if validated_engine_languages is None:
                     pipeline_data.pop("engine_languages", None)
                 else:
                     merged_el = dict(pipeline_data.get("engine_languages") or {})
-                    for eng_name, lang_val in body.engine_languages.items():
-                        if lang_val is None or not lang_val.strip():
+                    for eng_name, lang_val in validated_engine_languages.items():
+                        if lang_val is None:
                             merged_el.pop(eng_name, None)
                         else:
-                            cleaned = lang_val.strip()
-                            merged_el[eng_name] = "auto" if cleaned.lower() == "auto" else cleaned
+                            merged_el[eng_name] = lang_val
                     if merged_el:
                         pipeline_data["engine_languages"] = merged_el
                     else:
@@ -3826,6 +3819,15 @@ def create_app(
 
         return _build_settings_response()
 
+    def _server_args_for_profile(prof: Any) -> list[str]:
+        """組裝 llama-server 設定檔對應的啟動參數清單（供連線測試與預熱共用）。"""
+        from pipeline.llm.llama_server_manager import build_llama_server_args  # noqa: PLC0415
+
+        return build_llama_server_args(
+            getattr(prof, "context_size", 128000),
+            list(getattr(prof, "extra_args", []) or []),
+        )
+
     # ── POST /api/v1/settings/llm/test ───────────────────────────────────────
 
     @app.post(
@@ -3863,13 +3865,9 @@ def create_app(
                     )
                 # 啟動或重用常駐伺服器
                 from pipeline.llm.base import ProviderError as _ProviderError  # noqa: PLC0415
-                from pipeline.llm.llama_server_manager import build_llama_server_args  # noqa: PLC0415
                 t0 = time.monotonic()
                 try:
-                    server_args = build_llama_server_args(
-                        getattr(prof, "context_size", 128000),
-                        list(getattr(prof, "extra_args", []) or []),
-                    )
+                    server_args = _server_args_for_profile(prof)
                     inst = llama_manager._get_or_create_instance(
                         prof.model_path,
                         idle_timeout_min=prof.idle_timeout_min,
@@ -4644,6 +4642,10 @@ def create_app(
     )
     def stop_llm(
         name: str,
+        model_path: str | None = Query(
+            None,
+            description="指定要停止的舊模型路徑（切換 model_path 後清理原執行中實例用）",
+        ),
         _auth: None = Depends(_check_auth),
     ) -> LlmActionResponse:
         """立即停止指定 llama-server 設定檔的常駐程序。"""
@@ -4656,8 +4658,9 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"設定檔 {name!r} 不是 llama-server kind")
         if llama_manager is None:
             raise HTTPException(status_code=503, detail="llm stop 僅在 meeting serve 模式下支援（需傳入 llama_manager）")
+        target_model_path = model_path if (model_path and model_path.strip()) else prof.model_path
         with llama_manager._global_lock:
-            inst = llama_manager._instances.get(prof.model_path)
+            inst = llama_manager._instances.get(target_model_path)
         if inst is not None:
             try:
                 inst.stop()
@@ -4693,14 +4696,9 @@ def create_app(
         if llama_manager is None:
             raise HTTPException(status_code=503, detail="llm warmup 僅在 meeting serve 模式下支援（需傳入 llama_manager）")
 
-        from pipeline.llm.llama_server_manager import build_llama_server_args  # noqa: PLC0415
-
         model_path = prof.model_path
         idle_min = getattr(prof, "idle_timeout_min", 10) or 10
-        server_args = build_llama_server_args(
-            getattr(prof, "context_size", 128000),
-            list(getattr(prof, "extra_args", []) or []),
-        )
+        server_args = _server_args_for_profile(prof)
 
         # 在背景執行緒中非阻塞地啟動（觸發 loading 狀態後立即返回）
         def _bg_warmup() -> None:

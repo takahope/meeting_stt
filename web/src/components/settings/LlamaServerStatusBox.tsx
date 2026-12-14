@@ -19,7 +19,7 @@ export function LlamaServerStatusBox({
 }) {
   const stateKey = status?.state ?? 'stopped';
   const meta = LLAMA_STATE_META[stateKey] ?? { label: stateKey, tone: 'neutral' as const };
-  const showRestartBanner = restartRequired && stateKey !== 'stopped';
+  const showRestartBanner = restartRequired;
   const isBusy = stateKey === 'busy';
 
   return (

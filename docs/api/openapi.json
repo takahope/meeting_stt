@@ -5199,6 +5199,24 @@
               "title": "Name",
               "type": "string"
             }
+          },
+          {
+            "description": "指定要停止的舊模型路徑（切換 model_path 後清理原執行中實例用）",
+            "in": "query",
+            "name": "model_path",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "指定要停止的舊模型路徑（切換 model_path 後清理原執行中實例用）",
+              "title": "Model Path"
+            }
           }
         ],
         "responses": {

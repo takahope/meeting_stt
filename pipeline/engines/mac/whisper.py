@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio
+from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
 
 if TYPE_CHECKING:
     pass
@@ -80,15 +80,14 @@ class WhisperMacEngine:
         else:
             initial_prompt = DEFAULT_INITIAL_PROMPT
 
-        lang = language if language and language != "auto" else "zh"
+        lang = normalize_language_hint(language) or "zh"
         call_kwargs: dict[str, Any] = {
             "path_or_hf_repo": self._model_id,
+            "language": lang,
             "word_timestamps": True,
             "condition_on_previous_text": False,
             "hallucination_silence_threshold": 2.0,
         }
-        if lang != "auto":
-            call_kwargs["language"] = lang
         if initial_prompt:
             call_kwargs["initial_prompt"] = initial_prompt
 

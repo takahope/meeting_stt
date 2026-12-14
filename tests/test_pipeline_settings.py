@@ -455,3 +455,25 @@ def test_put_pipeline_settings_rejects_invalid_engine_languages(tmp_path: Path, 
     client, _ = _make_client(tmp_path)
     resp = client.put("/api/v1/settings/pipeline", json=payload)
     assert resp.status_code == 400
+
+
+def test_validate_engine_languages_shared_helper():
+    """validate_engine_languages 依 allow_none_values 控制 None 與空字串處理，並統一正規化 'auto'。"""
+    from pipeline.config import validate_engine_languages
+
+    assert validate_engine_languages(None) is None
+    assert validate_engine_languages({}, allow_none_values=False) is None
+    assert validate_engine_languages({}, allow_none_values=True) == {}
+    assert validate_engine_languages({"breeze": " AUTO ", "qwen3": " ja "}) == {
+        "breeze": "auto",
+        "qwen3": "ja",
+    }
+    assert validate_engine_languages(
+        {"breeze": None, "qwen3": "  ", "cohere": " en "},
+        allow_none_values=True,
+    ) == {"breeze": None, "qwen3": None, "cohere": "en"}
+
+    with pytest.raises(ValueError, match="cohere"):
+        validate_engine_languages({"cohere": "Auto"})
+    with pytest.raises(ValueError, match="非空字串"):
+        validate_engine_languages({"breeze": ""}, allow_none_values=False)

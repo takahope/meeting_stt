@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio
+from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
 
 if TYPE_CHECKING:
     pass
@@ -67,8 +67,7 @@ class CohereMacEngine:
         """
         from pipeline.models import WordToken  # noqa: PLC0415
 
-        cleaned = language.strip() if isinstance(language, str) else ""
-        lang = "zh" if (not cleaned or cleaned.lower() == "auto") else cleaned
+        lang = normalize_language_hint(language) or "zh"
 
         results: list[EngineResult] = []
         generate_kwargs: dict[str, Any] = {

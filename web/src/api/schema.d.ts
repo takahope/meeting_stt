@@ -3117,7 +3117,10 @@ export interface operations {
     };
     stop_llm_api_v1_system_llm__name__stop_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 指定要停止的舊模型路徑（切換 model_path 後清理原執行中實例用） */
+                model_path?: string | null;
+            };
             header?: never;
             path: {
                 name: string;

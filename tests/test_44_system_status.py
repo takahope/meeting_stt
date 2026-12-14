@@ -291,6 +291,74 @@ def test_llm_stop_400_wrong_kind(tmp_path: Path) -> None:
     assert "llama-server" in resp.json()["detail"]
 
 
+def test_llm_stop_with_explicit_old_model_path(tmp_path: Path) -> None:
+    """切換 model_path 後帶 ?model_path=舊路徑，應能停止舊模型實例並回傳目前設定路徑狀態。"""
+    import threading
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.llm.llama_server_manager import ServerStatus
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[providers.qwen4]\nkind = "llama-server"\nmodel_path = "/models/qwen4-new.gguf"\n',
+        encoding="utf-8",
+    )
+
+    class _FakeInst:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    old_inst = _FakeInst()
+
+    class _FakeMgr:
+        def __init__(self) -> None:
+            self._global_lock = threading.Lock()
+            self._instances = {"/models/qwen4-old.gguf": old_inst}
+
+        def status(self, model_path: str) -> ServerStatus:
+            state = "ready" if (model_path == "/models/qwen4-old.gguf" and not old_inst.stopped) else "stopped"
+            return ServerStatus(
+                state=state,
+                model=model_path.rsplit("/", 1)[-1],
+                port=51234 if state == "ready" else None,
+                rss_mb=None,
+                loading_started_at=None,
+                idle_remaining_sec=None,
+            )
+
+    mgr = _FakeMgr()
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda t: t(),
+        llama_manager=mgr,
+    )
+    client = TestClient(app)
+
+    # 未指定 model_path 時查不到新路徑的實例，舊實例未被停止
+    resp_default = client.post("/api/v1/system/llm/qwen4/stop")
+    assert resp_default.status_code == 200, resp_default.text
+    assert resp_default.json() == {"name": "qwen4", "state": "stopped", "ok": True}
+    assert old_inst.stopped is False
+
+    # 指定 ?model_path=舊路徑 時確實停止舊模型實例
+    resp_old = client.post(
+        "/api/v1/system/llm/qwen4/stop",
+        params={"model_path": "/models/qwen4-old.gguf"},
+    )
+    assert resp_old.status_code == 200, resp_old.text
+    assert resp_old.json() == {"name": "qwen4", "state": "stopped", "ok": True}
+    assert old_inst.stopped is True
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # POST /api/v1/system/llm/{name}/warmup
 # ═══════════════════════════════════════════════════════════════════════════════

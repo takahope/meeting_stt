@@ -85,7 +85,13 @@ export function LlmSettingsPage() {
   const hasAutoOpenedRef = useRef(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
-  const [restartRequiredNames, setRestartRequiredNames] = useState<Set<string>>(() => new Set());
+  const [pendingRestarts, setPendingRestarts] = useState<
+    Map<string, { oldModelPath: string | null }>
+  >(() => new Map());
+  const restartRequiredNames = useMemo(
+    () => new Set(pendingRestarts.keys()),
+    [pendingRestarts],
+  );
   const [restartingName, setRestartingName] = useState<string | null>(null);
 
   useEffect(() => {
@@ -129,13 +135,16 @@ export function LlmSettingsPage() {
     return map;
   }, [providers, statusQuery.data]);
 
-  // 若模型已變成 stopped，自動清除待重啟提示
+  // 若模型已變成 stopped，自動清除待重啟提示（更換 model_path 時須保留至實際點擊重啟停止舊模型為止）
   useEffect(() => {
-    setRestartRequiredNames((prev) => {
+    setPendingRestarts((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
-      const next = new Set(prev);
-      for (const name of prev) {
+      const next = new Map(prev);
+      for (const [name, entry] of prev.entries()) {
+        if (entry.oldModelPath !== null) {
+          continue;
+        }
         const live = llamaStatusByName.get(name);
         if (!live || live.state === 'stopped') {
           next.delete(name);
@@ -202,10 +211,16 @@ export function LlmSettingsPage() {
       const updated = await saveMutation.mutateAsync(buildBasePayload(nextProviders));
       if (startupChanged) {
         const live = llamaStatusByName.get(putProvider.name);
+        const modelPathChanged =
+          (prevProvider.model_path ?? '') !== (putProvider.model_path ?? '');
+        const oldModelPath = modelPathChanged ? (prevProvider.model_path ?? null) : null;
         if (live && live.state !== 'stopped') {
-          setRestartRequiredNames((prev) => {
-            const next = new Set(prev);
-            next.add(putProvider.name);
+          setPendingRestarts((prev) => {
+            const next = new Map(prev);
+            const existing = prev.get(putProvider.name);
+            next.set(putProvider.name, {
+              oldModelPath: existing?.oldModelPath ?? oldModelPath,
+            });
             return next;
           });
         }
@@ -225,15 +240,19 @@ export function LlmSettingsPage() {
     setRestartingName(name);
     try {
       const encoded = encodeURIComponent(name);
-      await apiRequest<Schemas['LlmActionResponse']>(`/api/v1/system/llm/${encoded}/stop`, {
+      const oldModelPath = pendingRestarts.get(name)?.oldModelPath ?? null;
+      const stopUrl = oldModelPath
+        ? `/api/v1/system/llm/${encoded}/stop?model_path=${encodeURIComponent(oldModelPath)}`
+        : `/api/v1/system/llm/${encoded}/stop`;
+      await apiRequest<Schemas['LlmActionResponse']>(stopUrl, {
         method: 'POST',
       });
       await apiRequest<Schemas['LlmActionResponse']>(`/api/v1/system/llm/${encoded}/warmup`, {
         method: 'POST',
       });
-      setRestartRequiredNames((prev) => {
+      setPendingRestarts((prev) => {
         if (!prev.has(name)) return prev;
-        const next = new Set(prev);
+        const next = new Map(prev);
         next.delete(name);
         return next;
       });

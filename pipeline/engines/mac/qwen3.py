@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio
+from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
 
 if TYPE_CHECKING:
     pass
@@ -84,8 +84,7 @@ class Qwen3MacEngine:
         else:
             context = DEFAULT_CONTEXT
 
-        cleaned = language.strip() if isinstance(language, str) else ""
-        lang: str | None = None if (not cleaned or cleaned.lower() == "auto") else cleaned
+        lang = normalize_language_hint(language)
 
         results: list[EngineResult] = []
         for seg in segments:

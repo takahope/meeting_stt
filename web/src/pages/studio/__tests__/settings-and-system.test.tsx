@@ -691,6 +691,123 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       );
       expect(screen.getByText(/稍後再重啟/)).toBeInTheDocument();
     });
+
+    it('更換 model_path 儲存後即使新路徑狀態為 stopped 仍保留重啟提示，點擊立即重啟先帶舊 model_path 呼叫 stop 再 warmup', async () => {
+      const user = userEvent.setup();
+      const recordedCalls: string[] = [];
+      let runningModelPath: string | null = '/models/qwen4.gguf';
+      let currentProvider = makeLlamaProvider({
+        name: 'qwen4',
+        model_path: '/models/qwen4.gguf',
+        temperature: 1.0,
+        top_p: 0.95,
+        top_k: 20,
+        min_p: 0.0,
+        max_tokens: null,
+        context_size: 128000,
+        extra_args: [],
+      });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [currentProvider],
+            }),
+          ),
+        ),
+        http.get('/api/v1/system/status', () => {
+          const isCurrentRunning =
+            runningModelPath !== null && runningModelPath === currentProvider.model_path;
+          return HttpResponse.json(
+            makeSystemStatus({
+              llm: [
+                {
+                  name: 'correction_llm',
+                  spec: 'profile:qwen4',
+                  kind: 'llama-server',
+                  locality: 'local',
+                  state: isCurrentRunning ? 'ready' : 'stopped',
+                  model_path: currentProvider.model_path,
+                  port: isCurrentRunning ? 51234 : null,
+                  rss_mb: isCurrentRunning ? 12000 : null,
+                  idle_remaining_sec: null,
+                },
+              ],
+            }),
+          );
+        }),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          const body = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          const sent = body.providers![0];
+          currentProvider = makeLlamaProvider({
+            ...currentProvider,
+            model_path: sent.model_path ?? currentProvider.model_path,
+          });
+          return HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [currentProvider],
+            }),
+          );
+        }),
+        http.post('/api/v1/system/llm/:name/stop', ({ request, params }) => {
+          const url = new URL(request.url);
+          recordedCalls.push(`${url.pathname}${url.search}`);
+          const targetMp = url.searchParams.get('model_path');
+          if (targetMp && targetMp === runningModelPath) {
+            runningModelPath = null;
+          }
+          return HttpResponse.json({ name: String(params.name), state: 'stopped', ok: true });
+        }),
+        http.post('/api/v1/system/llm/:name/warmup', ({ request, params }) => {
+          const url = new URL(request.url);
+          recordedCalls.push(`${url.pathname}${url.search}`);
+          runningModelPath = currentProvider.model_path ?? null;
+          return HttpResponse.json(
+            { name: String(params.name), state: 'loading', ok: true },
+            { status: 202 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      const modelPathInput = await screen.findByLabelText(/model_path/);
+      expect((modelPathInput as HTMLInputElement).value).toBe('/models/qwen4.gguf');
+      // 確認初始即時狀態為 ready
+      expect(await screen.findByText('51234')).toBeInTheDocument();
+
+      await user.clear(modelPathInput);
+      await user.type(modelPathInput, '/models/qwen4-new.gguf');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      // 新路徑 system/status 回傳 stopped（Port 變為 —），但重啟提示與「立即重啟」按鈕仍須保持顯示
+      await waitFor(() =>
+        expect((screen.getByLabelText(/model_path/) as HTMLInputElement).value).toBe(
+          '/models/qwen4-new.gguf',
+        ),
+      );
+      expect(await screen.findByText(/啟動參數已更新，重啟 llama-server 後生效/)).toBeInTheDocument();
+      const restartBtn = screen.getByRole('button', { name: '立即重啟' });
+      expect(restartBtn).toBeEnabled();
+
+      await user.click(restartBtn);
+
+      await waitFor(() =>
+        expect(recordedCalls).toEqual([
+          '/api/v1/system/llm/qwen4/stop?model_path=%2Fmodels%2Fqwen4.gguf',
+          '/api/v1/system/llm/qwen4/warmup',
+        ]),
+      );
+      expect(runningModelPath).toBe('/models/qwen4-new.gguf');
+      await waitFor(() =>
+        expect(
+          screen.queryByText(/啟動參數已更新，重啟 llama-server 後生效/),
+        ).not.toBeInTheDocument(),
+      );
+    });
   });
 
   describe('流程設定頁 (/studio/settings/pipeline)', () => {

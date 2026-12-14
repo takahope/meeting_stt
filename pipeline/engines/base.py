@@ -14,6 +14,16 @@ from typing import Protocol, runtime_checkable
 from pipeline.models import WordToken
 
 
+def normalize_language_hint(language: str | None) -> str | None:
+    """正規化語言提示字串：去除前後空白，空字串或 ``'auto'``（不分大小寫）回傳 ``None``。"""
+    if not isinstance(language, str):
+        return None
+    cleaned = language.strip()
+    if not cleaned or cleaned.lower() == "auto":
+        return None
+    return cleaned
+
+
 @dataclass(frozen=True, slots=True)
 class SegmentAudio:
     """一個 Segment 的音訊描述，傳給引擎用。

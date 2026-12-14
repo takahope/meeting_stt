@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from pipeline.config import resolve_engine_language
-from pipeline.engines.base import AsrEngine, EnginePrompt, EngineResult, SegmentAudio
+from pipeline.engines.base import AsrEngine, EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
 from pipeline.hallucination import is_hallucination
 from pipeline.models import WordToken
 from pipeline.text import to_traditional
@@ -303,9 +303,9 @@ def _postprocess(result: EngineResult, language: str | None) -> EngineResult:
         words = None
 
     # OpenCC 繁體化：有效語言為 zh / auto / None 時套用，明確指定 en / ja 等時跳過
-    normalized_lang = language.strip().lower() if isinstance(language, str) else None
+    normalized_lang = (normalize_language_hint(language) or "").lower()
     should_to_traditional = (
-        normalized_lang in (None, "", "zh", "auto")
+        normalized_lang in ("", "zh")
         or normalized_lang.startswith("zh-")
         or normalized_lang.startswith("zh_")
     )

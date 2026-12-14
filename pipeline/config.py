@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from pipeline.engines.base import normalize_language_hint
+
 # 測試 monkeypatch 覆寫用；未覆寫（None）時由 load_config() 依當前 HOME 動態組裝搜尋清單
 _CONFIG_SEARCH_PATHS: list[Path] | None = None
 
@@ -38,6 +40,17 @@ _PROVIDER_NAME_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
 KNOWN_ASR_ENGINES: tuple[str, ...] = ("cohere", "breeze", "qwen3")
 
 
+def _clean_language_setting(value: str | None) -> str | None:
+    """正規化設定層語言字串：保留有效代碼，各種大小寫的 ``'auto'`` 統一為 ``'auto'``，空白回傳 ``None``。"""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    hint = normalize_language_hint(cleaned)
+    return "auto" if hint is None else hint
+
+
 def resolve_engine_language(
     engine_name: str,
     global_language: str | None,
@@ -45,13 +58,56 @@ def resolve_engine_language(
 ) -> str | None:
     """解析單一引擎的實際有效語言：個別覆寫優先，否則退回全域語言。"""
     if engine_languages:
-        override = engine_languages.get(engine_name)
-        if isinstance(override, str) and override.strip():
-            return override.strip()
+        cleaned_override = _clean_language_setting(engine_languages.get(engine_name))
+        if cleaned_override is not None:
+            return cleaned_override
     if isinstance(global_language, str):
-        cleaned = global_language.strip()
-        return cleaned or None
+        return _clean_language_setting(global_language)
     return global_language
+
+
+def validate_engine_languages(
+    raw: Any,
+    *,
+    allow_none_values: bool = False,
+    prefix: str = "pipeline.engine_languages",
+    suffix: str = "",
+) -> dict[str, str | None] | None:
+    """驗證並正規化各 ASR 引擎個別語言覆寫表。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{prefix} 須為表（dict）{suffix}")
+
+    allowed = "、".join(KNOWN_ASR_ENGINES)
+    parsed: dict[str, str | None] = {}
+    for eng_name, lang_val in raw.items():
+        if eng_name not in KNOWN_ASR_ENGINES:
+            raise ValueError(
+                f"{prefix} 包含不支援的引擎：{eng_name!r}；目前僅支援 {allowed}{suffix}"
+            )
+        if lang_val is None:
+            if not allow_none_values:
+                raise ValueError(f"{prefix}.{eng_name} 須為非空字串{suffix}")
+            parsed[eng_name] = None
+            continue
+        if not isinstance(lang_val, str):
+            raise ValueError(f"{prefix}.{eng_name} 須為非空字串{suffix}")
+        cleaned = _clean_language_setting(lang_val)
+        if cleaned is None:
+            if not allow_none_values:
+                raise ValueError(f"{prefix}.{eng_name} 須為非空字串{suffix}")
+            parsed[eng_name] = None
+            continue
+        if eng_name == "cohere" and cleaned == "auto":
+            raise ValueError(
+                f"{prefix}.cohere 不可設為 'auto'（Cohere 不支援自動偵測）{suffix}"
+            )
+        parsed[eng_name] = cleaned
+
+    if not allow_none_values and not parsed:
+        return None
+    return parsed
 
 
 @dataclass
@@ -371,33 +427,17 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
         raise ValueError(f"設定檔 pipeline.docx 須為布林值（{path}）")
 
     # engine_languages
-    engine_languages: dict[str, str] | None = None
-    el_raw = pipeline_raw.get("engine_languages")
-    if el_raw is not None:
-        if not isinstance(el_raw, dict):
-            raise ValueError(f"設定檔 pipeline.engine_languages 須為表（dict）（{path}）")
-        parsed_el: dict[str, str] = {}
-        for eng_name, lang_val in el_raw.items():
-            if eng_name not in KNOWN_ASR_ENGINES:
-                allowed = "、".join(KNOWN_ASR_ENGINES)
-                raise ValueError(
-                    f"設定檔 pipeline.engine_languages 包含不支援的引擎：{eng_name!r}；"
-                    f"目前僅支援 {allowed}（{path}）"
-                )
-            if not isinstance(lang_val, str) or not lang_val.strip():
-                raise ValueError(
-                    f"設定檔 pipeline.engine_languages.{eng_name} 須為非空字串（{path}）"
-                )
-            cleaned_lang = lang_val.strip()
-            if cleaned_lang.lower() == "auto":
-                if eng_name == "cohere":
-                    raise ValueError(
-                        f"設定檔 pipeline.engine_languages.cohere 不可設為 'auto'"
-                        f"（Cohere 不支援自動偵測）（{path}）"
-                    )
-                cleaned_lang = "auto"
-            parsed_el[eng_name] = cleaned_lang
-        engine_languages = parsed_el or None
+    raw_el = validate_engine_languages(
+        pipeline_raw.get("engine_languages"),
+        allow_none_values=False,
+        prefix="設定檔 pipeline.engine_languages",
+        suffix=f"（{path}）",
+    )
+    engine_languages: dict[str, str] | None = (
+        {k: v for k, v in raw_el.items() if v is not None} or None
+        if raw_el
+        else None
+    )
 
     return PipelineSettings(
         engines=list(engines) if engines is not None else None,
