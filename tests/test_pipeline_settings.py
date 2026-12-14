@@ -53,6 +53,7 @@ def test_pipeline_settings_defaults():
     assert ps.no_summary is None
     assert ps.no_correction is None
     assert ps.docx is None
+    assert ps.engine_languages is None
 
 
 def test_pipeline_settings_parsed_from_toml(tmp_path: Path):
@@ -118,6 +119,74 @@ def test_pipeline_settings_missing_section(tmp_path: Path):
     ps = cfg.pipeline
     assert ps.engines is None
     assert ps.no_summary is None
+
+
+def test_pipeline_settings_engine_languages_parsed_from_toml(tmp_path: Path):
+    """load_config 正確解析 [pipeline.engine_languages] 各引擎覆寫。"""
+    from pipeline.config import load_config
+
+    toml = """\
+[pipeline]
+language = "zh"
+
+[pipeline.engine_languages]
+cohere = "zh"
+breeze = "auto"
+qwen3 = "ja"
+"""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(toml, encoding="utf-8")
+    cfg = load_config(cfg_path)
+    assert cfg.pipeline.engine_languages == {
+        "cohere": "zh",
+        "breeze": "auto",
+        "qwen3": "ja",
+    }
+
+
+@pytest.mark.parametrize("auto_val", ["auto", "AUTO", "Auto"])
+def test_pipeline_settings_rejects_cohere_auto(tmp_path: Path, auto_val: str):
+    """[pipeline.engine_languages] 明確拒絕 cohere = 'auto'（不分大小寫）。"""
+    from pipeline.config import load_config
+
+    toml = f"""\
+[pipeline.engine_languages]
+cohere = "{auto_val}"
+"""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(toml, encoding="utf-8")
+    with pytest.raises(ValueError, match="cohere"):
+        load_config(cfg_path)
+
+
+def test_pipeline_settings_rejects_unknown_engine_in_engine_languages(tmp_path: Path):
+    """[pipeline.engine_languages] 拒絕未知引擎鍵。"""
+    from pipeline.config import load_config
+
+    toml = """\
+[pipeline.engine_languages]
+whisperx = "en"
+"""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(toml, encoding="utf-8")
+    with pytest.raises(ValueError, match="whisperx"):
+        load_config(cfg_path)
+
+
+@pytest.mark.parametrize("bad_toml", [
+    '[pipeline.engine_languages]\nbreeze = ""\n',
+    '[pipeline.engine_languages]\nbreeze = "   "\n',
+    '[pipeline.engine_languages]\nbreeze = 123\n',
+    '[pipeline]\nengine_languages = "zh"\n',
+])
+def test_pipeline_settings_rejects_invalid_engine_languages_value(tmp_path: Path, bad_toml: str):
+    """[pipeline.engine_languages] 須為 dict 且值須為非空字串。"""
+    from pipeline.config import load_config
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(bad_toml, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(cfg_path)
 
 
 # ── GET /api/v1/settings/pipeline ────────────────────────────────────────────
@@ -285,3 +354,104 @@ def test_api_defaults_to_no_summary_without_pipeline_setting(tmp_path):
     assert resp.status_code == 202, resp.text
     job = client.get(f"/api/v1/jobs/{resp.json()['job_id']}").json()
     assert job["request_params"]["no_summary"] is True
+
+
+def test_get_pipeline_settings_engine_languages_and_cohere_auto_fallback(tmp_path: Path):
+    """GET 回傳 engine_languages 與 effective_engine_languages（cohere 遇 auto 展開為 zh）。"""
+    client, _ = _make_client(tmp_path)
+    empty_data = client.get("/api/v1/settings/pipeline").json()
+    assert empty_data["engine_languages"] is None
+    assert empty_data["effective_engine_languages"] == {
+        "cohere": "zh",
+        "breeze": "zh",
+        "qwen3": "zh",
+    }
+
+    toml = """\
+[pipeline]
+language = "auto"
+
+[pipeline.engine_languages]
+qwen3 = "ja"
+"""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    client2, _ = _make_client(sub, config_toml=toml)
+    data = client2.get("/api/v1/settings/pipeline").json()
+    assert data["engine_languages"] == {"qwen3": "ja"}
+    assert data["effective_engine_languages"] == {
+        "cohere": "zh",
+        "breeze": "auto",
+        "qwen3": "ja",
+    }
+
+
+def test_put_pipeline_settings_engine_languages_patch_and_clear(tmp_path: Path):
+    """PUT engine_languages 採 PATCH 語意，支援 null/空字串清除單一引擎並於全空時移除 TOML 子表。"""
+    client, cfg = _make_client(tmp_path)
+
+    # 1. 設定 breeze 與 qwen3
+    r1 = client.put(
+        "/api/v1/settings/pipeline",
+        json={"engine_languages": {"breeze": "auto", "qwen3": "ja"}},
+    )
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["engine_languages"] == {"breeze": "auto", "qwen3": "ja"}
+    assert d1["effective_engine_languages"] == {
+        "cohere": "zh",
+        "breeze": "auto",
+        "qwen3": "ja",
+    }
+
+    # 2. PATCH 只更新 cohere，保留 breeze 與 qwen3
+    r2 = client.put(
+        "/api/v1/settings/pipeline",
+        json={"engine_languages": {"cohere": "en"}},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["engine_languages"] == {
+        "breeze": "auto",
+        "qwen3": "ja",
+        "cohere": "en",
+    }
+
+    # 3. 以 null 清除 breeze、以空字串清除 qwen3，僅保留 cohere
+    r3 = client.put(
+        "/api/v1/settings/pipeline",
+        json={"engine_languages": {"breeze": None, "qwen3": ""}},
+    )
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["engine_languages"] == {"cohere": "en"}
+    parsed3 = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert parsed3["pipeline"]["engine_languages"] == {"cohere": "en"}
+
+    # 4. 清除最後一個 cohere → 移除 TOML [pipeline.engine_languages] 子表
+    r4 = client.put(
+        "/api/v1/settings/pipeline",
+        json={"engine_languages": {"cohere": None}},
+    )
+    assert r4.status_code == 200, r4.text
+    assert r4.json()["engine_languages"] is None
+    parsed4 = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert "engine_languages" not in parsed4.get("pipeline", {})
+
+    # 5. 設定後直接傳 engine_languages=null 整表清除
+    client.put("/api/v1/settings/pipeline", json={"engine_languages": {"breeze": "en"}})
+    r5 = client.put("/api/v1/settings/pipeline", json={"engine_languages": None})
+    assert r5.status_code == 200, r5.text
+    assert r5.json()["engine_languages"] is None
+    parsed5 = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert "engine_languages" not in parsed5.get("pipeline", {})
+
+
+@pytest.mark.parametrize("payload", [
+    {"engine_languages": {"cohere": "auto"}},
+    {"engine_languages": {"cohere": "AUTO"}},
+    {"engine_languages": {"unknown_eng": "zh"}},
+])
+def test_put_pipeline_settings_rejects_invalid_engine_languages(tmp_path: Path, payload: dict):
+    """PUT 拒絕 cohere='auto' 與未知引擎鍵，回傳 400。"""
+    client, _ = _make_client(tmp_path)
+    resp = client.put("/api/v1/settings/pipeline", json=payload)
+    assert resp.status_code == 400

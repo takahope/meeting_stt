@@ -10,6 +10,7 @@ CLI 旗標的優先度高於設定檔，由呼叫端（meeting_pipeline.py）負
 import math
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -32,6 +33,25 @@ def _default_config_search_paths() -> list[Path]:
 
 # Provider 名稱合法格式：小寫英數字、連字號與底線，長度 1–32
 _PROVIDER_NAME_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
+
+#: 支援個別語言覆寫的 ASR 引擎名稱
+KNOWN_ASR_ENGINES: tuple[str, ...] = ("cohere", "breeze", "qwen3")
+
+
+def resolve_engine_language(
+    engine_name: str,
+    global_language: str | None,
+    engine_languages: Mapping[str, str] | None,
+) -> str | None:
+    """解析單一引擎的實際有效語言：個別覆寫優先，否則退回全域語言。"""
+    if engine_languages:
+        override = engine_languages.get(engine_name)
+        if isinstance(override, str) and override.strip():
+            return override.strip()
+    if isinstance(global_language, str):
+        cleaned = global_language.strip()
+        return cleaned or None
+    return global_language
 
 
 @dataclass
@@ -159,6 +179,9 @@ class PipelineSettings:
 
     docx: bool | None = None
     """``true`` 表示同時輸出 .docx 格式。"""
+
+    engine_languages: dict[str, str] | None = None
+    """各 ASR 引擎個別語言覆寫（對應 ``[pipeline.engine_languages]``）。"""
 
 
 @dataclass
@@ -347,6 +370,35 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
     if docx is not None and not isinstance(docx, bool):
         raise ValueError(f"設定檔 pipeline.docx 須為布林值（{path}）")
 
+    # engine_languages
+    engine_languages: dict[str, str] | None = None
+    el_raw = pipeline_raw.get("engine_languages")
+    if el_raw is not None:
+        if not isinstance(el_raw, dict):
+            raise ValueError(f"設定檔 pipeline.engine_languages 須為表（dict）（{path}）")
+        parsed_el: dict[str, str] = {}
+        for eng_name, lang_val in el_raw.items():
+            if eng_name not in KNOWN_ASR_ENGINES:
+                allowed = "、".join(KNOWN_ASR_ENGINES)
+                raise ValueError(
+                    f"設定檔 pipeline.engine_languages 包含不支援的引擎：{eng_name!r}；"
+                    f"目前僅支援 {allowed}（{path}）"
+                )
+            if not isinstance(lang_val, str) or not lang_val.strip():
+                raise ValueError(
+                    f"設定檔 pipeline.engine_languages.{eng_name} 須為非空字串（{path}）"
+                )
+            cleaned_lang = lang_val.strip()
+            if cleaned_lang.lower() == "auto":
+                if eng_name == "cohere":
+                    raise ValueError(
+                        f"設定檔 pipeline.engine_languages.cohere 不可設為 'auto'"
+                        f"（Cohere 不支援自動偵測）（{path}）"
+                    )
+                cleaned_lang = "auto"
+            parsed_el[eng_name] = cleaned_lang
+        engine_languages = parsed_el or None
+
     return PipelineSettings(
         engines=list(engines) if engines is not None else None,
         timing_engine=timing_engine,
@@ -359,6 +411,7 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
         no_summary=no_summary,
         no_correction=no_correction,
         docx=docx,
+        engine_languages=engine_languages,
     )
 
 

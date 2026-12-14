@@ -72,3 +72,59 @@ def test_glossary_prompts_built_automatically(tmp_path, monkeypatch):
     assert "資安署" in seen["prompts"]["breeze"]
     assert "資安署" in seen["prompts"]["qwen3"]
     assert not seen["path"].exists()
+
+
+def test_cli_transcribe_passes_engine_languages_from_config_and_allows_global_override(tmp_path, monkeypatch):
+    """meeting transcribe 將 [pipeline.engine_languages] 傳入 run_transcription，且 -l 只覆寫全域預設。"""
+    import pipeline.transcription as tr
+    from pipeline.cli import main
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[pipeline]\nlanguage = "zh"\n\n[pipeline.engine_languages]\nbreeze = "auto"\nqwen3 = "ja"\n',
+        encoding="utf-8",
+    )
+
+    seen = {}
+
+    def _fake(**kw):
+        seen.update(kw)
+        raise RuntimeError("停在這裡")
+
+    monkeypatch.setattr(tr, "run_transcription", _fake)
+    with pytest.raises(RuntimeError):
+        main([
+            "transcribe",
+            str(_wav(tmp_path / "a.wav")),
+            "--config", str(cfg),
+            "--output-dir", str(tmp_path / "out"),
+            "-l", "en",
+            "--no-correction",
+            "--no-summary",
+        ])
+
+    assert seen["language"] == "en"
+    assert seen["engine_languages"] == {"breeze": "auto", "qwen3": "ja"}
+
+
+def test_transcribe_recording_forwards_engine_languages(tmp_path, monkeypatch):
+    """transcribe_recording 支援並轉傳 engine_languages 給 run_transcription。"""
+    import pipeline.transcription as tr
+
+    seen = {}
+
+    def _fake(**kw):
+        seen.update(kw)
+        return tmp_path / "out" / "a_raw_asr.json"
+
+    monkeypatch.setattr(tr, "run_transcription", _fake)
+    tr.transcribe_recording(
+        _wav(tmp_path / "a.wav"),
+        output_dir=tmp_path / "out",
+        engines=["cohere", "breeze"],
+        diarization="none",
+        language="en",
+        engine_languages={"breeze": "auto"},
+    )
+    assert seen["language"] == "en"
+    assert seen["engine_languages"] == {"breeze": "auto"}

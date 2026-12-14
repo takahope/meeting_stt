@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -37,6 +38,7 @@ def run_transcription(
     engine_concurrency: int = 1,
     runtime_label: str = "mlx (mac)",
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
+    engine_languages: Mapping[str, str] | None = None,
 ) -> Path:
     """執行完整轉錄流程，回傳輸出的 raw_asr.json 路徑。
 
@@ -156,6 +158,7 @@ def run_transcription(
                 language,
                 engine_concurrency=engine_concurrency,
                 timings=engine_times,
+                engine_languages=engine_languages,
             )
 
     # 組裝 RawAsr
@@ -262,6 +265,7 @@ def transcribe_recording(
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
     log: "Callable[[str], None] | None" = None,
     warnings: "list[str] | None" = None,
+    engine_languages: Mapping[str, str] | None = None,
 ) -> Path:
     """錄音 → raw_asr.json 的完整前段（CLI ``meeting transcribe`` 與 HTTP 錄音任務共用）。
 
@@ -292,6 +296,7 @@ def transcribe_recording(
             engine_concurrency=engine_concurrency,
             runtime_label="mlx (mac)",
             progress=progress,
+            engine_languages=engine_languages,
         )
     finally:
         if auto_prompts is not None:

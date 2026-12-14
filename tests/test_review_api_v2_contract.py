@@ -149,6 +149,12 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     assert expected_llama_fields.issubset(schemas["ProviderOut"]["properties"].keys())
     assert expected_llama_fields.issubset(schemas["PutProviderIn"]["properties"].keys())
 
+    # 7. Ticket 56：PipelineSettingsOut 與 PutPipelineSettingsRequest 含 engine_languages 欄位
+    ps_out_props = schemas["PipelineSettingsOut"]["properties"]
+    assert {"engine_languages", "effective_engine_languages"}.issubset(ps_out_props.keys())
+    ps_put_props = schemas["PutPipelineSettingsRequest"]["properties"]
+    assert "engine_languages" in ps_put_props
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""

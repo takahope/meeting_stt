@@ -67,12 +67,14 @@ class CohereMacEngine:
         """
         from pipeline.models import WordToken  # noqa: PLC0415
 
+        cleaned = language.strip() if isinstance(language, str) else ""
+        lang = "zh" if (not cleaned or cleaned.lower() == "auto") else cleaned
+
         results: list[EngineResult] = []
         generate_kwargs: dict[str, Any] = {
             "word_timestamps": True,
+            "language": lang,
         }
-        if language:
-            generate_kwargs["language"] = language
 
         for seg in segments:
             try:

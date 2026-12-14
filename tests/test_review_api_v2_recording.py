@@ -626,3 +626,68 @@ def test_real_ffprobe_rejects_bad_file_and_accepts_wav(tmp_path: Path, _db_urls,
     job = client.get(f"/api/v1/jobs/{ok.json()['job_id']}").json()
     assert job["has_audio"] is True
     assert 1.5 < job["audio_duration_sec"] < 2.5
+
+
+def test_post_recordings_and_rerun_pass_engine_languages_and_respect_global_override(
+    tmp_path: Path, _db_urls, _minimal_raw_asr_json
+) -> None:
+    """POST /api/v1/recordings 與 rerun 皆傳入 [pipeline.engine_languages]，單次全域覆寫不抹除個別覆寫。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        """\
+[pipeline]
+language = "zh"
+no_summary = true
+no_correction = true
+
+[pipeline.engine_languages]
+breeze = "auto"
+qwen3 = "ja"
+""",
+        encoding="utf-8",
+    )
+
+    seen_calls: list[dict[str, Any]] = []
+
+    def _capturing_transcribe(**kwargs: Any) -> Path:
+        seen_calls.append(dict(kwargs))
+        out_dir = Path(kwargs["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "raw_asr.json"
+        out.write_bytes(_minimal_raw_asr_json)
+        return out
+
+    g_url, j_url = _db_urls
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            job_executor=lambda task: task(),
+            transcribe_fn=_capturing_transcribe,
+            mac_env_check_fn=_mac_env_ok,
+            ffprobe_fn=_fake_ffprobe,
+        )
+    )
+
+    resp = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("meet.m4a", b"FAKE", "audio/mp4")},
+        data={"language": "en"},
+    )
+    assert resp.status_code == 202, resp.text
+    job_id = resp.json()["job_id"]
+
+    assert len(seen_calls) == 1
+    assert seen_calls[0]["language"] == "en"
+    assert seen_calls[0]["engine_languages"] == {"breeze": "auto", "qwen3": "ja"}
+
+    rerun_resp = client.post(f"/api/v1/jobs/{job_id}/rerun")
+    assert rerun_resp.status_code == 202, rerun_resp.text
+    assert len(seen_calls) == 2
+    assert seen_calls[1]["language"] == "en"
+    assert seen_calls[1]["engine_languages"] == {"breeze": "auto", "qwen3": "ja"}

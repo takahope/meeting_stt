@@ -79,3 +79,74 @@ def test_rule_replacement_hits_simplified_engine_output(tmp_path):
     repo.close()
     rule = next(s for s in report.stages if s.stage == "rule:qwen3")
     assert rule.term_hits == 1 and rule.term_total == 1
+
+
+@pytest.mark.parametrize("lang", ["zh", "auto", None])
+def test_postprocess_applies_opencc_for_zh_auto_and_none(lang):
+    """_postprocess 在有效語言為 zh / auto / None 時套用 OpenCC 繁體化。"""
+    from pipeline.engines.base import EngineResult
+    from pipeline.ensemble import _postprocess
+    from pipeline.models import WordToken
+
+    raw = EngineResult(
+        segment_id=1,
+        text="我们的软件系统",
+        words=[WordToken(word="软件", start=0.0, end=0.5)],
+        error=None,
+    )
+    out = _postprocess(raw, lang)
+    assert out.text == "我們的軟體系統"
+    assert out.words is not None
+    assert out.words[0].word == "軟體"
+
+
+@pytest.mark.parametrize("lang", ["en", "ja"])
+def test_postprocess_skips_opencc_for_non_zh_explicit_language(lang):
+    """_postprocess 在明確指定 en / ja 時跳過 OpenCC（避免誤改日文漢字）。"""
+    from pipeline.engines.base import EngineResult
+    from pipeline.ensemble import _postprocess
+    from pipeline.models import WordToken
+
+    raw = EngineResult(
+        segment_id=1,
+        text="今日の天気软件",
+        words=[WordToken(word="天気", start=0.0, end=0.5)],
+        error=None,
+    )
+    out = _postprocess(raw, lang)
+    assert out.text == "今日の天気软件"
+    assert out.words is not None
+    assert out.words[0].word == "天気"
+
+
+def test_run_ensemble_postprocesses_opencc_per_engine_effective_language(tmp_path: Path):
+    """run_ensemble 依各引擎實際有效語言獨立判定 OpenCC：auto 轉繁、明確 ja/en 跳過。"""
+    from unittest.mock import MagicMock
+
+    from pipeline.engines.base import EngineResult, SegmentAudio
+    from pipeline.ensemble import run_ensemble
+
+    qwen = MagicMock()
+    qwen.name = "qwen3"
+    qwen.transcribe.return_value = [EngineResult(segment_id=1, text="我们的系统", words=None, error=None)]
+
+    breeze = MagicMock()
+    breeze.name = "breeze"
+    breeze.transcribe.return_value = [EngineResult(segment_id=1, text="天気软件", words=None, error=None)]
+
+    cohere = MagicMock()
+    cohere.name = "cohere"
+    cohere.transcribe.return_value = [EngineResult(segment_id=1, text="我们的报告", words=None, error=None)]
+
+    seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
+    results = run_ensemble(
+        [seg],
+        [cohere, breeze, qwen],
+        {},
+        language="auto",
+        engine_concurrency=1,
+        engine_languages={"breeze": "ja"},
+    )
+    assert results["qwen3"][0].text == "我們的系統"
+    assert results["cohere"][0].text == "我們的報告"
+    assert results["breeze"][0].text == "天気软件"

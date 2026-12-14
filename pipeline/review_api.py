@@ -1235,6 +1235,12 @@ def create_app(
         rerun_diarization: str = params.get("diarization") or "nemotron3"
         rerun_concurrency: int = int(params.get("engine_concurrency") or 3)
         rerun_language: str = language or "zh"
+        _rerun_pl = getattr(cfg, "pipeline", None)
+        rerun_engine_languages: dict[str, str] | None = (
+            params["engine_languages"]
+            if "engine_languages" in params
+            else (dict(_rerun_pl.engine_languages) if _rerun_pl and _rerun_pl.engine_languages else None)
+        )
 
         effective_correction_llm: str | None = (
             None if no_correction else (
@@ -1271,6 +1277,7 @@ def create_app(
                 "engines": rerun_engines,
                 "diarization": rerun_diarization,
                 "engine_concurrency": rerun_concurrency,
+                "engine_languages": rerun_engine_languages,
             })
         elif params.get("diarization"):
             new_req_params_dict["diarization"] = params["diarization"]
@@ -1336,6 +1343,7 @@ def create_app(
 
             _rerun_glossary_url = _effective_glossary_url(cfg)
             _rerun_domain = dom
+            _rerun_engine_languages = rerun_engine_languages
 
             def _rerun_pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
                 _rerun_import_request.raw_asr_path = _effective_transcribe()(
@@ -1348,6 +1356,7 @@ def create_app(
                     glossary_url=_rerun_glossary_url,
                     domain=_rerun_domain,
                     progress=progress,
+                    engine_languages=_rerun_engine_languages,
                 )
 
             rerun_pre_fn = _rerun_pre_transcribe
@@ -1658,6 +1667,9 @@ def create_app(
 
         effective_speakers: str | None = None if effective_diarization == "none" else speakers
         effective_language: str = language or (_pl.language if _pl and _pl.language else "zh")
+        effective_engine_languages: dict[str, str] | None = (
+            dict(_pl.engine_languages) if _pl and _pl.engine_languages else None
+        )
 
         pipeline_domain = _pl.domain if _pl else None
         dom = domain_override or pipeline_domain or _effective_domain(cfg)
@@ -1808,6 +1820,7 @@ def create_app(
             "engine_concurrency": effective_concurrency,
             "speakers": effective_speakers,
             "language": effective_language,
+            "engine_languages": effective_engine_languages,
             "no_summary": effective_no_summary,
             "no_correction": effective_no_correction,
             "docx": effective_docx,
@@ -1885,6 +1898,7 @@ def create_app(
                 glossary_url=_rec_glossary_url,
                 domain=dom,
                 progress=progress,
+                engine_languages=effective_engine_languages,
             )
 
         def _task() -> None:
@@ -3402,6 +3416,7 @@ def create_app(
         no_summary: bool | None = None
         no_correction: bool | None = None
         docx: bool | None = None
+        engine_languages: dict[str, str] | None = None
         # 有效值（套用 [pipeline] 後的展開值，供前端顯示）
         effective_engines: list[str] = Field(default_factory=lambda: ["cohere", "breeze", "qwen3"])
         effective_timing_engine: str = "cohere"
@@ -3411,6 +3426,9 @@ def create_app(
         effective_no_summary: bool = True  # API 內建預設：不產總結
         effective_no_correction: bool = False
         effective_docx: bool = False
+        effective_engine_languages: dict[str, str] = Field(
+            default_factory=lambda: {"cohere": "zh", "breeze": "zh", "qwen3": "zh"}
+        )
 
     class PutPipelineSettingsRequest(BaseModel):
         """PUT /api/v1/settings/pipeline 請求模型。"""
@@ -3426,14 +3444,27 @@ def create_app(
         no_summary: bool | None = None
         no_correction: bool | None = None
         docx: bool | None = None
+        engine_languages: dict[str, str | None] | None = None
 
     def _build_pipeline_settings_response() -> PipelineSettingsOut:
         """以當前設定檔建立 PipelineSettingsOut。"""
         cfg = _resolve_config()
         pl = getattr(cfg, "pipeline", None)
-        from pipeline.config import PipelineSettings as _PS  # noqa: PLC0415
+        from pipeline.config import (  # noqa: PLC0415
+            KNOWN_ASR_ENGINES,
+            PipelineSettings as _PS,
+            resolve_engine_language,
+        )
         if pl is None:
             pl = _PS()
+
+        effective_lang = pl.language or "zh"
+        eff_engine_langs: dict[str, str] = {}
+        for eng_name in KNOWN_ASR_ENGINES:
+            resolved = resolve_engine_language(eng_name, effective_lang, pl.engine_languages) or "zh"
+            if eng_name == "cohere" and resolved.lower() == "auto":
+                resolved = "zh"
+            eff_engine_langs[eng_name] = resolved
 
         return PipelineSettingsOut(
             engines=pl.engines,
@@ -3447,15 +3478,17 @@ def create_app(
             no_summary=pl.no_summary,
             no_correction=pl.no_correction,
             docx=pl.docx,
+            engine_languages=pl.engine_languages,
             # effective（套用 [pipeline] 後的展開值）
             effective_engines=pl.engines or ["cohere", "breeze", "qwen3"],
             effective_timing_engine=pl.timing_engine or "cohere",
             effective_diarization=pl.diarization or "nemotron3",
             effective_engine_concurrency=pl.engine_concurrency or 3,
-            effective_language=pl.language or "zh",
+            effective_language=effective_lang,
             effective_no_summary=bool(pl.no_summary) if pl.no_summary is not None else True,
             effective_no_correction=bool(pl.no_correction) if pl.no_correction is not None else False,
             effective_docx=bool(pl.docx) if pl.docx is not None else False,
+            effective_engine_languages=eff_engine_langs,
         )
 
     # ── GET /api/v1/settings/pipeline ────────────────────────────────────────────
@@ -3481,7 +3514,7 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> PipelineSettingsOut:
         """原子寫入流程設定（保留未知鍵；local-only 下拒絕雲端 LLM）。"""
-        from pipeline.config import _PROVIDER_NAME_RE  # noqa: PLC0415
+        from pipeline.config import KNOWN_ASR_ENGINES, _PROVIDER_NAME_RE  # noqa: PLC0415
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
         # 1. 驗證 LLM 規格（correction_llm / summary_llm）
@@ -3520,6 +3553,23 @@ def create_app(
             else None
         )
 
+        # 2b. 驗證 engine_languages（已知引擎鍵；cohere 不可設為 auto）
+        if body.engine_languages is not None:
+            allowed_str = "、".join(KNOWN_ASR_ENGINES)
+            for eng_name, lang_val in body.engine_languages.items():
+                if eng_name not in KNOWN_ASR_ENGINES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"pipeline.engine_languages 包含不支援的引擎：{eng_name!r}；目前僅支援 {allowed_str}",
+                    )
+                if lang_val is not None:
+                    cleaned = lang_val.strip()
+                    if eng_name == "cohere" and cleaned.lower() == "auto":
+                        raise HTTPException(
+                            status_code=400,
+                            detail="pipeline.engine_languages.cohere 不可設為 'auto'（Cohere 不支援自動偵測）",
+                        )
+
         # 3. 原子寫入
         def _update(existing: dict[str, Any]) -> dict[str, Any]:
             pipeline_data: dict[str, Any] = dict(existing.get("pipeline") or {})
@@ -3542,6 +3592,22 @@ def create_app(
                     pipeline_data[key] = value
                 elif key in pipeline_data and body.model_fields_set and key in body.model_fields_set:
                     pipeline_data.pop(key, None)
+
+            if "engine_languages" in body.model_fields_set:
+                if body.engine_languages is None:
+                    pipeline_data.pop("engine_languages", None)
+                else:
+                    merged_el = dict(pipeline_data.get("engine_languages") or {})
+                    for eng_name, lang_val in body.engine_languages.items():
+                        if lang_val is None or not lang_val.strip():
+                            merged_el.pop(eng_name, None)
+                        else:
+                            cleaned = lang_val.strip()
+                            merged_el[eng_name] = "auto" if cleaned.lower() == "auto" else cleaned
+                    if merged_el:
+                        pipeline_data["engine_languages"] = merged_el
+                    else:
+                        pipeline_data.pop("engine_languages", None)
 
             if pipeline_data:
                 existing["pipeline"] = pipeline_data
