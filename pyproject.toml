@@ -26,6 +26,13 @@ mac = [
     "pyannote.audio>=4.2.0",
     "accelerate",
     "soundfile",
+    "onnxruntime",
+    "kaldi-native-fbank",
+]
+voiceprint = [
+    "onnxruntime",
+    "kaldi-native-fbank",
+    "huggingface_hub",
 ]
 glossary-pg = ["psycopg[binary]>=3.2"]
 # Colab CUDA 環境依賴（pip install meeting-pipeline[colab]）
@@ -59,6 +66,7 @@ include = ["pipeline*"]
 [tool.setuptools.package-data]
 "pipeline.prompts" = ["*.md", "*.txt"]
 "pipeline.glossary" = ["migrations/*/*.sql"]
+"pipeline.voiceprint" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
