@@ -3150,6 +3150,13 @@ def create_app(
         summary_thinking: bool | None = None
         idle_timeout_min: int | None = None
         extra_args: list[str] | None = None
+        # llama-server 推論取樣與上下文欄位（ticket 55）
+        temperature: float | None = None
+        top_p: float | None = None
+        top_k: int | None = None
+        min_p: float | None = None
+        max_tokens: int | None = None
+        context_size: int | None = None
 
     class SettingsPresetOut(BaseModel):
         """本機 LLM server 範本。"""
@@ -3185,6 +3192,27 @@ def create_app(
         summary_thinking: bool | None = None
         idle_timeout_min: int | None = None
         extra_args: list[str] | None = None
+        # llama-server 推論取樣與上下文欄位（ticket 55）
+        temperature: float | None = None
+        top_p: float | None = None
+        top_k: int | None = None
+        min_p: float | None = None
+        max_tokens: int | None = None
+        context_size: int | None = None
+
+        @field_validator("temperature", "top_p", "min_p", mode="before")
+        @classmethod
+        def _reject_bool_for_float_params(cls, v: Any) -> Any:
+            if isinstance(v, bool):
+                raise ValueError("推論取樣參數不可為布林值")
+            return v
+
+        @field_validator("top_k", "max_tokens", "context_size", mode="before")
+        @classmethod
+        def _reject_bool_and_float_for_int_params(cls, v: Any) -> Any:
+            if isinstance(v, bool) or isinstance(v, float):
+                raise ValueError("整數參數不可為布林值或小數")
+            return v
 
     class PutSettingsLlmRequest(BaseModel):
         """PUT /api/v1/settings/llm 請求模型。"""
@@ -3267,6 +3295,12 @@ def create_app(
                 summary_thinking=prof.summary_thinking,
                 idle_timeout_min=prof.idle_timeout_min,
                 extra_args=list(prof.extra_args),
+                temperature=prof.temperature,
+                top_p=prof.top_p,
+                top_k=prof.top_k,
+                min_p=prof.min_p,
+                max_tokens=prof.max_tokens,
+                context_size=prof.context_size,
             )
 
         # openai-compat
@@ -3542,7 +3576,7 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> SettingsLlmResponse:
         """原子寫入 LLM 設定（保留未知鍵；providers 移除的一併刪除其 secret）。"""
-        from pipeline.config import ProviderProfile, _PROVIDER_NAME_RE  # noqa: PLC0415
+        from pipeline.config import ProviderProfile, _PROVIDER_NAME_RE, validate_llama_server_params  # noqa: PLC0415
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
         from pipeline.llm.secrets import delete_api_key, write_api_key  # noqa: PLC0415
 
@@ -3573,6 +3607,19 @@ def create_app(
         new_profiles: dict[str, Any] = {}
         for prov in body.providers:
             if prov.kind == "llama-server":
+                try:
+                    temperature, top_p, top_k, min_p, max_tokens, context_size = validate_llama_server_params(
+                        temperature=prov.temperature if prov.temperature is not None else 1.0,
+                        top_p=prov.top_p if prov.top_p is not None else 0.95,
+                        top_k=prov.top_k if prov.top_k is not None else 20,
+                        min_p=prov.min_p if prov.min_p is not None else 0.0,
+                        max_tokens=prov.max_tokens,
+                        context_size=prov.context_size if prov.context_size is not None else 128000,
+                        prefix=f"providers.{prov.name}.",
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+
                 new_profiles[prov.name] = ProviderProfile(
                     kind=prov.kind,
                     locality="local",
@@ -3581,6 +3628,12 @@ def create_app(
                     summary_thinking=prov.summary_thinking if prov.summary_thinking is not None else True,
                     idle_timeout_min=prov.idle_timeout_min if prov.idle_timeout_min is not None else 10,
                     extra_args=prov.extra_args or [],
+                    temperature=temperature,
+                    top_p=top_p,
+                    top_k=top_k,
+                    min_p=min_p,
+                    max_tokens=max_tokens,
+                    context_size=context_size,
                 )
             else:
                 locality_val = prov.locality  # type: ignore[assignment]
@@ -3650,6 +3703,18 @@ def create_app(
                         prov_data["idle_timeout_min"] = prov.idle_timeout_min
                     if prov.extra_args:
                         prov_data["extra_args"] = prov.extra_args
+                    if prov.temperature is not None:
+                        prov_data["temperature"] = float(prov.temperature)
+                    if prov.top_p is not None:
+                        prov_data["top_p"] = float(prov.top_p)
+                    if prov.top_k is not None:
+                        prov_data["top_k"] = int(prov.top_k)
+                    if prov.min_p is not None:
+                        prov_data["min_p"] = float(prov.min_p)
+                    if prov.max_tokens is not None:
+                        prov_data["max_tokens"] = int(prov.max_tokens)
+                    if prov.context_size is not None:
+                        prov_data["context_size"] = int(prov.context_size)
                 else:
                     prov_data = {
                         "kind": prov.kind,
@@ -3732,12 +3797,17 @@ def create_app(
                     )
                 # 啟動或重用常駐伺服器
                 from pipeline.llm.base import ProviderError as _ProviderError  # noqa: PLC0415
+                from pipeline.llm.llama_server_manager import build_llama_server_args  # noqa: PLC0415
                 t0 = time.monotonic()
                 try:
+                    server_args = build_llama_server_args(
+                        getattr(prof, "context_size", 128000),
+                        list(getattr(prof, "extra_args", []) or []),
+                    )
                     inst = llama_manager._get_or_create_instance(
                         prof.model_path,
                         idle_timeout_min=prof.idle_timeout_min,
-                        extra_args=list(prof.extra_args),
+                        extra_args=server_args,
                     )
                     inst.ensure_ready()
                     with inst._lock:
@@ -4557,15 +4627,20 @@ def create_app(
         if llama_manager is None:
             raise HTTPException(status_code=503, detail="llm warmup 僅在 meeting serve 模式下支援（需傳入 llama_manager）")
 
+        from pipeline.llm.llama_server_manager import build_llama_server_args  # noqa: PLC0415
+
         model_path = prof.model_path
         idle_min = getattr(prof, "idle_timeout_min", 10) or 10
-        extra_args = list(getattr(prof, "extra_args", []) or [])
+        server_args = build_llama_server_args(
+            getattr(prof, "context_size", 128000),
+            list(getattr(prof, "extra_args", []) or []),
+        )
 
         # 在背景執行緒中非阻塞地啟動（觸發 loading 狀態後立即返回）
         def _bg_warmup() -> None:
             try:
                 inst = llama_manager._get_or_create_instance(
-                    model_path, idle_timeout_min=idle_min, extra_args=extra_args
+                    model_path, idle_timeout_min=idle_min, extra_args=server_args
                 )
                 with inst._lock:
                     if inst._state == "stopped":

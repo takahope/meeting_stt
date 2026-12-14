@@ -68,3 +68,70 @@ def test_server_exit_during_startup_raises(monkeypatch):
 def test_health_timeout_allows_large_model_load():
     # 35B GGUF 冷啟動載入可能超過數分鐘
     assert LocalProvider._HEALTH_TIMEOUT_SEC >= 600
+
+
+def test_local_provider_passes_ctx_size_and_sampling_params(monkeypatch):
+    """一次性 LocalProvider 啟動應帶入 --ctx-size，請求 body 應含取樣參數與條件式 max_tokens。"""
+    import json
+
+    captured_cmds: list[list[str]] = []
+    captured_bodies: list[dict] = []
+
+    def _fake_popen(cmd, **kw):
+        captured_cmds.append(list(cmd))
+        return FakeProc()
+
+    class _FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def read(self):
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    def _fake_urlopen(req, *a, **kw):
+        if isinstance(req, str):
+            return _FakeResp(b'{"status": "ok"}')
+        captured_bodies.append(json.loads(req.data.decode("utf-8")))
+        return _FakeResp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+
+    monkeypatch.setattr(local_mod.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(local_mod, "_find_free_port", lambda: 18080)
+
+    from pipeline.config import ProviderProfile
+    from pipeline.llm.registry import parse_provider
+
+    prof = ProviderProfile(
+        kind="llama-server",
+        locality="local",
+        model_path="/m.gguf",
+        correction_thinking=False,
+        summary_thinking=True,
+        temperature=0.75,
+        top_p=0.9,
+        top_k=30,
+        min_p=0.05,
+        max_tokens=1024,
+        context_size=32768,
+        extra_args=["--flash-attn"],
+    )
+    provider = parse_provider("profile:local", profiles={"local": prof}, purpose="correction")
+    with provider:
+        assert provider.complete("sys", "usr") == "ok"
+
+    assert captured_cmds[0][:8] == [
+        "llama-server", "-m", "/m.gguf", "--port", "18080", "--jinja", "--ctx-size", "32768",
+    ]
+    assert "--flash-attn" in captured_cmds[0]
+    assert captured_bodies[0]["temperature"] == 0.75
+    assert captured_bodies[0]["top_p"] == 0.9
+    assert captured_bodies[0]["top_k"] == 30
+    assert captured_bodies[0]["min_p"] == 0.05
+    assert captured_bodies[0]["max_tokens"] == 1024
+    assert captured_bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}

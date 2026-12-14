@@ -198,3 +198,88 @@ class TestLoadConfigProviders:
         )
         config = load_config(cfg_file)
         assert "my-provider-01" in config.providers
+
+
+class TestLoadConfigLlamaServerParams:
+    """llama-server 六項推論取樣與上下文參數解析與驗證（Ticket 55）。"""
+
+    def test_legacy_llama_server_profile_gets_new_defaults(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.qwen4]\n'
+            'kind = "llama-server"\n'
+            'model_path = "/models/qwen4.gguf"\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        p = config.providers["qwen4"]
+        assert p.temperature == 1.0
+        assert p.top_p == 0.95
+        assert p.top_k == 20
+        assert p.min_p == 0.0
+        assert p.max_tokens is None
+        assert p.context_size == 128000
+
+    def test_explicit_and_boundary_values_parsed(self, tmp_path: Path):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.qwen4]\n'
+            'kind = "llama-server"\n'
+            'model_path = "/models/qwen4.gguf"\n'
+            'temperature = 0\n'
+            'top_p = 1.0\n'
+            'top_k = 0\n'
+            'min_p = 1\n'
+            'max_tokens = 4096\n'
+            'context_size = 0\n',
+            encoding="utf-8",
+        )
+        config = load_config(cfg_file)
+        p = config.providers["qwen4"]
+        assert p.temperature == 0.0
+        assert isinstance(p.temperature, float)
+        assert p.top_p == 1.0
+        assert p.top_k == 0
+        assert p.min_p == 1.0
+        assert isinstance(p.min_p, float)
+        assert p.max_tokens == 4096
+        assert p.context_size == 0
+
+    @pytest.mark.parametrize(
+        ("toml_line", "field_name"),
+        [
+            ("temperature = true", "temperature"),
+            ("temperature = -0.1", "temperature"),
+            ('temperature = "1.0"', "temperature"),
+            ("top_p = true", "top_p"),
+            ("top_p = 0.0", "top_p"),
+            ("top_p = -0.5", "top_p"),
+            ("top_p = 1.01", "top_p"),
+            ("top_k = false", "top_k"),
+            ("top_k = -1", "top_k"),
+            ("top_k = 1.5", "top_k"),
+            ("min_p = false", "min_p"),
+            ("min_p = -0.01", "min_p"),
+            ("min_p = 1.01", "min_p"),
+            ("max_tokens = true", "max_tokens"),
+            ("max_tokens = 0", "max_tokens"),
+            ("max_tokens = -10", "max_tokens"),
+            ("max_tokens = 10.5", "max_tokens"),
+            ("context_size = false", "context_size"),
+            ("context_size = -1", "context_size"),
+            ("context_size = 32768.5", "context_size"),
+        ],
+    )
+    def test_invalid_llama_server_params_raise_value_error(
+        self, tmp_path: Path, toml_line: str, field_name: str
+    ):
+        cfg_file = tmp_path / "meeting_stt.toml"
+        cfg_file.write_text(
+            '[providers.qwen4]\n'
+            'kind = "llama-server"\n'
+            'model_path = "/models/qwen4.gguf"\n'
+            f'{toml_line}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=field_name):
+            load_config(cfg_file)

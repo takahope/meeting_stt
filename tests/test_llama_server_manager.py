@@ -569,3 +569,145 @@ def test_manager_applies_updated_idle_timeout_to_existing_instance():
     inst = mgr._get_or_create_instance("/fake/model.gguf", idle_timeout_min=10)
     assert mgr._get_or_create_instance("/fake/model.gguf", idle_timeout_min=2) is inst
     assert inst._idle_timeout_sec == 120
+
+
+# ── Ticket 55：共用參數組裝與常駐／registry 接線 ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("context_size", "extra_args", "expected"),
+    [
+        (128000, [], ["--ctx-size", "128000"]),
+        (32768, ["--flash-attn"], ["--ctx-size", "32768", "--flash-attn"]),
+        (0, ["--flash-attn"], ["--flash-attn"]),
+        (128000, ["-c", "8192"], ["-c", "8192"]),
+        (128000, ["--ctx-size", "8192"], ["--ctx-size", "8192"]),
+        (128000, ["--ctx-size=8192"], ["--ctx-size=8192"]),
+        (128000, ["-c=8192"], ["-c=8192"]),
+    ],
+)
+def test_build_llama_server_args(context_size: int, extra_args: list[str], expected: list[str]):
+    from pipeline.llm.llama_server_manager import build_llama_server_args
+
+    assert build_llama_server_args(context_size, extra_args) == expected
+
+
+def test_build_llama_request_body_defaults_and_max_tokens():
+    from pipeline.llm.llama_server_manager import build_llama_request_body
+
+    body_default = build_llama_request_body(False)
+    assert body_default == {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+    body_custom = build_llama_request_body(
+        True,
+        temperature=0.7,
+        top_p=0.9,
+        top_k=40,
+        min_p=0.05,
+        max_tokens=4096,
+    )
+    assert body_custom == {
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "top_k": 40,
+        "min_p": 0.05,
+        "max_tokens": 4096,
+    }
+
+
+def test_resident_provider_starts_with_ctx_size_and_updates_sampling_without_restart(monkeypatch):
+    """常駐模式啟動帶入 --ctx-size；修改取樣或 max_tokens 時不重啟程序即可在下次請求生效。"""
+    import pipeline.llm.llama_server_manager as mgr_mod
+    from pipeline.config import ProviderProfile
+    from pipeline.llm.llama_server_manager import LlamaServerManager
+    from pipeline.llm.registry import parse_provider
+
+    captured_requests: list[dict] = []
+
+    class _CaptureChatHandler(_HealthHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length)
+            captured_requests.append(json.loads(raw.decode("utf-8")))
+            body = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = HTTPServer(("127.0.0.1", 0), _CaptureChatHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(mgr_mod, "_find_free_port", lambda: server.server_address[1])
+
+    cmds: list[list[str]] = []
+    procs: list[FakeProc] = []
+
+    def _popen(cmd, **kw):
+        cmds.append(list(cmd))
+        p = FakeProc()
+        procs.append(p)
+        return p
+
+    mgr = LlamaServerManager(popen_factory=_popen)
+    try:
+        prof1 = ProviderProfile(
+            kind="llama-server",
+            locality="local",
+            model_path="/fake/qwen4.gguf",
+            correction_thinking=False,
+            summary_thinking=True,
+            context_size=65536,
+            extra_args=["--flash-attn"],
+            temperature=1.0,
+            top_p=0.95,
+            top_k=20,
+            min_p=0.0,
+            max_tokens=None,
+        )
+        p1 = parse_provider("profile:qwen4", profiles={"qwen4": prof1}, purpose="correction", llama_manager=mgr)
+        assert p1.complete("sys", "u1") == "ok"
+        assert len(procs) == 1
+        assert "--ctx-size" in cmds[0]
+        assert cmds[0][cmds[0].index("--ctx-size") + 1] == "65536"
+        assert cmds[0].index("--ctx-size") < cmds[0].index("--flash-attn")
+        assert captured_requests[0]["temperature"] == 1.0
+        assert captured_requests[0]["top_p"] == 0.95
+        assert captured_requests[0]["top_k"] == 20
+        assert captured_requests[0]["min_p"] == 0.0
+        assert "max_tokens" not in captured_requests[0]
+        assert captured_requests[0]["chat_template_kwargs"] == {"enable_thinking": False}
+
+        # 更新取樣參數與 max_tokens，不應重啟程序，下筆請求立即生效
+        prof2 = ProviderProfile(
+            kind="llama-server",
+            locality="local",
+            model_path="/fake/qwen4.gguf",
+            correction_thinking=False,
+            summary_thinking=True,
+            context_size=65536,
+            extra_args=["--flash-attn"],
+            temperature=0.6,
+            top_p=0.85,
+            top_k=10,
+            min_p=0.05,
+            max_tokens=2048,
+        )
+        p2 = parse_provider("profile:qwen4", profiles={"qwen4": prof2}, purpose="summary", llama_manager=mgr)
+        assert p2.complete("sys", "u2") == "ok"
+        assert len(procs) == 1
+        assert captured_requests[1]["temperature"] == 0.6
+        assert captured_requests[1]["top_p"] == 0.85
+        assert captured_requests[1]["top_k"] == 10
+        assert captured_requests[1]["min_p"] == 0.05
+        assert captured_requests[1]["max_tokens"] == 2048
+        assert "chat_template_kwargs" not in captured_requests[1]
+    finally:
+        mgr.shutdown_all()
+        server.shutdown()

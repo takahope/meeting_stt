@@ -137,6 +137,18 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "BatchDeleteJobsResponse",
     }.issubset(schemas.keys())
 
+    # 6. Ticket 55：ProviderOut 與 PutProviderIn 須包含 llama-server 六項推論與上下文參數
+    expected_llama_fields = {
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "max_tokens",
+        "context_size",
+    }
+    assert expected_llama_fields.issubset(schemas["ProviderOut"]["properties"].keys())
+    assert expected_llama_fields.issubset(schemas["PutProviderIn"]["properties"].keys())
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""

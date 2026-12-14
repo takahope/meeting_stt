@@ -1461,6 +1461,8 @@ export interface components {
             api_key_set: boolean;
             /** Base Url */
             base_url?: string | null;
+            /** Context Size */
+            context_size?: number | null;
             /** Correction Thinking */
             correction_thinking?: boolean | null;
             /**
@@ -1479,6 +1481,10 @@ export interface components {
              * @description 設定檔中明確指定的 locality 覆寫值；null 表示依 base_url 主機判定
              */
             locality?: string | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** Min P */
+            min_p?: number | null;
             /**
              * Model
              * @default default
@@ -1490,6 +1496,12 @@ export interface components {
             name: string;
             /** Summary Thinking */
             summary_thinking?: boolean | null;
+            /** Temperature */
+            temperature?: number | null;
+            /** Top K */
+            top_k?: number | null;
+            /** Top P */
+            top_p?: number | null;
         };
         /**
          * PutJobFinalRequest
@@ -1573,6 +1585,8 @@ export interface components {
             api_key_env?: string | null;
             /** Base Url */
             base_url?: string | null;
+            /** Context Size */
+            context_size?: number | null;
             /** Correction Thinking */
             correction_thinking?: boolean | null;
             /** Extra Args */
@@ -1586,6 +1600,10 @@ export interface components {
             kind: string;
             /** Locality */
             locality?: string | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** Min P */
+            min_p?: number | null;
             /**
              * Model
              * @default default
@@ -1597,6 +1615,12 @@ export interface components {
             name: string;
             /** Summary Thinking */
             summary_thinking?: boolean | null;
+            /** Temperature */
+            temperature?: number | null;
+            /** Top K */
+            top_k?: number | null;
+            /** Top P */
+            top_p?: number | null;
         };
         /**
          * PutSettingsLlmRequest

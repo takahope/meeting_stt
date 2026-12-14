@@ -20,9 +20,23 @@ interface ProviderEditorDrawerProps {
   existingNames: string[];
   liveStatus: Schemas['LlmProviderStatus'] | null;
   saving: boolean;
+  restartRequired?: boolean;
+  restarting?: boolean;
+  onRestart?: (name: string) => Promise<void> | void;
   onSave: (provider: Schemas['PutProviderIn'], isNew: boolean) => Promise<void> | void;
   onDelete?: (name: string) => Promise<void> | void;
   onCancel: () => void;
+}
+
+function formatFloatInput(val: number): string {
+  return Number.isInteger(val) ? val.toFixed(1) : String(val);
+}
+
+function parseFiniteNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 const PROVIDER_NAME_RE = /^[a-z0-9_-]{1,32}$/;
@@ -42,6 +56,9 @@ export function ProviderEditorDrawer({
   existingNames,
   liveStatus,
   saving,
+  restartRequired = false,
+  restarting = false,
+  onRestart,
   onSave,
   onDelete,
   onCancel,
@@ -116,6 +133,42 @@ export function ProviderEditorDrawer({
   const [extraArgsText, setExtraArgsText] = useState<string>(() => {
     if (target.mode === 'edit') return formatExtraArgs(target.provider.extra_args);
     return '';
+  });
+  const [temperature, setTemperature] = useState<string>(() => {
+    if (target.mode === 'edit' && target.provider.temperature != null) {
+      return formatFloatInput(target.provider.temperature);
+    }
+    return '1.0';
+  });
+  const [topP, setTopP] = useState<string>(() => {
+    if (target.mode === 'edit' && target.provider.top_p != null) {
+      return formatFloatInput(target.provider.top_p);
+    }
+    return '0.95';
+  });
+  const [topK, setTopK] = useState<string>(() => {
+    if (target.mode === 'edit' && target.provider.top_k != null) {
+      return String(target.provider.top_k);
+    }
+    return '20';
+  });
+  const [minP, setMinP] = useState<string>(() => {
+    if (target.mode === 'edit' && target.provider.min_p != null) {
+      return formatFloatInput(target.provider.min_p);
+    }
+    return '0.0';
+  });
+  const [maxTokens, setMaxTokens] = useState<string>(() => {
+    if (target.mode === 'edit' && target.provider.max_tokens != null) {
+      return String(target.provider.max_tokens);
+    }
+    return '';
+  });
+  const [contextSize, setContextSize] = useState<string>(() => {
+    if (target.mode === 'edit' && target.provider.context_size != null) {
+      return String(target.provider.context_size);
+    }
+    return '128000';
   });
 
   // 測試連線狀態
@@ -227,9 +280,43 @@ export function ProviderEditorDrawer({
       setValidationError('請輸入 GGUF 模型路徑（model_path）');
       return;
     }
-    const parsedTimeout = Number(idleTimeoutMin);
-    if (!Number.isInteger(parsedTimeout) || parsedTimeout <= 0) {
+    const parsedTimeout = parseFiniteNumber(idleTimeoutMin);
+    if (parsedTimeout === null || !Number.isInteger(parsedTimeout) || parsedTimeout <= 0) {
       setValidationError('閒置逾時須為大於 0 的整數分鐘');
+      return;
+    }
+    const parsedTemp = parseFiniteNumber(temperature);
+    if (parsedTemp === null || parsedTemp < 0) {
+      setValidationError('temperature 須為大於等於 0 的數值');
+      return;
+    }
+    const parsedTopP = parseFiniteNumber(topP);
+    if (parsedTopP === null || parsedTopP <= 0 || parsedTopP > 1) {
+      setValidationError('top_p 須為大於 0 且小於等於 1 的數值');
+      return;
+    }
+    const parsedTopK = parseFiniteNumber(topK);
+    if (parsedTopK === null || !Number.isInteger(parsedTopK) || parsedTopK < 0) {
+      setValidationError('top_k 須為大於等於 0 的整數');
+      return;
+    }
+    const parsedMinP = parseFiniteNumber(minP);
+    if (parsedMinP === null || parsedMinP < 0 || parsedMinP > 1) {
+      setValidationError('min_p 須為介於 0 與 1 之間的數值');
+      return;
+    }
+    let parsedMaxTokens: number | null = null;
+    if (maxTokens.trim() !== '') {
+      const candidateMaxTokens = parseFiniteNumber(maxTokens);
+      if (candidateMaxTokens === null || !Number.isInteger(candidateMaxTokens) || candidateMaxTokens < 1) {
+        setValidationError('max_tokens 須為大於等於 1 的整數，或留空表示不限制');
+        return;
+      }
+      parsedMaxTokens = candidateMaxTokens;
+    }
+    const parsedContextSize = parseFiniteNumber(contextSize);
+    if (parsedContextSize === null || !Number.isInteger(parsedContextSize) || parsedContextSize < 0) {
+      setValidationError('context_size 須為大於等於 0 的整數');
       return;
     }
     const putLlama: Schemas['PutProviderIn'] = {
@@ -241,6 +328,12 @@ export function ProviderEditorDrawer({
       summary_thinking: summaryThinking,
       idle_timeout_min: parsedTimeout,
       extra_args: parseExtraArgs(extraArgsText),
+      temperature: parsedTemp,
+      top_p: parsedTopP,
+      top_k: parsedTopK,
+      min_p: parsedMinP,
+      max_tokens: parsedMaxTokens,
+      context_size: parsedContextSize,
     };
     await onSave(putLlama, isNew);
   };
@@ -271,7 +364,7 @@ export function ProviderEditorDrawer({
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
+      <form onSubmit={handleSubmit} noValidate className="flex-1 flex flex-col min-h-0">
         <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3.5">
           {validationError ? (
             <div
@@ -503,6 +596,110 @@ export function ProviderEditorDrawer({
                 />
               </label>
 
+              <div className="rounded-md bg-canvas border border-border p-3 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ui-xs font-semibold text-text-main">
+                    推論取樣與上下文
+                  </span>
+                  <span className="text-ui-xs text-text-muted">
+                    取樣參數免重啟立即生效
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs font-medium text-text-muted">
+                      temperature（預設 1.0）
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={temperature}
+                      onChange={(e) => setTemperature(e.target.value)}
+                      className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs font-medium text-text-muted">
+                      top_p（預設 0.95）
+                    </span>
+                    <input
+                      type="number"
+                      min={0.0001}
+                      max={1}
+                      step="any"
+                      value={topP}
+                      onChange={(e) => setTopP(e.target.value)}
+                      className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs font-medium text-text-muted">
+                      top_k（預設 20，0 停用）
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={topK}
+                      onChange={(e) => setTopK(e.target.value)}
+                      className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs font-medium text-text-muted">
+                      min_p（預設 0.0，0 停用）
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step="any"
+                      value={minP}
+                      onChange={(e) => setMinP(e.target.value)}
+                      className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs font-medium text-text-muted">
+                      max_tokens（留空不限制）
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={maxTokens}
+                      onChange={(e) => setMaxTokens(e.target.value)}
+                      placeholder="不限制"
+                      className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs font-medium text-text-muted">
+                      context_size（預設 128000）
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={contextSize}
+                      onChange={(e) => setContextSize(e.target.value)}
+                      className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-sm text-text-main tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                  </label>
+                </div>
+
+                <p className="text-ui-xs text-text-muted leading-relaxed">
+                  max_tokens 留空表示不限制，可避免會議總結開啟思考模式時輸出被提前截斷；context_size=0 代表依模型預設（修改 context_size 須重啟 llama-server）。
+                </p>
+              </div>
+
               <label className="flex flex-col gap-1">
                 <span className="text-ui-xs font-medium text-text-muted">
                   extra_args（每行或以逗號分隔一個參數）
@@ -516,7 +713,17 @@ export function ProviderEditorDrawer({
                 />
               </label>
 
-              {!isNew ? <LlamaServerStatusBox status={liveStatus} compact /> : null}
+              {!isNew ? (
+                <LlamaServerStatusBox
+                  status={liveStatus}
+                  compact
+                  restartRequired={restartRequired}
+                  restarting={restarting}
+                  onRestart={
+                    initialProvider && onRestart ? () => void onRestart(initialProvider.name) : undefined
+                  }
+                />
+              ) : null}
             </>
           )}
 
