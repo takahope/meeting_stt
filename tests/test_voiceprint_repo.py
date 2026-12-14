@@ -380,3 +380,82 @@ def test_list_all_samples_and_delete_job_speaker_voiceprints(tmp_path: Path) -> 
         assert repo.get_profile(bob.profile_id) is not None
     finally:
         repo.close()
+
+
+def test_migration_001_to_002_upgrades_legacy_db_and_preserves_native_embeddings(
+    tmp_path: Path,
+) -> None:
+    from pipeline.voiceprint.repo import _MIGRATIONS_DIR, open_voiceprint_repo
+
+    db_path = tmp_path / "legacy_vp.db"
+    clips_dir = tmp_path / "clips"
+
+    # 先手動建立僅套用 001 的舊版資料庫，並寫入一筆既有任務說話者紀錄
+    conn = sqlite3.connect(db_path)
+    sql_001 = (_MIGRATIONS_DIR / "001_voiceprints.sql").read_text(encoding="utf-8")
+    for stmt in [s.strip() for s in sql_001.split(";") if s.strip()]:
+        conn.execute(stmt)
+    conn.execute(
+        "INSERT INTO schema_migrations (version) VALUES ('001_voiceprints.sql')"
+    )
+    conn.execute(
+        """
+        INSERT INTO job_speaker_voiceprints
+            (job_id, speaker_label, status, confirmed_to_voiceprint)
+        VALUES ('legacy-job', 'SPEAKER_00', 'unknown_no_profiles', 0)
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    # 開啟 Repository 應自動套用 002_native_embedding.sql
+    repo = open_voiceprint_repo(f"sqlite:///{db_path}", clips_dir=clips_dir)
+    try:
+        conn = sqlite3.connect(db_path)
+        applied = {
+            row[0]
+            for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+        }
+        cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(job_speaker_voiceprints)").fetchall()
+        }
+        conn.close()
+        assert {"001_voiceprints.sql", "002_native_embedding.sql"}.issubset(applied)
+        assert {"native_model", "native_dim", "native_vector"}.issubset(cols)
+
+        legacy_row = repo.get_job_speaker_voiceprint("legacy-job", "SPEAKER_00")
+        assert legacy_row is not None
+        assert legacy_row.native_model is None
+        assert legacy_row.native_vector is None
+
+        # 寫入包含 native_model 與 native_vector 的新紀錄（自動 L2 正規化與 float32 打包）
+        saved = repo.upsert_job_speaker_voiceprint(
+            job_id="job-py",
+            speaker_label="SPEAKER_01",
+            status="unknown_no_profiles",
+            native_model="pyannote_community_1",
+            native_vector=[3.0, 4.0, 0.0],
+        )
+        assert saved.native_model == "pyannote_community_1"
+        assert saved.native_vector is not None
+        assert list(saved.native_vector) == pytest.approx([0.6, 0.8, 0.0], abs=1e-6)
+
+        listed = repo.list_job_speaker_voiceprints("job-py")
+        assert len(listed) == 1
+        assert listed[0].native_model == "pyannote_community_1"
+        assert list(listed[0].native_vector or ()) == pytest.approx([0.6, 0.8, 0.0], abs=1e-6)
+
+        # 後續更新狀態時未傳入 native_vector，應保留原有原生向量不遺失
+        prof = repo.create_profile("王經理")
+        updated = repo.upsert_job_speaker_voiceprint(
+            job_id="job-py",
+            speaker_label="SPEAKER_01",
+            status="human_confirmed",
+            matched_profile_id=prof.profile_id,
+            confirmed_to_voiceprint=True,
+        )
+        assert updated.native_model == "pyannote_community_1"
+        assert list(updated.native_vector or ()) == pytest.approx([0.6, 0.8, 0.0], abs=1e-6)
+    finally:
+        repo.close()

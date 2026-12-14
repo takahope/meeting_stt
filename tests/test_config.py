@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.config import Config, ProviderProfile, load_config
+from pipeline.config import Config, ProviderProfile, load_config, read_raw_config_toml
 
 
 class TestLoadConfig:
@@ -283,3 +283,17 @@ class TestLoadConfigLlamaServerParams:
         )
         with pytest.raises(ValueError, match=field_name):
             load_config(cfg_file)
+
+
+def test_read_raw_config_toml_returns_empty_or_parsed_dict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing.toml"
+    assert read_raw_config_toml(missing) == {}
+
+    cfg_file = tmp_path / "meeting_stt.toml"
+    cfg_file.write_text("[voiceprint]\nenabled = false\n", encoding="utf-8")
+    assert read_raw_config_toml(cfg_file) == {"voiceprint": {"enabled": False}}
+
+    monkeypatch.setattr("pipeline.config._CONFIG_SEARCH_PATHS", [cfg_file])
+    assert read_raw_config_toml() == {"voiceprint": {"enabled": False}}

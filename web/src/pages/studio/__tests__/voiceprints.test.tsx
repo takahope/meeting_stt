@@ -557,6 +557,11 @@ describe('Ticket 63：工作台「聲紋管理」專頁 (/studio/voiceprints)', 
 
     const resultRegion = await screen.findByTestId('voiceprint-test-match-result');
     expect(within(resultRegion).getByText('高信心自動識別')).toBeInTheDocument();
+    expect(
+      within(resultRegion).getByText(
+        /單檔音訊僅評估 CAM\+\+ 共用模型；pyannote 原生向量僅於完整說話者辨識管線中抽取/,
+      ),
+    ).toBeInTheDocument();
     expect(within(resultRegion).getAllByText('王經理').length).toBeGreaterThanOrEqual(1);
     expect(within(resultRegion).getAllByText(/0\.88/).length).toBeGreaterThanOrEqual(1);
     expect(within(resultRegion).getByText('林副理')).toBeInTheDocument();

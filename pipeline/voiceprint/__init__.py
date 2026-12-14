@@ -30,6 +30,7 @@ from pipeline.voiceprint.repo import (
     default_voiceprints_clips_dir,
     default_voiceprints_db_path,
     open_voiceprint_repo,
+    validate_safe_identifier,
 )
 
 __all__ = [
@@ -56,4 +57,5 @@ __all__ = [
     "l2_normalize",
     "match_speaker_voiceprint",
     "open_voiceprint_repo",
+    "validate_safe_identifier",
 ]

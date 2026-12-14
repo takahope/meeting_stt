@@ -766,4 +766,276 @@ def test_job_speakers_voiceprints_audio_confirm_reexport_and_job_delete_cleanup(
     assert client.get(f"/api/v1/voiceprints/profiles/{p_lin}").json()["sample_count"] == 1
 
 
+def test_dual_vector_e2e_pyannote_native_enrollment_priority_and_recompute_preserves_native(
+    tmp_path: Path,
+) -> None:
+    """第一場 pyannote 錄音產出 native_embeddings → confirm 入庫雙模型 → 第二場自動比對優先採用 pyannote_community_1；重算 CAM++ 時保留原生向量與原型。"""
+    import json
+    import sqlite3
+    from pipeline.models import SpeakerTurn
+    from pipeline.voiceprint.extractor import PYANNOTE_MODEL_NAME
+    from pipeline.voiceprint.repo import open_voiceprint_repo
+
+    recording_state: dict[str, Any] = {
+        "native_embeddings": {"SPEAKER_00": [1.0, 0.0, 0.0]},
+        "freq": 220.0,  # CAM++ 會產生 dim 0 = 1.0
+    }
+
+    def _transcribe_pyannote(**kwargs: Any) -> Path:
+        on_diarized = kwargs.get("on_diarized")
+        assert on_diarized is not None
+        out_dir = Path(kwargs["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        meeting_wav = out_dir / "source_16k.wav"
+        _write_wav_file(meeting_wav, duration_sec=3.0, freq=float(recording_state["freq"]))
+        turns = [SpeakerTurn(speaker="SPEAKER_00", start=0.0, end=3.0)]
+        on_diarized(meeting_wav, turns, recording_state["native_embeddings"])
+
+        out = out_dir / "audio_raw_asr.json"
+        out.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "recording": "audio.wav",
+                    "language": kwargs.get("language", "zh"),
+                    "diarization_backend": "pyannote-community-1",
+                    "asr_prompts_ref": {},
+                    "segments": [
+                        {
+                            "segment_id": 0,
+                            "start": 0.0,
+                            "end": 3.0,
+                            "speaker": "SPEAKER_00",
+                            "results": {
+                                "cohere": {
+                                    "text": "大家好",
+                                    "words": [{"word": "大家好", "start": 0.1, "end": 2.9}],
+                                    "error": None,
+                                }
+                            },
+                        }
+                    ],
+                    "engines": {"cohere": {"model": "cohere", "runtime": "mlx (mac)", "seconds": 0.5}},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return out
+
+    client, ctx = _make_vp_app(
+        tmp_path,
+        config_toml='[pipeline]\ndiarization = "pyannote-community-1"\nno_correction = true\nno_summary = true\n',
+        transcribe_fn=_transcribe_pyannote,
+    )
+
+    # 1. 第一場錄音（尚無任何人物名冊）：產出 native_embeddings 并保存於 job_speaker_voiceprints
+    r1 = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("meet1.wav", _make_wav_bytes(3.0, freq=220.0), "audio/wav")},
+        data={"language": "zh"},
+    )
+    assert r1.status_code == 202, r1.text
+    job1_id = r1.json()["job_id"]
+
+    vp_repo = open_voiceprint_repo(ctx["vp_url"], clips_dir=ctx["vp_clips"])
+    jsv1 = vp_repo.get_job_speaker_voiceprint(job1_id, "SPEAKER_00")
+    vp_repo.close()
+    assert jsv1 is not None
+    assert jsv1.status == "unknown_no_profiles"
+    assert jsv1.native_model == PYANNOTE_MODEL_NAME
+    assert list(jsv1.native_vector or ()) == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
+
+    # 2. confirm 就地新建「王經理」並勾選入庫 → 應同時寫入雙模型樣本向量與雙模型原型
+    conf_resp = client.post(
+        f"/api/v1/jobs/{job1_id}/speakers/confirm",
+        json={
+            "speakers": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "new_profile_name": "王經理",
+                    "add_to_voiceprint": True,
+                }
+            ]
+        },
+    )
+    assert conf_resp.status_code == 200, conf_resp.text
+    p_wang = conf_resp.json()["created_profiles"][0]["profile_id"]
+    sample_id = conf_resp.json()["enrolled_sample_ids"][0]
+
+    db_path = Path(ctx["vp_url"][len("sqlite:///") :])
+    conn = sqlite3.connect(db_path)
+    emb_models = {
+        row[0]
+        for row in conn.execute(
+            "SELECT embedding_model FROM voiceprint_embeddings WHERE sample_id=?",
+            (sample_id,),
+        ).fetchall()
+    }
+    proto_models = {
+        row[0]
+        for row in conn.execute(
+            "SELECT embedding_model FROM voiceprint_prototypes WHERE profile_id=?",
+            (p_wang,),
+        ).fetchall()
+    }
+    conn.close()
+    assert emb_models == {CAMPPLUS_MODEL_NAME, PYANNOTE_MODEL_NAME}
+    assert proto_models == {CAMPPLUS_MODEL_NAME, PYANNOTE_MODEL_NAME}
+
+    # 3. 第二場錄音：故意讓音訊頻率為 660Hz（CAM++ 會得 dim 2，不匹配王經理），
+    #    但給予相符的 pyannote 原生向量 [1, 0, 0]，驗證原生優先且忽略 CAM++ 衝突
+    recording_state["freq"] = 660.0
+    recording_state["native_embeddings"] = {"SPEAKER_00": [1.0, 0.0, 0.0]}
+    r2 = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("meet2.wav", _make_wav_bytes(3.0, freq=660.0), "audio/wav")},
+        data={"language": "zh"},
+    )
+    assert r2.status_code == 202, r2.text
+    job2_id = r2.json()["job_id"]
+
+    vp2 = client.get(f"/api/v1/jobs/{job2_id}/speakers/voiceprints").json()["speakers"]
+    assert len(vp2) == 1
+    assert vp2[0]["status"] == "auto_matched"
+    assert vp2[0]["matched_profile_id"] == p_wang
+    assert vp2[0]["matched_display_name"] == "王經理"
+    assert vp2[0]["embedding_model"] == PYANNOTE_MODEL_NAME
+    assert "[王經理]" in client.get(f"/api/v1/jobs/{job2_id}/files/srt").text
+
+    # 4. 執行 recompute_voiceprints 重算 CAM++ 向量後，pyannote_community_1 樣本向量與原型仍保留
+    recomp = client.post("/api/v1/voiceprints/recompute")
+    assert recomp.status_code == 200, recomp.text
+    assert recomp.json()["total_prototypes"] == 2
+    vp_repo2 = open_voiceprint_repo(ctx["vp_url"], clips_dir=ctx["vp_clips"])
+    assert vp_repo2.get_prototype(p_wang, CAMPPLUS_MODEL_NAME) is not None
+    assert vp_repo2.get_prototype(p_wang, PYANNOTE_MODEL_NAME) is not None
+    sample_after = vp_repo2.get_sample(sample_id)
+    vp_repo2.close()
+    assert sample_after is not None
+    assert set(sample_after.embedding_models) == {CAMPPLUS_MODEL_NAME, PYANNOTE_MODEL_NAME}
+
+
+def test_confirm_merge_duplicate_names_then_rename_single_label_precisely(
+    tmp_path: Path,
+) -> None:
+    """多標籤合併為同一名稱後，後續單獨改名其中一個標籤不得誤替換另一個標籤。"""
+    import json
+    import uuid
+    from pipeline.glossary.repo import open_job_repo
+
+    client, ctx = _make_vp_app(tmp_path)
+    job_id = str(uuid.uuid4())
+    job_dir = ctx["jobs_dir"] / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_asr_path = job_dir / "raw_asr.json"
+    raw_asr_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "recording": "merge_meet.wav",
+                "language": "zh",
+                "diarization_backend": "pyannote-community-1",
+                "segments": [
+                    {
+                        "segment_id": 0,
+                        "start": 0.0,
+                        "end": 3.0,
+                        "speaker": "SPEAKER_00",
+                        "results": {
+                            "cohere": {
+                                "text": "第一段是王經理發言",
+                                "words": [{"word": "第一段是王經理發言", "start": 0.1, "end": 2.9}],
+                                "error": None,
+                            }
+                        },
+                    },
+                    {
+                        "segment_id": 1,
+                        "start": 3.5,
+                        "end": 6.5,
+                        "speaker": "SPEAKER_02",
+                        "results": {
+                            "cohere": {
+                                "text": "第二段其實是林副理發言",
+                                "words": [{"word": "第二段其實是林副理發言", "start": 3.6, "end": 6.4}],
+                                "error": None,
+                            }
+                        },
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    transcript_path = job_dir / "merge_meet_transcript.md"
+    transcript_path.write_text(
+        f"<!-- meeting-job: {job_id} -->\n"
+        "**[00:00:00,100 - 00:00:02,900] [SPEAKER_00]**\n第一段是王經理發言\n\n"
+        "**[00:00:03,600 - 00:00:06,400] [SPEAKER_02]**\n第二段其實是林副理發言\n",
+        encoding="utf-8",
+    )
+    srt_path = job_dir / "merge_meet.srt"
+    srt_path.write_text(
+        "1\n00:00:00,100 --> 00:00:02,900\n[SPEAKER_00] 第一段是王經理發言\n\n"
+        "2\n00:00:03,600 --> 00:00:06,400\n[SPEAKER_02] 第二段其實是林副理發言\n",
+        encoding="utf-8",
+    )
+
+    j_repo = open_job_repo(ctx["j_url"])
+    j_repo.create_job(
+        job_id,
+        audio_uri="merge_meet.wav",
+        domain_tag="資安",
+        raw_asr_path=str(raw_asr_path),
+        job_status="llm_done",
+        request_params=json.dumps({"language": "zh", "timing_engine": "cohere"}),
+    )
+    j_repo.update_transcript_path(job_id, str(transcript_path))
+    j_repo.update_llm_corrected_text(
+        job_id,
+        {"0": "第一段是王經理發言", "1": "第二段其實是林副理發言"},
+    )
+    j_repo.close()
+
+    # 1. 先將 SPEAKER_00 與 SPEAKER_02 共同確認命名為「王經理」
+    first_confirm = client.post(
+        f"/api/v1/jobs/{job_id}/speakers/confirm",
+        json={
+            "speakers": [
+                {"speaker_label": "SPEAKER_00", "display_name": "王經理", "add_to_voiceprint": False},
+                {"speaker_label": "SPEAKER_02", "display_name": "王經理", "add_to_voiceprint": False},
+            ]
+        },
+    )
+    assert first_confirm.status_code == 200, first_confirm.text
+    assert transcript_path.read_text(encoding="utf-8").count("[王經理]**") == 2
+    assert srt_path.read_text(encoding="utf-8").count("[王經理]") == 2
+
+    # 2. 後續單獨將 SPEAKER_02 改名為「林副理」
+    second_confirm = client.post(
+        f"/api/v1/jobs/{job_id}/speakers/confirm",
+        json={
+            "speakers": [
+                {"speaker_label": "SPEAKER_02", "display_name": "林副理", "add_to_voiceprint": False},
+            ]
+        },
+    )
+    assert second_confirm.status_code == 200, second_confirm.text
+    assert second_confirm.json()["speakers"] == {
+        "SPEAKER_00": "王經理",
+        "SPEAKER_02": "林副理",
+    }
+
+    md_text = transcript_path.read_text(encoding="utf-8")
+    srt_text = srt_path.read_text(encoding="utf-8")
+    assert "[王經理]**\n第一段是王經理發言" in md_text
+    assert "[林副理]**\n第二段其實是林副理發言" in md_text
+    assert "[王經理] 第一段是王經理發言" in srt_text
+    assert "[林副理] 第二段其實是林副理發言" in srt_text
+
+
 

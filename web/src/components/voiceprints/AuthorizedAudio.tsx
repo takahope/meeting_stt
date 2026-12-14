@@ -52,7 +52,7 @@ export function AuthorizedAudio({ src, ariaLabel, className = 'h-8 max-w-full' }
 
     return () => {
       cancelled = true;
-      if (createdUrl) {
+      if (createdUrl && typeof URL.revokeObjectURL === 'function') {
         URL.revokeObjectURL(createdUrl);
       }
     };

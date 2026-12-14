@@ -275,6 +275,10 @@ def create_app(
                     InsufficientCleanSpeechError,
                     extract_clean_clip_for_speaker,
                 )
+                from pipeline.voiceprint.extractor import (  # noqa: PLC0415
+                    PYANNOTE_MODEL_NAME,
+                    l2_normalize,
+                )
                 from pipeline.voiceprint.matcher import match_speaker_voiceprint  # noqa: PLC0415
 
                 cfg_now = _resolve_config()
@@ -301,6 +305,15 @@ def create_app(
                         except InsufficientCleanSpeechError:
                             preview_clip = None
 
+                        raw_py = native_map.get(label)
+                        py_vec: list[float] | None = None
+                        if raw_py is not None:
+                            try:
+                                py_vec = l2_normalize(raw_py)
+                            except (TypeError, ValueError):
+                                py_vec = None
+                        native_model_arg = PYANNOTE_MODEL_NAME if py_vec is not None else None
+
                         if not vp_cfg.enabled:
                             vp_repo.upsert_job_speaker_voiceprint(
                                 job_id=job_id,
@@ -308,6 +321,8 @@ def create_app(
                                 status="disabled",
                                 preview_clip_path=preview_clip,
                                 confirmed_to_voiceprint=False,
+                                native_model=native_model_arg,
+                                native_vector=py_vec,
                             )
                             continue
 
@@ -318,10 +333,11 @@ def create_app(
                                 status="unknown_no_profiles",
                                 preview_clip_path=preview_clip,
                                 confirmed_to_voiceprint=False,
+                                native_model=native_model_arg,
+                                native_vector=py_vec,
                             )
                             continue
 
-                        py_vec = native_map.get(label)
                         cam_vec: list[float] | None = None
                         if preview_clip is not None:
                             try:
@@ -363,6 +379,8 @@ def create_app(
                             candidates=[c.to_dict() for c in res.candidates],
                             preview_clip_path=preview_clip,
                             confirmed_to_voiceprint=False,
+                            native_model=native_model_arg,
+                            native_vector=py_vec,
                         )
                         if (
                             res.status == "auto_matched"
@@ -4289,31 +4307,15 @@ def create_app(
 
     def _read_raw_voiceprint_enabled() -> bool | None:
         """從設定檔讀取顯式設定的 ``[voiceprint].enabled``，未設定時回傳 ``None``。"""
-        import tomllib as _tomllib  # noqa: PLC0415
-        from pipeline.config import (  # noqa: PLC0415
-            _CONFIG_SEARCH_PATHS,
-            _default_config_search_paths,
-        )
+        from pipeline.config import read_raw_config_toml  # noqa: PLC0415
 
-        if config_path is not None:
-            candidates = [config_path]
-        elif _CONFIG_SEARCH_PATHS is not None:
-            candidates = list(_CONFIG_SEARCH_PATHS)
-        else:
-            candidates = list(_default_config_search_paths())
-
-        for cand in candidates:
-            if cand is None or not cand.is_file():
-                continue
-            try:
-                with open(cand, "rb") as fh:
-                    raw = _tomllib.load(fh)
-            except Exception:
-                continue
-            vp_sec = raw.get("voiceprint")
-            if isinstance(vp_sec, dict) and "enabled" in vp_sec and isinstance(vp_sec["enabled"], bool):
-                return vp_sec["enabled"]
+        try:
+            raw = read_raw_config_toml(config_path)
+        except Exception:
             return None
+        vp_sec = raw.get("voiceprint")
+        if isinstance(vp_sec, dict) and "enabled" in vp_sec and isinstance(vp_sec["enabled"], bool):
+            return vp_sec["enabled"]
         return None
 
     def _build_pipeline_settings_response() -> PipelineSettingsOut:
@@ -4767,9 +4769,12 @@ def create_app(
         )
 
     def _validate_vp_id_segment(value: str, label: str) -> str:
-        if not value or "/" in value or "\\" in value or ".." in value or value in (".", ""):
-            raise HTTPException(status_code=400, detail=f"非法的 {label}：{value!r}")
-        return value
+        from pipeline.voiceprint.repo import validate_safe_identifier  # noqa: PLC0415
+
+        try:
+            return validate_safe_identifier(value, label)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     def _stream_upload_to_temp_file(upload: UploadFile, suffix: str) -> Path:
         fd, tmp_name = tempfile.mkstemp(prefix="vp-upload-", suffix=suffix)
@@ -5129,17 +5134,19 @@ def create_app(
         vp_repo: Any,
     ) -> Path | None:
         """安全解析任務內指定說話者的乾淨預覽 WAV 路徑；不合法或不存在時回傳 None。"""
-        if (
-            not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or job_id == "."
-            or not speaker_label or "/" in speaker_label or "\\" in speaker_label or ".." in speaker_label or speaker_label == "."
-        ):
+        from pipeline.voiceprint.repo import validate_safe_identifier  # noqa: PLC0415
+
+        try:
+            safe_job_id = validate_safe_identifier(job_id, "job_id")
+            safe_speaker_label = validate_safe_identifier(speaker_label, "speaker_label")
+        except ValueError:
             return None
-        job_dir = (_effective_jobs_base() / job_id).resolve()
-        jsv = vp_repo.get_job_speaker_voiceprint(job_id, speaker_label)
+        job_dir = (_effective_jobs_base() / safe_job_id).resolve()
+        jsv = vp_repo.get_job_speaker_voiceprint(safe_job_id, safe_speaker_label)
         candidates: list[Path] = []
         if jsv is not None and jsv.preview_clip_path:
             candidates.append(Path(jsv.preview_clip_path))
-        candidates.append(job_dir / "speaker_clips" / f"{speaker_label}.wav")
+        candidates.append(job_dir / "speaker_clips" / f"{safe_speaker_label}.wav")
         for cand in candidates:
             if cand.is_symlink():
                 continue
@@ -5190,13 +5197,18 @@ def create_app(
             extractor = _effective_voiceprint_extractor()
             vector = extractor.extract(target_clip)
             model_name = str(getattr(extractor, "model_name", "campplus_zh_en_advanced"))
+            embeddings: dict[str, Any] = {model_name: vector}
+            if source_job_id and source_speaker_label:
+                jsv = vp_repo.get_job_speaker_voiceprint(source_job_id, source_speaker_label)
+                if jsv is not None and jsv.native_model and jsv.native_vector:
+                    embeddings[jsv.native_model] = jsv.native_vector
             created = vp_repo.add_sample(
                 profile_id=profile_id,
                 sample_id=sample_id,
                 source_type=source_type,
                 duration_sec=duration_sec,
                 clip_path=target_clip,
-                embeddings={model_name: vector},
+                embeddings=embeddings,
                 language=language,
                 source_job_id=source_job_id,
                 source_speaker_label=source_speaker_label,
@@ -5963,22 +5975,77 @@ def create_app(
             )
             raise HTTPException(status_code=400, detail=f"說話者名稱不合法：{reason}")
 
-        mapping = {old_display_names.get(lbl) or lbl: shown[lbl] for lbl in all_labels}
         resolved_files = _resolve_job_files(record)
-
         transcript_path = resolved_files.get("transcript")
-        transcript_content: str | None = None
-        if transcript_path is not None and transcript_path.is_file():
-            transcript_content = _relabel_speakers(
-                transcript_path.read_text(encoding="utf-8"), _TRANSCRIPT_SPEAKER_RE, mapping
-            )
-
         srt_path = resolved_files.get("srt")
+
+        old_shown_names = [old_display_names.get(lbl) or lbl for lbl in all_labels]
+        has_duplicate_old_names = len(old_shown_names) != len(set(old_shown_names))
+        effective_base = _effective_jobs_base().resolve()
+        can_reproject_from_raw = (
+            has_duplicate_old_names
+            and raw_data is not None
+            and transcript_path is not None
+            and transcript_path.is_file()
+            and transcript_path.resolve().is_relative_to(effective_base)
+        )
+
+        transcript_content: str | None = None
         srt_content: str | None = None
-        if srt_path is not None and srt_path.is_file():
-            srt_content = _relabel_speakers(
-                srt_path.read_text(encoding="utf-8"), _SRT_SPEAKER_RE, mapping
+        if can_reproject_from_raw:
+            from pipeline.import_service import _pick_segment_text, project_and_export_cues  # noqa: PLC0415
+
+            assert transcript_path is not None
+            assert raw_data is not None
+            stem = (
+                transcript_path.name[: -len("_transcript.md")]
+                if transcript_path.name.endswith("_transcript.md")
+                else transcript_path.stem
             )
+            timing_engine = str(req_params_parsed.get("timing_engine") or "cohere")
+            llm_segments = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
+            human_segments = (
+                _parse_llm_corrected_segments(record.get("human_final_text"))
+                if job_status == "human_reviewed"
+                else {}
+            )
+            merged_seg_texts = {**llm_segments, **human_segments}
+            fused_texts: dict[int, str] = {}
+            for seg_k, seg_v in merged_seg_texts.items():
+                if seg_k.lstrip("-").isdigit():
+                    fused_texts[int(seg_k)] = seg_v
+            for seg in raw_data.segments:
+                if seg.segment_id not in fused_texts:
+                    fallback_txt, _ = _pick_segment_text(seg, timing_engine)
+                    if fallback_txt is not None:
+                        fused_texts[seg.segment_id] = fallback_txt
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_dir_path = Path(tmpdir)
+                tmp_srt = tmp_dir_path / f"{stem}.srt"
+                tmp_transcript = tmp_dir_path / f"{stem}_transcript.md"
+                project_and_export_cues(
+                    raw_data,
+                    timing_engine,
+                    fused_texts,
+                    display_names=merged_names,
+                    srt_path=tmp_srt,
+                    transcript_path=tmp_transcript,
+                    job_id=job_id,
+                )
+                transcript_content = tmp_transcript.read_text(encoding="utf-8")
+                if srt_path is not None and srt_path.is_file():
+                    srt_content = tmp_srt.read_text(encoding="utf-8")
+        else:
+            mapping = {old_display_names.get(lbl) or lbl: shown[lbl] for lbl in all_labels}
+            if transcript_path is not None and transcript_path.is_file():
+                transcript_content = _relabel_speakers(
+                    transcript_path.read_text(encoding="utf-8"), _TRANSCRIPT_SPEAKER_RE, mapping
+                )
+            if srt_path is not None and srt_path.is_file():
+                srt_content = _relabel_speakers(
+                    srt_path.read_text(encoding="utf-8"), _SRT_SPEAKER_RE, mapping
+                )
 
         re_exported: list[str] = []
         warnings_list: list[str] = []
@@ -6459,6 +6526,8 @@ def create_app(
                         (existing_jsv.confirmed_to_voiceprint if existing_jsv else False)
                         or enrolled_now
                     ),
+                    native_model=existing_jsv.native_model if existing_jsv else None,
+                    native_vector=existing_jsv.native_vector if existing_jsv else None,
                 )
 
             j_repo2 = open_job_repo(j_url)

@@ -437,6 +437,10 @@ export function VoiceprintSettingsTab() {
                   </ul>
                 </div>
               ) : null}
+
+              <p className="text-ui-xs text-text-muted border-t border-border pt-2">
+                單檔音訊僅評估 CAM++ 共用模型；pyannote 原生向量僅於完整說話者辨識管線中抽取。
+              </p>
             </div>
           ) : null}
         </form>

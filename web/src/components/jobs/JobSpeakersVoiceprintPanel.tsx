@@ -1,9 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AudioLines, CheckCircle2, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { ApiError, type Schemas } from '../../api/client';
 import { Badge, type BadgeTone } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { AuthorizedAudio } from '../voiceprints/AuthorizedAudio';
+import {
+  formatVoiceprintModelLabel,
+  jobSpeakerAudioUrl,
+  useConfirmJobSpeakersMutation,
+  useJobSpeakersVoiceprintsQuery,
+  useVoiceprintProfilesQuery,
+} from '../voiceprints/api';
 
 interface JobSpeakersVoiceprintPanelProps {
   job: Schemas['JobOut'];
@@ -45,14 +52,6 @@ const VOICEPRINT_LANG_OPTIONS: Array<{ value: VoiceprintLang; label: string }> =
 
 function getStatusBadge(status: string, reason: string): StatusBadgeConfig {
   return STATUS_BADGE_MAP[status] ?? { label: reason || status, tone: 'neutral' };
-}
-
-function formatEmbeddingModel(model?: string | null): string | null {
-  if (!model) return null;
-  const lower = model.toLowerCase();
-  if (lower.includes('pyannote')) return 'pyannote 原生';
-  if (lower.includes('campplus') || lower.includes('cam++')) return 'CAM++ 共用';
-  return model;
 }
 
 function resolveDefaultLanguage(job: Schemas['JobOut']): VoiceprintLang {
@@ -210,30 +209,13 @@ function buildConfirmItems(
 }
 
 export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelProps) {
-  const queryClient = useQueryClient();
   const defaultLang = resolveDefaultLanguage(job);
   const [drafts, setDrafts] = useState<Record<string, SpeakerDraft>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<Schemas['ConfirmJobSpeakersResponse'] | null>(null);
 
-  const voiceprintsQuery = useQuery({
-    queryKey: ['job-speakers-voiceprints', job.job_id],
-    enabled: Boolean(job.job_id),
-    queryFn: () =>
-      apiRequest<Schemas['JobSpeakersVoiceprintsResponse']>(
-        `/api/v1/jobs/${encodeURIComponent(job.job_id)}/speakers/voiceprints`,
-        { silentStatuses: [404] },
-      ),
-  });
-
-  const profilesQuery = useQuery({
-    queryKey: ['voiceprints', 'profiles'],
-    enabled: Boolean(job.job_id),
-    queryFn: () =>
-      apiRequest<Schemas['VoiceprintProfilesResponse']>('/api/v1/voiceprints/profiles', {
-        silentStatuses: [404],
-      }),
-  });
+  const voiceprintsQuery = useJobSpeakersVoiceprintsQuery(job.job_id, Boolean(job.job_id));
+  const profilesQuery = useVoiceprintProfilesQuery(Boolean(job.job_id));
 
   const data = voiceprintsQuery.data;
   const speakers = data?.speakers ?? [];
@@ -262,39 +244,7 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
     });
   }, [data, profiles, profilesLoaded, defaultLang]);
 
-  const confirmMutation = useMutation({
-    mutationFn: (payload: Schemas['ConfirmJobSpeakersRequest']) =>
-      apiRequest<Schemas['ConfirmJobSpeakersResponse']>(
-        `/api/v1/jobs/${encodeURIComponent(job.job_id)}/speakers/confirm`,
-        {
-          method: 'POST',
-          body: payload,
-          silentStatuses: [400, 404, 409],
-        },
-      ),
-    onSuccess: async (res) => {
-      setFormError(null);
-      setLastResult(res);
-      setDrafts((prev) => {
-        const cleared: Record<string, SpeakerDraft> = {};
-        for (const [label, draft] of Object.entries(prev)) {
-          cleared[label] = { ...draft, dirty: false, addToVoiceprint: false };
-        }
-        return cleared;
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['job', job.job_id] }),
-        queryClient.invalidateQueries({ queryKey: ['job-file', job.job_id], refetchType: 'all' }),
-        queryClient.invalidateQueries({ queryKey: ['job-speakers-voiceprints', job.job_id] }),
-        queryClient.invalidateQueries({ queryKey: ['voiceprints'] }),
-        queryClient.invalidateQueries({ queryKey: ['job-segments', job.job_id] }),
-      ]);
-    },
-    onError: (err) => {
-      setLastResult(null);
-      setFormError(err instanceof ApiError ? err.detail : '更新說話者與聲紋失敗');
-    },
-  });
+  const confirmMutation = useConfirmJobSpeakersMutation(job.job_id);
 
   if (!data || !data.diarization_enabled || speakers.length === 0) {
     return null;
@@ -338,7 +288,26 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
       return;
     }
     setFormError(null);
-    confirmMutation.mutate({ speakers: items });
+    confirmMutation.mutate(
+      { speakers: items },
+      {
+        onSuccess: (res) => {
+          setFormError(null);
+          setLastResult(res);
+          setDrafts((prev) => {
+            const cleared: Record<string, SpeakerDraft> = {};
+            for (const [label, draft] of Object.entries(prev)) {
+              cleared[label] = { ...draft, dirty: false, addToVoiceprint: false };
+            }
+            return cleared;
+          });
+        },
+        onError: (err) => {
+          setLastResult(null);
+          setFormError(err instanceof ApiError ? err.detail : '更新說話者與聲紋失敗');
+        },
+      },
+    );
   };
 
   const updatedEntries = lastResult ? Object.entries(lastResult.speakers) : [];
@@ -364,8 +333,8 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
             drafts[sp.speaker_label] ??
             buildInitialDraft(sp, profiles, profilesLoaded, defaultLang);
           const badge = getStatusBadge(sp.status, sp.reason);
-          const modelLabel = formatEmbeddingModel(sp.embedding_model);
-          const audioSrc = `/api/v1/jobs/${encodeURIComponent(job.job_id)}/speakers/${encodeURIComponent(sp.speaker_label)}/audio`;
+          const modelLabel = sp.embedding_model ? formatVoiceprintModelLabel(sp.embedding_model) : null;
+          const audioSrc = jobSpeakerAudioUrl(job.job_id, sp.speaker_label);
           const { canEnroll, disabledReason } = getEnrollEligibility(sp, draft);
           const isChecked = canEnroll && draft.addToVoiceprint;
           const isExisting = isTargetExistingProfile(draft.target);
@@ -402,12 +371,9 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
 
               <div className="flex items-center gap-3 flex-wrap">
                 {sp.has_preview_clip ? (
-                  <audio
-                    controls
-                    preload="none"
+                  <AuthorizedAudio
                     src={audioSrc}
-                    aria-label={`${sp.speaker_label} 乾淨語音預覽`}
-                    className="h-8 max-w-full"
+                    ariaLabel={`${sp.speaker_label} 乾淨語音預覽`}
                   />
                 ) : (
                   <span className="text-ui-xs text-text-muted">無可用預覽片段</span>

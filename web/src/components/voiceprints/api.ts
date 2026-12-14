@@ -64,6 +64,7 @@ export function formatVoiceprintModelLabel(model: string): string {
     case 'campplus_zh_en_advanced':
       return 'CAM++ 共用模型';
     case 'pyannote_community_1':
+    case 'pyannote-community-1':
       return 'pyannote 原生模型';
     default:
       return model;
@@ -164,10 +165,14 @@ function invalidateVoiceprintQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: voiceprintKeys.all });
 }
 
-export function useVoiceprintProfilesQuery() {
+export function useVoiceprintProfilesQuery(enabled = true) {
   return useQuery({
     queryKey: voiceprintKeys.profiles(),
-    queryFn: () => apiRequest<VoiceprintProfilesResponse>('/api/v1/voiceprints/profiles'),
+    enabled,
+    queryFn: () =>
+      apiRequest<VoiceprintProfilesResponse>('/api/v1/voiceprints/profiles', {
+        silentStatuses: [404],
+      }),
   });
 }
 
@@ -367,6 +372,7 @@ export function useJobSpeakersVoiceprintsQuery(jobId: string | undefined, enable
     queryFn: () =>
       apiRequest<JobSpeakersVoiceprintsResponse>(
         `/api/v1/jobs/${encodeURIComponent(jobId!)}/speakers/voiceprints`,
+        { silentStatuses: [404] },
       ),
   });
 }
@@ -383,11 +389,15 @@ export function useConfirmJobSpeakersMutation(jobId: string) {
           silentStatuses: [400, 404, 409, 422],
         },
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['job', jobId] });
-      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
-      void queryClient.invalidateQueries({ queryKey: voiceprintKeys.jobSpeakers(jobId) });
-      invalidateVoiceprintQueries(queryClient);
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['job', jobId] }),
+        queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+        queryClient.invalidateQueries({ queryKey: ['job-file', jobId], refetchType: 'all' }),
+        queryClient.invalidateQueries({ queryKey: ['job-segments', jobId] }),
+        queryClient.invalidateQueries({ queryKey: voiceprintKeys.jobSpeakers(jobId) }),
+        queryClient.invalidateQueries({ queryKey: voiceprintKeys.all }),
+      ]);
     },
   });
 }

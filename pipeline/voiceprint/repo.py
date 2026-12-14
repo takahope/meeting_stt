@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import sqlite3
 import struct
@@ -19,6 +18,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from pipeline.voiceprint.extractor import l2_normalize
 
 # ── 常數與預設路徑 ─────────────────────────────────────────────────────────────
 
@@ -99,6 +100,8 @@ class JobSpeakerVoiceprint:
     preview_clip_path: str | None
     confirmed_to_voiceprint: bool
     updated_at: str
+    native_model: str | None = None
+    native_vector: tuple[float, ...] | None = None
 
 
 # ── 向量序列化與驗證工具 ──────────────────────────────────────────────────────
@@ -120,28 +123,25 @@ def _validate_display_name(display_name: str) -> str:
     return cleaned
 
 
-def _validate_identifier(value: str, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{label} 不可為空")
-    if "/" in value or "\\" in value or ".." in value:
-        raise ValueError(f"{label} 包含不允許的路徑字元")
-    return value.strip()
-
-
-def _normalize_vector_floats(vector: Sequence[float]) -> tuple[float, ...]:
-    vals = [float(x) for x in vector]
-    if not vals:
-        raise ValueError("聲紋向量不可為空")
-    if any(not math.isfinite(x) for x in vals):
-        raise ValueError("聲紋向量包含非有限數值（NaN / Inf）")
-    norm = math.sqrt(sum(x * x for x in vals))
-    if norm <= 1e-12:
-        raise ValueError("聲紋向量範數為零，無法進行 L2 正規化")
-    return tuple(x / norm for x in vals)
+def validate_safe_identifier(value: str, label: str) -> str:
+    """驗證識別碼為非空字串且不含路徑穿越或分隔字元。"""
+    if not isinstance(value, str):
+        raise ValueError(f"非法的 {label}：{value!r}")
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or cleaned == "."
+        or "/" in value
+        or "\\" in value
+        or ".." in value
+        or "\x00" in value
+    ):
+        raise ValueError(f"非法的 {label}：{value!r}")
+    return cleaned
 
 
 def _pack_vector(vector: Sequence[float]) -> tuple[int, bytes]:
-    normed = _normalize_vector_floats(vector)
+    normed = l2_normalize(vector)
     return len(normed), struct.pack(f"<{len(normed)}f", *normed)
 
 
@@ -317,6 +317,8 @@ class VoiceprintRepo(ABC):
         candidates: Sequence[Mapping[str, Any]] | None = None,
         preview_clip_path: str | None = None,
         confirmed_to_voiceprint: bool = False,
+        native_model: str | None = None,
+        native_vector: Sequence[float] | None = None,
     ) -> JobSpeakerVoiceprint:
         """寫入或更新單場錄音指定說話者標籤之聲紋比對／確認狀態。"""
 
@@ -359,8 +361,8 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
         return self._clips_dir
 
     def sample_clip_path(self, profile_id: str, sample_id: str) -> Path:
-        pid = _validate_identifier(profile_id, "profile_id")
-        sid = _validate_identifier(sample_id, "sample_id")
+        pid = validate_safe_identifier(profile_id, "profile_id")
+        sid = validate_safe_identifier(sample_id, "sample_id")
         return self._clips_dir / pid / f"{sid}.wav"
 
     def resolve_sample_clip_path(self, sample: VoiceprintSample) -> Path:
@@ -387,7 +389,7 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
         profile_id: str | None = None,
     ) -> VoiceprintProfile:
         cleaned_name = _validate_display_name(display_name)
-        pid = _validate_identifier(profile_id or str(uuid.uuid4()), "profile_id")
+        pid = validate_safe_identifier(profile_id or str(uuid.uuid4()), "profile_id")
         cleaned_notes = (notes or "").strip()
         self._conn.execute(
             """
@@ -506,7 +508,7 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
             except ValueError:
                 pass
         try:
-            pid = _validate_identifier(profile_id, "profile_id")
+            pid = validate_safe_identifier(profile_id, "profile_id")
             profile_dir = (self._clips_dir / pid).resolve()
             if profile_dir.is_relative_to(self._clips_dir) and profile_dir.exists():
                 shutil.rmtree(profile_dir, ignore_errors=True)
@@ -569,7 +571,7 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
         if duration_sec <= 0:
             raise ValueError("樣本音訊秒數必須大於 0")
 
-        sid = _validate_identifier(sample_id or str(uuid.uuid4()), "sample_id")
+        sid = validate_safe_identifier(sample_id or str(uuid.uuid4()), "sample_id")
         rel_clip_path = self._normalize_stored_clip_path(clip_path)
 
         models_to_recompute: list[str] = []
@@ -865,14 +867,27 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
         candidates: Sequence[Mapping[str, Any]] | None = None,
         preview_clip_path: str | None = None,
         confirmed_to_voiceprint: bool = False,
+        native_model: str | None = None,
+        native_vector: Sequence[float] | None = None,
     ) -> JobSpeakerVoiceprint:
         cand_json = json.dumps(list(candidates or []), ensure_ascii=False)
+        stored_native_model: str | None = None
+        native_dim: int | None = None
+        native_blob: bytes | None = None
+        if native_vector is not None:
+            cleaned_native_model = (native_model or "").strip()
+            if not cleaned_native_model:
+                raise ValueError("提供 native_vector 時必須指定 native_model")
+            stored_native_model = cleaned_native_model
+            native_dim, native_blob = _pack_vector(native_vector)
+
         self._conn.execute(
             """
             INSERT INTO job_speaker_voiceprints
                 (job_id, speaker_label, status, matched_profile_id, score, margin,
-                 embedding_model, candidates_json, preview_clip_path, confirmed_to_voiceprint)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 embedding_model, candidates_json, preview_clip_path, confirmed_to_voiceprint,
+                 native_model, native_dim, native_vector)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(job_id, speaker_label) DO UPDATE
                 SET status=excluded.status,
                     matched_profile_id=excluded.matched_profile_id,
@@ -882,6 +897,9 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
                     candidates_json=excluded.candidates_json,
                     preview_clip_path=COALESCE(excluded.preview_clip_path, job_speaker_voiceprints.preview_clip_path),
                     confirmed_to_voiceprint=excluded.confirmed_to_voiceprint,
+                    native_model=COALESCE(excluded.native_model, job_speaker_voiceprints.native_model),
+                    native_dim=COALESCE(excluded.native_dim, job_speaker_voiceprints.native_dim),
+                    native_vector=COALESCE(excluded.native_vector, job_speaker_voiceprints.native_vector),
                     updated_at=CURRENT_TIMESTAMP
             """,
             (
@@ -895,6 +913,9 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
                 cand_json,
                 preview_clip_path,
                 1 if confirmed_to_voiceprint else 0,
+                stored_native_model,
+                native_dim,
+                native_blob,
             ),
         )
         self._conn.commit()
@@ -972,6 +993,21 @@ def _row_to_job_speaker(row: sqlite3.Row) -> JobSpeakerVoiceprint:
             candidates = []
     except (json.JSONDecodeError, ValueError):
         candidates = []
+
+    native_model: str | None = None
+    native_vector: tuple[float, ...] | None = None
+    row_keys = row.keys()
+    if (
+        "native_model" in row_keys
+        and "native_dim" in row_keys
+        and "native_vector" in row_keys
+        and row["native_model"] is not None
+        and row["native_dim"] is not None
+        and row["native_vector"] is not None
+    ):
+        native_model = str(row["native_model"])
+        native_vector = _unpack_vector(bytes(row["native_vector"]), int(row["native_dim"]))
+
     return JobSpeakerVoiceprint(
         job_id=row["job_id"],
         speaker_label=row["speaker_label"],
@@ -984,4 +1020,6 @@ def _row_to_job_speaker(row: sqlite3.Row) -> JobSpeakerVoiceprint:
         preview_clip_path=row["preview_clip_path"],
         confirmed_to_voiceprint=bool(row["confirmed_to_voiceprint"]),
         updated_at=str(row["updated_at"]),
+        native_model=native_model,
+        native_vector=native_vector,
     )

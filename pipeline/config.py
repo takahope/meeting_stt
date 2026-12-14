@@ -554,6 +554,37 @@ def _parse_voiceprint(data: dict, path: Path) -> VoiceprintSettings:
     )
 
 
+def _resolve_config_candidates(config_path: Path | None = None) -> list[Path | None]:
+    """解析設定檔搜尋候選路徑清單。"""
+    if config_path is not None:
+        return [config_path]
+    if _CONFIG_SEARCH_PATHS is not None:
+        return list(_CONFIG_SEARCH_PATHS)
+    return list(_default_config_search_paths())
+
+
+def read_raw_config_toml(config_path: Path | None = None) -> dict[str, Any]:
+    """讀取第一個存在的設定檔原始 TOML 字典（找不到任何檔案時回傳空字典）。
+
+    Raises
+    ------
+    ValueError
+        設定檔存在但 TOML 解析失敗。
+    """
+    for path in _resolve_config_candidates(config_path):
+        if path is None:
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
+        except FileNotFoundError:
+            continue
+        except Exception as exc:
+            raise ValueError(f"設定檔讀取失敗（{path}）：{exc}") from exc
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
 def load_config(config_path: Path | None = None) -> Config:
     """載入 TOML 設定檔，回傳 Config。
 
@@ -568,14 +599,7 @@ def load_config(config_path: Path | None = None) -> Config:
     ValueError
         檔案存在但解析失敗，或已知欄位值無效（如非法 privacy 值）。
     """
-    if config_path is not None:
-        paths: list[Path | None] = [config_path]
-    elif _CONFIG_SEARCH_PATHS is not None:
-        paths = list(_CONFIG_SEARCH_PATHS)
-    else:
-        paths = list(_default_config_search_paths())
-
-    for path in paths:
+    for path in _resolve_config_candidates(config_path):
         if path is None:
             continue
         try:

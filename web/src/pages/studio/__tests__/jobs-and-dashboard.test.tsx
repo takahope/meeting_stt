@@ -3917,7 +3917,8 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         }),
       );
 
-      renderAppAt(['/studio/jobs/job-vp-confirm']);
+      const { queryClient } = renderAppAt(['/studio/jobs/job-vp-confirm']);
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
       expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('[SPEAKER_00] 開始討論。');
 
@@ -4017,10 +4018,13 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('王經理');
       });
 
-      // 驗證 ['voiceprints'] 失效刷新重新載入名冊
+      // 驗證 ['voiceprints'] 與 ['job-segments', jobId] 失效刷新
       await waitFor(() => {
         expect(profilesFetchCount).toBeGreaterThan(profilesCountBefore);
       });
+      expect(invalidateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: ['job-segments', 'job-vp-confirm'] }),
+      );
     });
 
     it('POST /speakers/confirm 回傳 400 時在面板內顯示錯誤訊息而不崩潰', async () => {
@@ -4074,6 +4078,76 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await within(vpSection).findByRole('alert')).toHaveTextContent(
         '說話者 SPEAKER_00 語音過短，無法寫入聲紋',
       );
+    });
+
+    it('已設定 SERVICE_API_KEY 時以 AuthorizedAudio 帶 Bearer 標頭試聽任務說話者片段', async () => {
+      window.localStorage.setItem(API_KEY_STORAGE_KEY, 'job-vp-secret-key');
+
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      URL.createObjectURL = vi.fn(() => 'blob:mock-job-speaker-audio');
+      URL.revokeObjectURL = vi.fn();
+
+      let capturedAuthHeader: string | null = null;
+      server.use(
+        http.get('/api/v1/jobs/job-vp-auth', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-auth',
+              title: '金鑰試聽驗證會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-auth/segments', () =>
+          HttpResponse.json({ job_id: 'job-vp-auth', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-auth/files/:kind', () =>
+          HttpResponse.text('1\n00:00:00,000 --> 00:00:01,000\n測試'),
+        ),
+        http.get('/api/v1/jobs/job-vp-auth/speakers/voiceprints', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-auth',
+            diarization_enabled: true,
+            speakers: [
+              {
+                speaker_label: 'SPEAKER_00',
+                display_name: null,
+                status: 'unknown_no_profiles',
+                reason: '尚無聲紋人物',
+                candidates: [],
+                has_preview_clip: true,
+                confirmed_to_voiceprint: false,
+              },
+            ],
+          } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-auth/speakers/SPEAKER_00/audio', ({ request }) => {
+          capturedAuthHeader = request.headers.get('authorization');
+          return new HttpResponse(new Uint8Array([82, 73, 70, 70]), {
+            status: 200,
+            headers: { 'content-type': 'audio/wav' },
+          });
+        }),
+      );
+
+      let view: ReturnType<typeof renderAppAt> | null = null;
+      try {
+        view = renderAppAt(['/studio/jobs/job-vp-auth']);
+        const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+        const audioEl = (await within(vpSection).findByLabelText(
+          'SPEAKER_00 乾淨語音預覽',
+        )) as HTMLAudioElement;
+        expect(audioEl).toHaveAttribute('src', 'blob:mock-job-speaker-audio');
+        expect(capturedAuthHeader).toBe('Bearer job-vp-secret-key');
+      } finally {
+        view?.unmount();
+        window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+      }
     });
   });
 });
