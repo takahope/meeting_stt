@@ -4,6 +4,8 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Schemas } from '../../../api/client';
 import {
+  makeGlossaryDomain,
+  makeGlossaryDomainsResponse,
   makePipelineSettings,
   makeSettingsLlm,
   makeSystemStatus,
@@ -926,15 +928,32 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(putCount).toBe(1);
     });
 
-    it('correction_llm / summary_llm / domain 為 null 時顯示頂層 LLM 繼承與領域預設提示', async () => {
+    it('correction_llm / summary_llm / domain 為 null 時顯示頂層 LLM 繼承與實際生效領域預設提示，並同步顯示空領域清單', async () => {
       server.use(
         http.get('/api/v1/settings/pipeline', () =>
           HttpResponse.json(
             makePipelineSettings({
               domain: null,
+              effective_domain: '半導體',
               correction_llm: null,
               summary_llm: null,
             }),
+          ),
+        ),
+        http.get('/api/v1/glossary/domains', () =>
+          HttpResponse.json(
+            makeGlossaryDomainsResponse([
+              makeGlossaryDomain({ name: '資安', is_default: false }),
+              makeGlossaryDomain({ name: '半導體', is_default: true }),
+              makeGlossaryDomain({
+                name: '尚未建詞空領域',
+                term_count: 0,
+                active_term_count: 0,
+                alias_count: 0,
+                verified_alias_count: 0,
+                is_default: false,
+              }),
+            ]),
           ),
         ),
         http.get('/api/v1/settings/llm', () =>
@@ -952,7 +971,15 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
 
       expect(await screen.findByText('目前繼承系統預設：profile:lmstudio')).toBeInTheDocument();
       expect(screen.getByText('目前繼承系統預設：agy')).toBeInTheDocument();
-      expect(screen.getByText('預設：不指定領域')).toBeInTheDocument();
+      expect(screen.getByText('目前實際生效預設：半導體')).toBeInTheDocument();
+
+      const domainSelect = screen.getByLabelText('領域（預設詞庫）') as HTMLSelectElement;
+      expect(Array.from(domainSelect.options).map((o) => o.value)).toEqual([
+        '',
+        '資安',
+        '半導體',
+        '尚未建詞空領域',
+      ]);
     });
 
     it('啟用說話者辨識勾選框與後端選單（含 pyannote-community-1）、停用送 none、重勾恢復前次選項並保留自訂值', async () => {

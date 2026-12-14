@@ -3,7 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
-import { makeJob, makePipelineSettings, makeSettingsLlm, makeSystemStatus } from '../../../test/factories';
+import {
+  makeGlossaryDomain,
+  makeGlossaryDomainsResponse,
+  makeJob,
+  makePipelineSettings,
+  makeSettingsLlm,
+  makeSystemStatus,
+} from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
 
@@ -1452,5 +1459,188 @@ describe('Ticket 51 一鍵層說話者辨識開關與無說話者呈現', () => 
     });
     expect(detailFetches).toBe(1);
     meetingView.unmount();
+  });
+});
+
+describe('Ticket 58 一鍵首頁領域選擇與快捷新增', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('待轉錄佇列顯示領域選單預設帶入 effective_domain、改選不被輪詢覆寫、送出單次覆寫不改全域設定且不更動最近的會議欄位', async () => {
+    const user = userEvent.setup();
+    const sentForms: Array<{ filename: string; domain: FormDataEntryValue | null }> = [];
+    let pipelinePutCalls = 0;
+
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/recordings') && init?.body instanceof FormData) {
+        const audio = init.body.get('audio') as File | null;
+        sentForms.push({
+          filename: audio?.name ?? 'unknown',
+          domain: init.body.get('domain'),
+        });
+      }
+      return originalFetch(input, init);
+    });
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            domain: null,
+            effective_domain: '半導體',
+          }),
+        ),
+      ),
+      http.put('/api/v1/settings/pipeline', () => {
+        pipelinePutCalls += 1;
+        return HttpResponse.json(makePipelineSettings());
+      }),
+      http.get('/api/v1/glossary/domains', () =>
+        HttpResponse.json(
+          makeGlossaryDomainsResponse([
+            makeGlossaryDomain({ name: '資安', is_default: false }),
+            makeGlossaryDomain({ name: '半導體', is_default: true }),
+          ]),
+        ),
+      ),
+      http.get('/api/v1/jobs', () =>
+        HttpResponse.json(makeJobListResponse([makeJob({ job_id: 'old-1', title: '既有會議' })])),
+      ),
+      http.post('/api/v1/recordings', () =>
+        HttpResponse.json(
+          {
+            job_id: `job-dom-${sentForms.length}`,
+            job_status: 'queued',
+          } satisfies Schemas['CreateJobAcceptedResponse'],
+          { status: 202 },
+        ),
+      ),
+    );
+
+    renderAppAt(['/']);
+    expect(await screen.findByText('既有會議')).toBeInTheDocument();
+
+    // 確認「最近的會議」維持原本 4 欄，不塞入領域欄
+    const recentRegion = screen.getByRole('region', { name: '最近的會議' });
+    const headers = within(recentRegion)
+      .getAllByRole('columnheader')
+      .map((th) => th.textContent?.trim());
+    expect(headers).toEqual(['會議名稱', '狀態', '錄音長度', '建立時間']);
+
+    // 尚未加入檔案時不顯示領域下拉
+    expect(screen.queryByLabelText('領域（預設詞庫）')).not.toBeInTheDocument();
+
+    // 加入兩檔，預設帶入 effective_domain = 半導體
+    const fileInput = screen.getByLabelText('選擇錄音檔案');
+    await user.upload(fileInput, [
+      new File(['a'], 'm1.m4a', { type: 'audio/mp4' }),
+      new File(['b'], 'm2.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const domainSelect = screen.getByLabelText('領域（預設詞庫）') as HTMLSelectElement;
+    await waitFor(() => expect(domainSelect.value).toBe('半導體'));
+
+    // 改選為「資安」→ 送出兩檔皆帶 domain='資安'，且不改全域設定
+    await user.selectOptions(domainSelect, '資安');
+    expect(domainSelect.value).toBe('資安');
+
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(sentForms).toHaveLength(2));
+    expect(sentForms).toEqual([
+      { filename: 'm1.m4a', domain: '資安' },
+      { filename: 'm2.m4a', domain: '資安' },
+    ]);
+    expect(pipelinePutCalls).toBe(0);
+  });
+
+  it('一鍵首頁支援「＋ 新增領域…」就地建立並自動選取，且 0 個領域時仍可正常送出', async () => {
+    const user = userEvent.setup();
+    const sentDomains: Array<FormDataEntryValue | null> = [];
+    const createdBodies: Schemas['CreateGlossaryDomainRequest'][] = [];
+    let domains: Schemas['GlossaryDomainOut'][] = [];
+
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/recordings') && init?.body instanceof FormData) {
+        sentDomains.push(init.body.get('domain'));
+      }
+      return originalFetch(input, init);
+    });
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            domain: null,
+            effective_domain: '資安',
+          }),
+        ),
+      ),
+      http.get('/api/v1/glossary/domains', () =>
+        HttpResponse.json(makeGlossaryDomainsResponse(domains, { default_domain: '資安' })),
+      ),
+      http.post('/api/v1/glossary/domains', async ({ request }) => {
+        const body = (await request.json()) as Schemas['CreateGlossaryDomainRequest'];
+        createdBodies.push(body);
+        const created = makeGlossaryDomain({
+          name: body.name,
+          description: body.description ?? '',
+          term_count: 0,
+          active_term_count: 0,
+          alias_count: 0,
+          verified_alias_count: 0,
+          is_default: false,
+        });
+        domains = [...domains, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () =>
+        HttpResponse.json(
+          { job_id: `job-z-${sentDomains.length}`, job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+          { status: 202 },
+        ),
+      ),
+    );
+
+    renderAppAt(['/']);
+    await screen.findByText('可以開始');
+
+    // 1) 系統 0 個領域時，上傳多檔仍可正常點「開始處理」（不強制卡住、不夾帶 domain）
+    const fileInput = screen.getByLabelText('選擇錄音檔案');
+    await user.upload(fileInput, [
+      new File(['1'], 'zero1.m4a', { type: 'audio/mp4' }),
+      new File(['2'], 'zero2.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const domainSelect = screen.getByLabelText('領域（預設詞庫）') as HTMLSelectElement;
+    await waitFor(() => expect(domainSelect.value).toBe(''));
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(sentDomains).toEqual([null, null]));
+
+    // 2) 再選檔並點「＋ 新增領域…」：選單維持原值不卡 sentinel，建立「法務」後自動選取並送出
+    sentDomains.length = 0;
+    await user.upload(fileInput, [
+      new File(['3'], 'legal1.m4a', { type: 'audio/mp4' }),
+      new File(['4'], 'legal2.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const domainSelect2 = screen.getByLabelText('領域（預設詞庫）') as HTMLSelectElement;
+    await user.selectOptions(domainSelect2, '__create_domain__');
+    expect(domainSelect2.value).toBe('');
+
+    const dialog = await screen.findByRole('dialog', { name: '新增領域' });
+    await user.type(within(dialog).getByLabelText(/領域名稱/), '法務');
+    await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+
+    await waitFor(() => expect(createdBodies).toEqual([{ name: '法務', description: '' }]));
+    await waitFor(() => expect(domainSelect2.value).toBe('法務'));
+
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(sentDomains).toEqual(['法務', '法務']));
   });
 });

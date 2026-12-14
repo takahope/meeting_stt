@@ -1,6 +1,7 @@
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import {
+  makeGlossaryDomainsResponse,
   makeGlossaryStats,
   makeJob,
   makePipelineSettings,
@@ -32,6 +33,7 @@ export const defaultHandlers = [
     }),
   ),
   http.get('/api/v1/glossary/stats', () => HttpResponse.json(makeGlossaryStats())),
+  http.get('/api/v1/glossary/domains', () => HttpResponse.json(makeGlossaryDomainsResponse())),
 ];
 
 export const server = setupServer(...defaultHandlers);

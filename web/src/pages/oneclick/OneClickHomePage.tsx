@@ -1,8 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, AudioLines, FileAudio, Play, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { CreateDomainModal } from '../../components/glossary/CreateDomainModal';
+import {
+  CREATE_DOMAIN_OPTION_VALUE,
+  useGlossaryDomainsQuery,
+} from '../../components/glossary/api';
 import {
   formatCreatedAt,
   formatDuration,
@@ -56,6 +61,7 @@ export function OneClickHomePage() {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const fileInputId = useId();
+  const domainSelectId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
 
@@ -67,6 +73,9 @@ export function OneClickHomePage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [diarizeEnabled, setDiarizeEnabled] = useState(true);
   const [diarizeTouched, setDiarizeTouched] = useState(false);
+  const [selectedDomain, setSelectedDomain] = useState('');
+  const [domainTouched, setDomainTouched] = useState(false);
+  const [createDomainOpen, setCreateDomainOpen] = useState(false);
 
   const statusQuery = useQuery({
     queryKey: ['system-status'],
@@ -80,10 +89,39 @@ export function OneClickHomePage() {
     staleTime: 10_000,
   });
 
+  const domainsQuery = useGlossaryDomainsQuery();
+
+  const domainNames = useMemo(
+    () => (domainsQuery.data?.domains ?? []).map((d) => d.name),
+    [domainsQuery.data],
+  );
+  const hasZeroDomains = domainsQuery.isSuccess && domainNames.length === 0;
+
   useEffect(() => {
     if (diarizeTouched || !pipelineQuery.data) return;
     setDiarizeEnabled(pipelineQuery.data.effective_diarization !== 'none');
   }, [diarizeTouched, pipelineQuery.data]);
+
+  useEffect(() => {
+    if (domainTouched || !pipelineQuery.data) return;
+    if (hasZeroDomains) {
+      setSelectedDomain('');
+      return;
+    }
+    const eff = pipelineQuery.data.effective_domain?.trim() ?? '';
+    if (eff && (!domainsQuery.isSuccess || domainNames.includes(eff))) {
+      setSelectedDomain(eff);
+    } else if (domainsQuery.isSuccess && domainNames.length > 0) {
+      setSelectedDomain(domainNames[0]);
+    }
+  }, [domainTouched, pipelineQuery.data, hasZeroDomains, domainsQuery.isSuccess, domainNames]);
+
+  const domainOptions = useMemo(() => {
+    if (hasZeroDomains && !selectedDomain) return [];
+    return Array.from(
+      new Set([...domainNames, ...(selectedDomain ? [selectedDomain] : [])]),
+    );
+  }, [hasZeroDomains, domainNames, selectedDomain]);
 
   const isRed = statusQuery.data?.ready === 'red';
   const redReasons = statusQuery.data?.reasons ?? [];
@@ -219,6 +257,10 @@ export function OneClickHomePage() {
             formData.append('diarization', backend);
           }
         }
+        const trimmedDomain = selectedDomain.trim();
+        if (trimmedDomain) {
+          formData.append('domain', trimmedDomain);
+        }
 
         try {
           const res = await apiRequest<Schemas['CreateJobAcceptedResponse']>(
@@ -251,6 +293,7 @@ export function OneClickHomePage() {
 
       if (createdJobs.length === batch.length) {
         setDiarizeTouched(false);
+        setDomainTouched(false);
       }
 
       // 單檔全部成功時直接導向處理頁；多檔時留在首頁並刷新列表
@@ -431,19 +474,52 @@ export function OneClickHomePage() {
               </div>
 
               <div className="flex items-center justify-between gap-4 pt-1 flex-wrap">
-                <label className="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={diarizeEnabled}
-                    disabled={submitting}
-                    onChange={(e) => {
-                      setDiarizeEnabled(e.target.checked);
-                      setDiarizeTouched(true);
-                    }}
-                    className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4 disabled:opacity-50"
-                  />
-                  <span>辨識不同說話者</span>
-                </label>
+                <div className="flex items-center gap-5 flex-wrap">
+                  <label className="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={diarizeEnabled}
+                      disabled={submitting}
+                      onChange={(e) => {
+                        setDiarizeEnabled(e.target.checked);
+                        setDiarizeTouched(true);
+                      }}
+                      className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4 disabled:opacity-50"
+                    />
+                    <span>辨識不同說話者</span>
+                  </label>
+
+                  <div className="inline-flex items-center gap-2 text-ui-sm text-text-main">
+                    <label htmlFor={domainSelectId} className="text-text-muted shrink-0">
+                      領域（預設詞庫）
+                    </label>
+                    <select
+                      id={domainSelectId}
+                      value={selectedDomain}
+                      disabled={submitting}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === CREATE_DOMAIN_OPTION_VALUE) {
+                          setCreateDomainOpen(true);
+                          return;
+                        }
+                        setSelectedDomain(val);
+                        setDomainTouched(true);
+                      }}
+                      className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30 disabled:opacity-50"
+                    >
+                      {domainOptions.length === 0 ? (
+                        <option value="">（無領域／使用系統預設）</option>
+                      ) : null}
+                      {domainOptions.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                      <option value={CREATE_DOMAIN_OPTION_VALUE}>＋ 新增領域…</option>
+                    </select>
+                  </div>
+                </div>
 
                 <Button
                   variant="primary"
@@ -538,6 +614,15 @@ export function OneClickHomePage() {
           )}
         </section>
       </div>
+
+      <CreateDomainModal
+        open={createDomainOpen}
+        onClose={() => setCreateDomainOpen(false)}
+        onCreated={(name) => {
+          setSelectedDomain(name);
+          setDomainTouched(true);
+        }}
+      />
     </div>
   );
 }
