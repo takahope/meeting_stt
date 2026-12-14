@@ -7,11 +7,12 @@
 
 CLI 旗標的優先度高於設定檔，由呼叫端（meeting_pipeline.py）負責合併。
 """
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 # 測試 monkeypatch 覆寫用；未覆寫（None）時由 load_config() 依當前 HOME 動態組裝搜尋清單
 _CONFIG_SEARCH_PATHS: list[Path] | None = None
@@ -68,6 +69,58 @@ class ProviderProfile:
 
     extra_args: list[str] = field(default_factory=list)
     """傳給 llama-server 的額外命令列參數。"""
+
+    temperature: float = 1.0
+    """取樣溫度（``>= 0.0``，預設 1.0）。"""
+
+    top_p: float = 0.95
+    """Nucleus sampling 累積機率上限（``0.0 < top_p <= 1.0``，預設 0.95）。"""
+
+    top_k: int = 20
+    """Top-K 取樣候選數（``>= 0`` 整數，``0`` 代表停用，預設 20）。"""
+
+    min_p: float = 0.0
+    """Min-P 取樣閾值（``0.0 <= min_p <= 1.0``，``0.0`` 代表停用，預設 0.0）。"""
+
+    max_tokens: int | None = None
+    """單次回應最大輸出 token 數（``None`` 代表不限制；有值時須為 ``>= 1`` 整數）。"""
+
+    context_size: int = 128000
+    """上下文視窗大小（``>= 0`` 整數，``0`` 代表依模型預設；預設 128000）。"""
+
+
+def validate_llama_server_params(
+    *,
+    temperature: Any = 1.0,
+    top_p: Any = 0.95,
+    top_k: Any = 20,
+    min_p: Any = 0.0,
+    max_tokens: Any = None,
+    context_size: Any = 128000,
+    prefix: str = "",
+    suffix: str = "",
+) -> tuple[float, float, int, float, int | None, int]:
+    """驗證並正規化 llama-server 六項推論取樣與上下文參數。"""
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or temperature < 0.0:
+        raise ValueError(f"{prefix}temperature 須為大於等於 0 的數值{suffix}")
+    if isinstance(top_p, bool) or not isinstance(top_p, (int, float)) or not math.isfinite(top_p) or not (0.0 < top_p <= 1.0):
+        raise ValueError(f"{prefix}top_p 須為大於 0 且小於等於 1 的數值{suffix}")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 0:
+        raise ValueError(f"{prefix}top_k 須為大於等於 0 的整數{suffix}")
+    if isinstance(min_p, bool) or not isinstance(min_p, (int, float)) or not math.isfinite(min_p) or not (0.0 <= min_p <= 1.0):
+        raise ValueError(f"{prefix}min_p 須為介於 0 與 1 之間的數值{suffix}")
+    if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
+        raise ValueError(f"{prefix}max_tokens 須為大於等於 1 的整數或省略{suffix}")
+    if isinstance(context_size, bool) or not isinstance(context_size, int) or context_size < 0:
+        raise ValueError(f"{prefix}context_size 須為大於等於 0 的整數{suffix}")
+    return (
+        float(temperature),
+        float(top_p),
+        int(top_k),
+        float(min_p),
+        int(max_tokens) if max_tokens is not None else None,
+        int(context_size),
+    )
 
 
 @dataclass
@@ -182,7 +235,7 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
                 )
 
             idle_timeout = prof_data.get("idle_timeout_min", 10)
-            if not isinstance(idle_timeout, int) or idle_timeout <= 0:
+            if isinstance(idle_timeout, bool) or not isinstance(idle_timeout, int) or idle_timeout <= 0:
                 raise ValueError(
                     f"設定檔 providers.{name}.idle_timeout_min 須為正整數（{path}）"
                 )
@@ -192,6 +245,17 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
                 raise ValueError(
                     f"設定檔 providers.{name}.extra_args 須為字串陣列（{path}）"
                 )
+
+            temperature, top_p, top_k, min_p, max_tokens, context_size = validate_llama_server_params(
+                temperature=prof_data.get("temperature", 1.0),
+                top_p=prof_data.get("top_p", 0.95),
+                top_k=prof_data.get("top_k", 20),
+                min_p=prof_data.get("min_p", 0.0),
+                max_tokens=prof_data.get("max_tokens", None),
+                context_size=prof_data.get("context_size", 128000),
+                prefix=f"設定檔 providers.{name}.",
+                suffix=f"（{path}）",
+            )
 
             result[name] = ProviderProfile(
                 kind=kind,
@@ -203,6 +267,12 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
                 summary_thinking=bool(prof_data.get("summary_thinking", True)),
                 idle_timeout_min=idle_timeout,
                 extra_args=list(extra_args),
+                temperature=temperature,
+                top_p=top_p,
+                top_k=top_k,
+                min_p=min_p,
+                max_tokens=max_tokens,
+                context_size=context_size,
             )
 
     return result

@@ -118,6 +118,12 @@ def parse_provider(
                     manager=llama_manager,
                     idle_timeout_min=profile.idle_timeout_min,
                     extra_args=list(profile.extra_args),
+                    temperature=profile.temperature,
+                    top_p=profile.top_p,
+                    top_k=profile.top_k,
+                    min_p=profile.min_p,
+                    max_tokens=profile.max_tokens,
+                    context_size=profile.context_size,
                 )
             else:
                 # 一次性模式（CLI）：沿用 LocalProvider 行為
@@ -126,6 +132,12 @@ def parse_provider(
                     purpose=purpose,
                     thinking=thinking,
                     extra_args=list(profile.extra_args),
+                    temperature=profile.temperature,
+                    top_p=profile.top_p,
+                    top_k=profile.top_k,
+                    min_p=profile.min_p,
+                    max_tokens=profile.max_tokens,
+                    context_size=profile.context_size,
                 )
 
         else:  # openai-compat

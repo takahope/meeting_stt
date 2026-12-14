@@ -18,13 +18,57 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Generator, Literal
+from typing import TYPE_CHECKING, Any, Callable, Generator, Literal, Sequence
 
 from pipeline.llm.base import ProviderError
 from pipeline.llm.providers.openai_compat import OpenAICompatProvider
 
 if TYPE_CHECKING:
     pass
+
+
+def _has_ctx_size_arg(extra_args: Sequence[str]) -> bool:
+    """檢查額外命令列參數是否已手動指定 -c 或 --ctx-size。"""
+    return any(
+        arg in ("-c", "--ctx-size")
+        or arg.startswith("--ctx-size=")
+        or arg.startswith("-c=")
+        for arg in extra_args
+    )
+
+
+def build_llama_server_args(
+    context_size: int = 128000,
+    extra_args: Sequence[str] | None = None,
+) -> list[str]:
+    """組裝 llama-server 啟動參數（context_size > 0 且未手動指定時前置 --ctx-size）。"""
+    args = list(extra_args or [])
+    if context_size > 0 and not _has_ctx_size_arg(args):
+        return ["--ctx-size", str(context_size), *args]
+    return args
+
+
+def build_llama_request_body(
+    thinking: bool,
+    *,
+    temperature: float = 1.0,
+    top_p: float = 0.95,
+    top_k: int = 20,
+    min_p: float = 0.0,
+    max_tokens: int | None = None,
+) -> dict[str, Any]:
+    """組裝 llama-server `/v1/chat/completions` 請求 body 的取樣與思考控制欄位。"""
+    body: dict[str, Any] = {
+        "temperature": temperature,
+        "top_p": top_p,
+        "top_k": top_k,
+        "min_p": min_p,
+    }
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    if not thinking:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    return body
 
 
 # ── 狀態型別 ────────────────────────────────────────────────────────────────────
@@ -350,7 +394,19 @@ class _ServerInstance:
             idle_remaining_sec=idle_remaining,
         )
 
-    def call(self, thinking: bool, system: str, user: str, json_schema: dict | None = None) -> str:
+    def call(
+        self,
+        thinking: bool,
+        system: str,
+        user: str,
+        json_schema: dict | None = None,
+        *,
+        temperature: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        min_p: float = 0.0,
+        max_tokens: int | None = None,
+    ) -> str:
         """執行一次 LLM 呼叫，自動管理 busy/idle 狀態。
 
         「確認就緒」與「登記為進行中」必須在同一把鎖內完成：否則兩者之間的空窗
@@ -365,7 +421,14 @@ class _ServerInstance:
                     break
             # 空窗期被關閉 → 重新啟動
 
-        extra = None if thinking else {"chat_template_kwargs": {"enable_thinking": False}}
+        extra = build_llama_request_body(
+            thinking,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            min_p=min_p,
+            max_tokens=max_tokens,
+        )
         delegate = OpenAICompatProvider(
             f"http://127.0.0.1:{port}/v1",
             extra_body=extra,
@@ -413,8 +476,14 @@ class LlamaServerManager:
         model_path: str,
         idle_timeout_min: int = 10,
         extra_args: list[str] | None = None,
+        context_size: int | None = None,
     ) -> _ServerInstance:
         """取得或建立 model_path 對應的 _ServerInstance。"""
+        effective_args = (
+            build_llama_server_args(context_size, extra_args)
+            if context_size is not None
+            else list(extra_args or [])
+        )
         with self._global_lock:
             if model_path not in self._instances:
                 self._instances[model_path] = _ServerInstance(
@@ -423,14 +492,14 @@ class LlamaServerManager:
                     clock=self._clock,
                     popen_factory=self._popen_factory,
                     llama_server_cmd=self._llama_server_cmd,
-                    extra_args=extra_args or [],
+                    extra_args=effective_args,
                 )
             else:
                 # 工作台修改後立即生效：逾時用於下一次倒數，extra_args 用於下一次啟動
                 inst = self._instances[model_path]
                 with inst._lock:
                     inst._idle_timeout_sec = idle_timeout_min * 60
-                    inst._extra_args = list(extra_args or [])
+                    inst._extra_args = effective_args
             return self._instances[model_path]
 
     def call(
@@ -442,10 +511,32 @@ class LlamaServerManager:
         json_schema: dict | None = None,
         idle_timeout_min: int = 10,
         extra_args: list[str] | None = None,
+        *,
+        temperature: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        min_p: float = 0.0,
+        max_tokens: int | None = None,
+        context_size: int = 128000,
     ) -> str:
         """執行 LLM 呼叫（自動啟動伺服器、管理狀態）。"""
-        instance = self._get_or_create_instance(model_path, idle_timeout_min, extra_args)
-        return instance.call(thinking, system, user, json_schema)
+        instance = self._get_or_create_instance(
+            model_path,
+            idle_timeout_min,
+            extra_args,
+            context_size=context_size,
+        )
+        return instance.call(
+            thinking,
+            system,
+            user,
+            json_schema,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            min_p=min_p,
+            max_tokens=max_tokens,
+        )
 
     def status(self, model_path: str) -> ServerStatus:
         """查詢指定 model_path 的伺服器狀態。"""
@@ -492,12 +583,25 @@ class ResidentLlamaProvider:
         manager: LlamaServerManager,
         idle_timeout_min: int = 10,
         extra_args: list[str] | None = None,
+        *,
+        temperature: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        min_p: float = 0.0,
+        max_tokens: int | None = None,
+        context_size: int = 128000,
     ) -> None:
         self._model_path = model_path
         self._thinking = thinking
         self._manager = manager
         self._idle_timeout_min = idle_timeout_min
         self._extra_args = extra_args or []
+        self._temperature = temperature
+        self._top_p = top_p
+        self._top_k = top_k
+        self._min_p = min_p
+        self._max_tokens = max_tokens
+        self._context_size = context_size
         self.name: str = f"resident:{model_path}"
 
     def complete(
@@ -515,4 +619,10 @@ class ResidentLlamaProvider:
             json_schema,
             idle_timeout_min=self._idle_timeout_min,
             extra_args=self._extra_args,
+            temperature=self._temperature,
+            top_p=self._top_p,
+            top_k=self._top_k,
+            min_p=self._min_p,
+            max_tokens=self._max_tokens,
+            context_size=self._context_size,
         )

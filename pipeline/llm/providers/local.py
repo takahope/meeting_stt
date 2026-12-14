@@ -8,6 +8,7 @@ import urllib.request
 from typing import Literal
 
 from pipeline.llm.base import ProviderError
+from pipeline.llm.llama_server_manager import build_llama_request_body, build_llama_server_args
 from pipeline.llm.providers.openai_compat import OpenAICompatProvider
 
 
@@ -41,6 +42,13 @@ class LocalProvider:
         thinking: bool | None = None,
         purpose: str | None = None,
         extra_args: list[str] | None = None,
+        *,
+        temperature: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
+        min_p: float = 0.0,
+        max_tokens: int | None = None,
+        context_size: int = 128000,
     ) -> None:
         """``thinking`` 為 None 時依 ``purpose`` 讀環境變數決定（ticket 26）：
 
@@ -61,6 +69,12 @@ class LocalProvider:
         self._model_path = model_path
         self._model = model
         self._extra_args: list[str] = extra_args or []
+        self._temperature = temperature
+        self._top_p = top_p
+        self._top_k = top_k
+        self._min_p = min_p
+        self._max_tokens = max_tokens
+        self._context_size = context_size
         self.name: str = f"local:{model_path}"
         self._proc: subprocess.Popen | None = None
         self._delegate: OpenAICompatProvider | None = None
@@ -78,14 +92,21 @@ class LocalProvider:
         """啟動 llama-server 並等待 /health。"""
         port = _find_free_port()
         cmd = ["llama-server", "-m", self._model_path, "--port", str(port), "--jinja"]
-        cmd.extend(self._extra_args)
+        cmd.extend(build_llama_server_args(self._context_size, self._extra_args))
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         base_url = f"http://127.0.0.1:{port}/v1"
-        extra = None if self._thinking else {"chat_template_kwargs": {"enable_thinking": False}}
+        extra = build_llama_request_body(
+            self._thinking,
+            temperature=self._temperature,
+            top_p=self._top_p,
+            top_k=self._top_k,
+            min_p=self._min_p,
+            max_tokens=self._max_tokens,
+        )
         self._delegate = OpenAICompatProvider(base_url, model=self._model, extra_body=extra)
 
         health_url = f"http://127.0.0.1:{port}/health"

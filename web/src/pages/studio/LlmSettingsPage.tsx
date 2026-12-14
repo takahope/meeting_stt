@@ -31,6 +31,12 @@ function toPutProvider(p: Schemas['ProviderOut']): Schemas['PutProviderIn'] {
       summary_thinking: p.summary_thinking ?? true,
       idle_timeout_min: p.idle_timeout_min ?? 10,
       extra_args: p.extra_args ?? [],
+      temperature: p.temperature ?? 1.0,
+      top_p: p.top_p ?? 0.95,
+      top_k: p.top_k ?? 20,
+      min_p: p.min_p ?? 0.0,
+      max_tokens: p.max_tokens ?? null,
+      context_size: p.context_size ?? 128000,
     };
   }
   // 重要：只能回寫 locality（覆寫值），絕不可把 effective_locality 回寫成 locality
@@ -79,6 +85,8 @@ export function LlmSettingsPage() {
   const hasAutoOpenedRef = useRef(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
+  const [restartRequiredNames, setRestartRequiredNames] = useState<Set<string>>(() => new Set());
+  const [restartingName, setRestartingName] = useState<string | null>(null);
 
   useEffect(() => {
     const data = settingsQuery.data;
@@ -121,6 +129,23 @@ export function LlmSettingsPage() {
     return map;
   }, [providers, statusQuery.data]);
 
+  // 若模型已變成 stopped，自動清除待重啟提示
+  useEffect(() => {
+    setRestartRequiredNames((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set(prev);
+      for (const name of prev) {
+        const live = llamaStatusByName.get(name);
+        if (!live || live.state === 'stopped') {
+          next.delete(name);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [llamaStatusByName]);
+
   const saveMutation = useMutation({
     mutationFn: (payload: Schemas['PutSettingsLlmRequest']) =>
       apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm', {
@@ -156,6 +181,18 @@ export function LlmSettingsPage() {
   };
 
   const handleSaveProvider = async (putProvider: Schemas['PutProviderIn'], isNew: boolean) => {
+    const prevProvider = !isNew
+      ? providers.find((p) => p.name === putProvider.name)
+      : undefined;
+    const startupChanged =
+      !isNew &&
+      prevProvider?.kind === 'llama-server' &&
+      putProvider.kind === 'llama-server' &&
+      ((prevProvider.model_path ?? '') !== (putProvider.model_path ?? '') ||
+        (prevProvider.context_size ?? 128000) !== (putProvider.context_size ?? 128000) ||
+        JSON.stringify(prevProvider.extra_args ?? []) !==
+          JSON.stringify(putProvider.extra_args ?? []));
+
     const baseProviders = providers.map(toPutProvider);
     const nextProviders = isNew
       ? [...baseProviders, putProvider]
@@ -163,6 +200,16 @@ export function LlmSettingsPage() {
 
     try {
       const updated = await saveMutation.mutateAsync(buildBasePayload(nextProviders));
+      if (startupChanged) {
+        const live = llamaStatusByName.get(putProvider.name);
+        if (live && live.state !== 'stopped') {
+          setRestartRequiredNames((prev) => {
+            const next = new Set(prev);
+            next.add(putProvider.name);
+            return next;
+          });
+        }
+      }
       const saved = (updated.providers ?? []).find((p) => p.name === putProvider.name);
       if (saved) {
         setEditorTarget({ mode: 'edit', provider: saved });
@@ -171,6 +218,29 @@ export function LlmSettingsPage() {
       }
     } catch {
       // HTTP 409 與其他錯誤已由 onError / 全域 error handler 處理
+    }
+  };
+
+  const handleRestartLlama = async (name: string) => {
+    setRestartingName(name);
+    try {
+      const encoded = encodeURIComponent(name);
+      await apiRequest<Schemas['LlmActionResponse']>(`/api/v1/system/llm/${encoded}/stop`, {
+        method: 'POST',
+      });
+      await apiRequest<Schemas['LlmActionResponse']>(`/api/v1/system/llm/${encoded}/warmup`, {
+        method: 'POST',
+      });
+      setRestartRequiredNames((prev) => {
+        if (!prev.has(name)) return prev;
+        const next = new Set(prev);
+        next.delete(name);
+        return next;
+      });
+      pushToast({ variant: 'success', title: `已送出重啟請求：${name}` });
+      await queryClient.invalidateQueries({ queryKey: ['system', 'status'] });
+    } finally {
+      setRestartingName(null);
     }
   };
 
@@ -529,7 +599,7 @@ export function LlmSettingsPage() {
           <ProviderEditorDrawer
             key={
               editorTarget.mode === 'edit'
-                ? `edit:${editorTarget.provider.name}:${editorTarget.provider.base_url ?? ''}:${editorTarget.provider.model}:${editorTarget.provider.locality ?? ''}:${editorTarget.provider.api_key_masked ?? ''}:${editorTarget.provider.model_path ?? ''}`
+                ? `edit:${editorTarget.provider.name}:${editorTarget.provider.base_url ?? ''}:${editorTarget.provider.model}:${editorTarget.provider.locality ?? ''}:${editorTarget.provider.api_key_masked ?? ''}:${editorTarget.provider.model_path ?? ''}:${editorTarget.provider.temperature ?? ''}:${editorTarget.provider.top_p ?? ''}:${editorTarget.provider.top_k ?? ''}:${editorTarget.provider.min_p ?? ''}:${editorTarget.provider.max_tokens ?? ''}:${editorTarget.provider.context_size ?? ''}:${(editorTarget.provider.extra_args ?? []).join(',')}`
                 : editorTarget.mode === 'create-openai'
                   ? `create-openai:${editorTarget.preset?.id ?? 'custom'}`
                   : 'create-llama'
@@ -542,6 +612,15 @@ export function LlmSettingsPage() {
                 : null
             }
             saving={saveMutation.isPending}
+            restartRequired={
+              editorTarget.mode === 'edit' && editorTarget.provider.kind === 'llama-server'
+                ? restartRequiredNames.has(editorTarget.provider.name)
+                : false
+            }
+            restarting={
+              editorTarget.mode === 'edit' && restartingName === editorTarget.provider.name
+            }
+            onRestart={handleRestartLlama}
             onSave={handleSaveProvider}
             onDelete={handleDeleteProvider}
             onCancel={() => setEditorTarget(null)}

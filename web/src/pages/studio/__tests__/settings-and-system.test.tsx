@@ -476,6 +476,221 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(capturedPut!.correction_llm).toBeNull();
       expect(capturedPut!.summary_llm).toBe('agy');
     });
+
+    it('llama-server 抽屜顯示六項推論與上下文參數、驗證非法輸入並送出正確 payload（含 max_tokens 留空送 null）', async () => {
+      const user = userEvent.setup();
+      const putPayloads: Schemas['PutSettingsLlmRequest'][] = [];
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(makeSettingsLlm({ privacy: 'allow-cloud', providers: [] })),
+        ),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          const body = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          putPayloads.push(body);
+          const p = body.providers![0];
+          return HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                makeLlamaProvider({
+                  name: p.name,
+                  model_path: p.model_path ?? '/models/qwen4.gguf',
+                  temperature: p.temperature ?? 1.0,
+                  top_p: p.top_p ?? 0.95,
+                  top_k: p.top_k ?? 20,
+                  min_p: p.min_p ?? 0.0,
+                  max_tokens: p.max_tokens ?? null,
+                  context_size: p.context_size ?? 128000,
+                  extra_args: p.extra_args ?? [],
+                }),
+              ],
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      await user.click(await screen.findByRole('button', { name: '新增 llama-server' }));
+
+      // 驗證新預設值顯示
+      const tempInput = screen.getByLabelText(/temperature/i) as HTMLInputElement;
+      const topPInput = screen.getByLabelText(/top_p/i) as HTMLInputElement;
+      const topKInput = screen.getByLabelText(/top_k/i) as HTMLInputElement;
+      const minPInput = screen.getByLabelText(/min_p/i) as HTMLInputElement;
+      const maxTokensInput = screen.getByLabelText(/max_tokens/i) as HTMLInputElement;
+      const ctxInput = screen.getByLabelText(/context_size/i) as HTMLInputElement;
+
+      expect(tempInput.value).toBe('1.0');
+      expect(topPInput.value).toBe('0.95');
+      expect(topKInput.value).toBe('20');
+      expect(minPInput.value).toBe('0.0');
+      expect(maxTokensInput.value).toBe('');
+      expect(ctxInput.value).toBe('128000');
+
+      await user.type(screen.getByLabelText(/model_path/), '/models/qwen4.gguf');
+
+      // 輸入不合法 top_p（> 1）→ 顯示驗證錯誤且不送出 PUT
+      await user.clear(topPInput);
+      await user.type(topPInput, '1.5');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(/top_p/);
+      expect(putPayloads).toHaveLength(0);
+
+      // 修正合法數值，max_tokens 留空 → max_tokens 送 null
+      await user.clear(tempInput);
+      await user.type(tempInput, '0.7');
+      await user.clear(topPInput);
+      await user.type(topPInput, '0.9');
+      await user.clear(topKInput);
+      await user.type(topKInput, '40');
+      await user.clear(minPInput);
+      await user.type(minPInput, '0.05');
+      await user.clear(ctxInput);
+      await user.type(ctxInput, '65536');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      await waitFor(() => expect(putPayloads).toHaveLength(1));
+      expect(putPayloads[0].providers![0]).toMatchObject({
+        name: 'llama-local',
+        kind: 'llama-server',
+        temperature: 0.7,
+        top_p: 0.9,
+        top_k: 40,
+        min_p: 0.05,
+        max_tokens: null,
+        context_size: 65536,
+      });
+
+      // 填入 max_tokens = 4096 儲存 → 送出 4096
+      await user.type(screen.getByLabelText(/max_tokens/i), '4096');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(2));
+      expect(putPayloads[1].providers![0].max_tokens).toBe(4096);
+    });
+
+    it('修改啟動參數於執行中顯示「啟動參數已更新，重啟 llama-server 後生效」與「立即重啟」（依序 stop→warmup；busy 停用；僅改取樣不顯示）', async () => {
+      const user = userEvent.setup();
+      let liveState: 'ready' | 'busy' | 'stopped' = 'ready';
+      const actionOrder: string[] = [];
+      let statusFetchCount = 0;
+
+      let currentProvider = makeLlamaProvider({
+        name: 'qwen4',
+        temperature: 1.0,
+        top_p: 0.95,
+        top_k: 20,
+        min_p: 0.0,
+        max_tokens: null,
+        context_size: 128000,
+        extra_args: [],
+      });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [currentProvider],
+            }),
+          ),
+        ),
+        http.get('/api/v1/system/status', () => {
+          statusFetchCount += 1;
+          return HttpResponse.json(
+            makeSystemStatus({
+              llm: [
+                {
+                  name: 'correction_llm',
+                  spec: 'profile:qwen4',
+                  kind: 'llama-server',
+                  locality: 'local',
+                  state: liveState,
+                  model_path: currentProvider.model_path,
+                  port: liveState === 'stopped' ? null : 51234,
+                  rss_mb: liveState === 'stopped' ? null : 12000,
+                  idle_remaining_sec: null,
+                },
+              ],
+            }),
+          );
+        }),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          const body = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          const sent = body.providers![0];
+          currentProvider = makeLlamaProvider({
+            ...currentProvider,
+            model_path: sent.model_path ?? currentProvider.model_path,
+            temperature: sent.temperature ?? 1.0,
+            top_p: sent.top_p ?? 0.95,
+            top_k: sent.top_k ?? 20,
+            min_p: sent.min_p ?? 0.0,
+            max_tokens: sent.max_tokens ?? null,
+            context_size: sent.context_size ?? 128000,
+            extra_args: sent.extra_args ?? [],
+          });
+          return HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'local-only',
+              providers: [currentProvider],
+            }),
+          );
+        }),
+        http.post('/api/v1/system/llm/:name/stop', ({ params }) => {
+          actionOrder.push(`stop:${String(params.name)}`);
+          liveState = 'stopped';
+          return HttpResponse.json({ name: String(params.name), state: 'stopped', ok: true });
+        }),
+        http.post('/api/v1/system/llm/:name/warmup', ({ params }) => {
+          actionOrder.push(`warmup:${String(params.name)}`);
+          liveState = 'ready';
+          return HttpResponse.json({ name: String(params.name), state: 'loading', ok: true }, { status: 202 });
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      // 1) 僅修改 temperature（ready 狀態）→ 不顯示重啟提示
+      const tempInput = await screen.findByLabelText(/temperature/i);
+      await user.clear(tempInput);
+      await user.type(tempInput, '0.6');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      await waitFor(() => expect((screen.getByLabelText(/temperature/i) as HTMLInputElement).value).toBe('0.6'));
+      expect(screen.queryByText(/啟動參數已更新，重啟 llama-server 後生效/)).not.toBeInTheDocument();
+
+      // 2) 修改 context_size（ready 狀態）→ 顯示重啟提示與「立即重啟」
+      const ctxInput = screen.getByLabelText(/context_size/i);
+      await user.clear(ctxInput);
+      await user.type(ctxInput, '32768');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      expect(await screen.findByText(/啟動參數已更新，重啟 llama-server 後生效/)).toBeInTheDocument();
+      const restartBtn = screen.getByRole('button', { name: '立即重啟' });
+      expect(restartBtn).toBeEnabled();
+
+      const statusBeforeRestart = statusFetchCount;
+      await user.click(restartBtn);
+      await waitFor(() => expect(actionOrder).toEqual(['stop:qwen4', 'warmup:qwen4']));
+      await waitFor(() => expect(statusFetchCount).toBeGreaterThan(statusBeforeRestart));
+      await waitFor(() =>
+        expect(screen.queryByText(/啟動參數已更新，重啟 llama-server 後生效/)).not.toBeInTheDocument(),
+      );
+
+      // 3) busy 狀態下修改 extra_args → 按鈕停用並提示稍後再重啟
+      liveState = 'busy';
+      // 觸發系統狀態重新取得以反映 busy
+      await user.click(screen.getByLabelText(/context_size/i));
+      await user.clear(screen.getByLabelText(/context_size/i));
+      await user.type(screen.getByLabelText(/context_size/i), '65536');
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+
+      expect(await screen.findByText(/啟動參數已更新，重啟 llama-server 後生效/)).toBeInTheDocument();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: '立即重啟' })).toBeDisabled(),
+      );
+      expect(screen.getByText(/稍後再重啟/)).toBeInTheDocument();
+    });
   });
 
   describe('流程設定頁 (/studio/settings/pipeline)', () => {

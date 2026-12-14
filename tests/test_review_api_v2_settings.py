@@ -612,3 +612,212 @@ def test_put_settings_llm_refuses_to_overwrite_unparseable_config(tmp_path: Path
     resp = client.put("/api/v1/settings/llm", json={"privacy": "allow-cloud", "providers": []})
     assert resp.status_code == 409
     assert cfg.read_text(encoding="utf-8") == broken
+
+
+# ── Ticket 55：llama-server 六項推論與上下文參數 API 與預熱／測試接線 ──────────
+
+
+def test_get_settings_llm_llama_server_defaults_and_openai_compat_nulls(tmp_path: Path) -> None:
+    """舊 llama-server 設定自動補齊六項新預設；openai-compat 六欄維持 None。"""
+    config_toml = """\
+[providers.qwen4]
+kind = "llama-server"
+model_path = "/models/qwen4.gguf"
+
+[providers.lmstudio]
+kind = "openai-compat"
+base_url = "http://localhost:1234/v1"
+"""
+    client, _, _ = _make_client(tmp_path, config_toml)
+    resp = client.get("/api/v1/settings/llm")
+    assert resp.status_code == 200
+    provs = {p["name"]: p for p in resp.json()["providers"]}
+
+    q = provs["qwen4"]
+    assert q["temperature"] == 1.0
+    assert q["top_p"] == 0.95
+    assert q["top_k"] == 20
+    assert q["min_p"] == 0.0
+    assert q["max_tokens"] is None
+    assert q["context_size"] == 128000
+
+    o = provs["lmstudio"]
+    for fld in ("temperature", "top_p", "top_k", "min_p", "max_tokens", "context_size"):
+        assert o[fld] is None
+
+
+def test_put_settings_llm_llama_server_six_params_roundtrip_and_max_tokens_omit(tmp_path: Path) -> None:
+    """PUT 寫入 llama-server 六項參數至 TOML，max_tokens=None 省略不寫且可清除舊值。"""
+    client, cfg, _ = _make_client(tmp_path)
+    resp = client.put(
+        "/api/v1/settings/llm",
+        json={
+            "providers": [
+                {
+                    "name": "qwen4",
+                    "kind": "llama-server",
+                    "model_path": "/models/qwen4.gguf",
+                    "temperature": 0.7,
+                    "top_p": 0.9,
+                    "top_k": 40,
+                    "min_p": 0.05,
+                    "max_tokens": 4096,
+                    "context_size": 65536,
+                }
+            ]
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    saved = tomllib.loads(cfg.read_text(encoding="utf-8"))["providers"]["qwen4"]
+    assert saved["temperature"] == 0.7
+    assert saved["top_p"] == 0.9
+    assert saved["top_k"] == 40
+    assert saved["min_p"] == 0.05
+    assert saved["max_tokens"] == 4096
+    assert saved["context_size"] == 65536
+
+    # 清除 max_tokens（送 None）→ TOML 中必須移除 max_tokens，GET 回傳 None
+    resp2 = client.put(
+        "/api/v1/settings/llm",
+        json={
+            "providers": [
+                {
+                    "name": "qwen4",
+                    "kind": "llama-server",
+                    "model_path": "/models/qwen4.gguf",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                    "min_p": 0.0,
+                    "max_tokens": None,
+                    "context_size": 128000,
+                }
+            ]
+        },
+    )
+    assert resp2.status_code == 200, resp2.text
+    saved2 = tomllib.loads(cfg.read_text(encoding="utf-8"))["providers"]["qwen4"]
+    assert "max_tokens" not in saved2
+    assert resp2.json()["providers"][0]["max_tokens"] is None
+
+
+@pytest.mark.parametrize(
+    "bad_fields",
+    [
+        {"temperature": True},
+        {"temperature": -0.1},
+        {"top_p": True},
+        {"top_p": 0.0},
+        {"top_p": 1.01},
+        {"top_k": False},
+        {"top_k": -1},
+        {"top_k": 1.5},
+        {"min_p": False},
+        {"min_p": -0.01},
+        {"min_p": 1.01},
+        {"max_tokens": True},
+        {"max_tokens": 0},
+        {"max_tokens": 2.5},
+        {"context_size": False},
+        {"context_size": -1},
+        {"context_size": 32768.5},
+    ],
+)
+def test_put_settings_llm_rejects_invalid_llama_params(tmp_path: Path, bad_fields: dict) -> None:
+    """PUT /api/v1/settings/llm 對布林值、型別錯誤與越界數值回傳 400 或 422。"""
+    client, _, _ = _make_client(tmp_path)
+    prov = {
+        "name": "qwen4",
+        "kind": "llama-server",
+        "model_path": "/models/qwen4.gguf",
+        **bad_fields,
+    }
+    resp = client.put("/api/v1/settings/llm", json={"providers": [prov]})
+    assert resp.status_code in (400, 422), f"expected 400/422 for {bad_fields}, got {resp.status_code}"
+
+
+def test_warmup_and_test_connection_pass_context_size_args(tmp_path: Path) -> None:
+    """warmup 與 test_llm_connection 均須透過 build_llama_server_args 傳入 --ctx-size（且手動 extra_args 優先）。"""
+    import time
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.llm.llama_server_manager import ServerStatus
+    from pipeline.review_api import create_app
+
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_job_repo(j_url).close()
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[providers.auto_ctx]\n'
+        'kind = "llama-server"\n'
+        'model_path = "/models/auto.gguf"\n'
+        'context_size = 65536\n'
+        'extra_args = ["--flash-attn"]\n\n'
+        '[providers.manual_ctx]\n'
+        'kind = "llama-server"\n'
+        'model_path = "/models/manual.gguf"\n'
+        'context_size = 128000\n'
+        'extra_args = ["-c", "8192"]\n',
+        encoding="utf-8",
+    )
+
+    recorded_calls: list[tuple[str, int, list[str]]] = []
+
+    class _FakeInst:
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self._state = "stopped"
+            self._port = 18080
+
+        def _start_locked(self) -> None:
+            self._state = "loading"
+
+        def ensure_ready(self) -> None:
+            self._state = "ready"
+
+    class _FakeMgr:
+        def __init__(self) -> None:
+            self._global_lock = threading.Lock()
+            self._instances: dict[str, _FakeInst] = {}
+
+        def _get_or_create_instance(self, model_path, idle_timeout_min=10, extra_args=None):
+            recorded_calls.append((model_path, idle_timeout_min, list(extra_args or [])))
+            inst = self._instances.setdefault(model_path, _FakeInst())
+            return inst
+
+        def status(self, model_path: str) -> ServerStatus:
+            return ServerStatus(
+                state="stopped",
+                model="m.gguf",
+                port=None,
+                rss_mb=None,
+                loading_started_at=None,
+                idle_remaining_sec=None,
+            )
+
+    mgr = _FakeMgr()
+    app = create_app(
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda f: f(),
+        llama_manager=mgr,
+    )
+    client = TestClient(app)
+
+    assert client.post("/api/v1/settings/llm/test", json={"name": "auto_ctx"}).json()["ok"] is True
+    assert client.post("/api/v1/settings/llm/test", json={"name": "manual_ctx"}).json()["ok"] is True
+
+    assert client.post("/api/v1/system/llm/auto_ctx/warmup").status_code == 202
+    assert client.post("/api/v1/system/llm/manual_ctx/warmup").status_code == 202
+    # 等待背景 warmup thread 執行
+    deadline = time.monotonic() + 2.0
+    while len(recorded_calls) < 4 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert len(recorded_calls) == 4
+    assert recorded_calls[0] == ("/models/auto.gguf", 10, ["--ctx-size", "65536", "--flash-attn"])
+    assert recorded_calls[1] == ("/models/manual.gguf", 10, ["-c", "8192"])
+    assert recorded_calls[2] == ("/models/auto.gguf", 10, ["--ctx-size", "65536", "--flash-attn"])
+    assert recorded_calls[3] == ("/models/manual.gguf", 10, ["-c", "8192"])
