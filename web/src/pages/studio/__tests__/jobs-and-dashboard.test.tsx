@@ -1396,7 +1396,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(pollCount).toBe(3);
     });
 
-    it('失敗時顯示 error_message 與重跑按鈕，點擊後建立新任務並導向新詳情頁', async () => {
+    it('失敗時顯示 error_message 與重跑按鈕，點擊開啟重新執行對話框並確認送出後導向新詳情頁', async () => {
       const user = userEvent.setup();
       server.use(
         http.get('/api/v1/jobs/job-fail/segments', () =>
@@ -1438,7 +1438,13 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       renderAppAt(['/studio/jobs/job-fail']);
 
       expect(await screen.findByText('LLM 伺服器連線被拒絕')).toBeInTheDocument();
+      // 失敗任務頁首亦顯示「重新執行…」
+      expect(screen.getByRole('button', { name: '重新執行…' })).toBeInTheDocument();
+
       await user.click(screen.getByRole('button', { name: '重跑任務' }));
+
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
 
       expect(await screen.findByRole('heading', { name: '重跑後新任務' })).toBeInTheDocument();
     });
@@ -1906,7 +1912,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const openBtn = await screen.findByRole('button', { name: '產生會議總結' });
       await user.click(openBtn);
 
-      const dialog = await screen.findByRole('dialog', { name: '產生會議總結' });
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      expect(
+        within(dialog).getByRole('radio', { name: /僅（重新）生成會議總結/ }),
+      ).toBeChecked();
       const select = within(dialog).getByLabelText('總結 LLM 服務') as HTMLSelectElement;
       expect(select.value).toBe('profile:lmstudio');
       const docxCheckbox = within(dialog).getByLabelText('同時輸出 Word (.docx)') as HTMLInputElement;
@@ -1917,7 +1926,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.click(within(dialog).getByRole('button', { name: '開始產生' }));
 
       await waitFor(() => {
-        expect(capturedBody).toEqual({ summary_llm: 'profile:qwen4', docx: true });
+        expect(capturedBody).toEqual({ summary_llm: 'profile:qwen4', docx: true, force: false });
       });
 
       expect(await screen.findByText(/排隊中，前面還有 1 個/)).toBeInTheDocument();
@@ -2023,7 +2032,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.click(await screen.findByRole('tab', { name: '會議總結' }));
       await user.click(await screen.findByRole('button', { name: '產生會議總結' }));
 
-      const dialog = await screen.findByRole('dialog', { name: '產生會議總結' });
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      expect(
+        within(dialog).getByRole('radio', { name: /僅（重新）生成會議總結/ }),
+      ).toBeChecked();
       const docxCheckbox = within(dialog).getByLabelText('同時輸出 Word (.docx)') as HTMLInputElement;
       expect(docxCheckbox.checked).toBe(true);
       const select = within(dialog).getByLabelText('總結 LLM 服務') as HTMLSelectElement;
@@ -2034,14 +2046,15 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(cloudOpt.disabled).toBe(true);
       expect(agyOpt.disabled).toBe(true);
 
-      // 未選擇本機模型時應停用開始產生
+      // 未選擇本機模型時送出會顯示繁中錯誤並阻擋請求
       const submitBtn = within(dialog).getByRole('button', { name: '開始產生' });
-      expect(submitBtn).toBeDisabled();
       expect(within(dialog).getByText(/請選擇本機 LLM 服務/)).toBeInTheDocument();
+      await user.click(submitBtn);
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/請選擇本機 LLM 服務/);
 
-      // 改選本機模型後解除停用
+      // 改選本機模型後可正常送出
       await user.selectOptions(select, 'profile:lmstudio');
-      expect(submitBtn).toBeEnabled();
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
       view1.unmount();
 
       // 外部 CLI 任務停用按鈕並顯示原因
@@ -2097,7 +2110,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.click(await screen.findByRole('tab', { name: '會議總結' }));
       expect(await screen.findByText('提示詞超過上限')).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: '重新設定並重試' }));
-      expect(await screen.findByRole('dialog', { name: '產生會議總結' })).toBeInTheDocument();
+      const retryDialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      expect(
+        within(retryDialog).getByRole('radio', { name: /僅（重新）生成會議總結/ }),
+      ).toBeChecked();
     });
   });
 
@@ -2293,6 +2309,836 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         await vi.advanceTimersByTimeAsync(6000);
       });
       expect(detailFetches).toBe(1);
+    });
+  });
+
+  describe('6. Ticket 60：三階段重新執行對話框與來源追溯', () => {
+    it('頁首「重新執行…」開啟三階段對話框，已清除錄音但有 raw_asr 時停用從錄音重跑並自動預選沿用轉錄', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-no-audio', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-no-audio',
+              title: '已清除錄音會議',
+              kind: 'recording',
+              has_audio: false,
+              job_status: 'llm_done',
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              can_summarize: true,
+              can_resummarize: true,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-no-audio/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-no-audio',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-no-audio/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-no-audio']);
+
+      const rerunBtn = await screen.findByRole('button', { name: '重新執行…' });
+      await user.click(rerunBtn);
+
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      const fromAudioRadio = within(dialog).getByRole('radio', { name: /從錄音完整重跑/ });
+      const fromFusionRadio = within(dialog).getByRole('radio', {
+        name: /沿用轉錄結果重跑 LLM 融合校正/,
+      });
+      const summaryOnlyRadio = within(dialog).getByRole('radio', {
+        name: /僅（重新）生成會議總結/,
+      });
+
+      expect(fromAudioRadio).toBeDisabled();
+      expect(within(dialog).getByText(/原始錄音已清除或不存在/)).toBeInTheDocument();
+      expect(fromFusionRadio).toBeEnabled();
+      expect(fromFusionRadio).toBeChecked();
+      expect(summaryOnlyRadio).toBeEnabled();
+    });
+
+    it('開啟即載入原任務參數，支援一鍵「套用目前全域設定」與「還原原任務參數」切換', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              engines: ['cohere', 'breeze'],
+              effective_engines: ['cohere', 'breeze'],
+              timing_engine: 'breeze',
+              effective_timing_engine: 'breeze',
+              diarization: 'pyannote-community-1',
+              effective_diarization: 'pyannote-community-1',
+              engine_concurrency: 2,
+              effective_engine_concurrency: 2,
+              language: 'en',
+              effective_language: 'en',
+              domain: '半導體',
+              effective_domain: '半導體',
+              correction_llm: 'profile:qwen4',
+              summary_llm: 'profile:lmstudio',
+              docx: true,
+              effective_docx: true,
+              no_correction: false,
+              effective_no_correction: false,
+              no_summary: false,
+              effective_no_summary: false,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+                {
+                  name: 'qwen4',
+                  kind: 'llama-server',
+                  base_url: '',
+                  model: 'qwen4.gguf',
+                  locality: 'local',
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: '/models/qwen4.gguf',
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-orig-params', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-orig-params',
+              title: '原參數會議',
+              kind: 'recording',
+              has_audio: true,
+              domain_tag: '資安',
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: {
+                engines: ['cohere', 'qwen3'],
+                timing_engine: 'qwen3',
+                diarization: 'nemotron3',
+                engine_concurrency: 4,
+                language: 'zh',
+                domain: '資安',
+                speakers: 'SPEAKER_00=王經理',
+                correction_llm: 'profile:lmstudio',
+                summary_llm: 'profile:qwen4',
+                docx: false,
+                no_correction: false,
+                no_summary: false,
+                local_only: false,
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-orig-params/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-orig-params',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-orig-params/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-orig-params']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      expect(within(dialog).getByText(/目前載入：原任務參數/)).toBeInTheDocument();
+      expect((within(dialog).getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('qwen3');
+      expect((within(dialog).getByLabelText('語言') as HTMLSelectElement).value).toBe('zh');
+      expect((within(dialog).getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('資安');
+      expect((within(dialog).getByLabelText('並行數') as HTMLInputElement).value).toBe('4');
+      expect((within(dialog).getByLabelText('說話者顯示名稱') as HTMLInputElement).value).toBe(
+        'SPEAKER_00=王經理',
+      );
+      expect((within(dialog).getByLabelText('融合校正 LLM') as HTMLSelectElement).value).toBe(
+        'profile:lmstudio',
+      );
+      expect((within(dialog).getByLabelText('會議總結 LLM') as HTMLSelectElement).value).toBe(
+        'profile:qwen4',
+      );
+      expect(within(dialog).getByLabelText(/輸出 Word 文件/)).not.toBeChecked();
+
+      // 套用目前全域設定
+      await user.click(within(dialog).getByRole('button', { name: '套用目前全域設定' }));
+      expect(within(dialog).getByText(/目前載入：目前全域設定/)).toBeInTheDocument();
+      expect((within(dialog).getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('breeze');
+      expect((within(dialog).getByLabelText('語言') as HTMLSelectElement).value).toBe('en');
+      expect((within(dialog).getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('半導體');
+      expect((within(dialog).getByLabelText('並行數') as HTMLInputElement).value).toBe('2');
+      expect((within(dialog).getByLabelText('融合校正 LLM') as HTMLSelectElement).value).toBe(
+        'profile:qwen4',
+      );
+      expect((within(dialog).getByLabelText('會議總結 LLM') as HTMLSelectElement).value).toBe(
+        'profile:lmstudio',
+      );
+      expect(within(dialog).getByLabelText(/輸出 Word 文件/)).toBeChecked();
+
+      // 還原原任務參數
+      const restoreBtn = within(dialog).getByRole('button', { name: '還原原任務參數' });
+      expect(restoreBtn).toBeEnabled();
+      await user.click(restoreBtn);
+      expect(within(dialog).getByText(/目前載入：原任務參數/)).toBeInTheDocument();
+      expect((within(dialog).getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('qwen3');
+      expect((within(dialog).getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('資安');
+    });
+
+    it('缺少歷史 request_params 之舊任務自動載入全域設定、顯示提示並停用「還原原任務參數」', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              timing_engine: 'breeze',
+              effective_timing_engine: 'breeze',
+              language: 'ja',
+              effective_language: 'ja',
+              domain: '半導體',
+              effective_domain: '半導體',
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-legacy-empty', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-legacy-empty',
+              title: '早期 CLI 舊任務',
+              kind: 'raw_asr',
+              has_audio: false,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: null,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-legacy-empty/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-legacy-empty',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-legacy-empty/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-legacy-empty']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      expect(
+        within(dialog).getByText(/此舊任務未記錄原始建單參數，已改為載入目前全域流程設定/),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: '還原原任務參數' })).toBeDisabled();
+      expect((within(dialog).getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('breeze');
+      expect((within(dialog).getByLabelText('語言') as HTMLSelectElement).value).toBe('ja');
+      expect((within(dialog).getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('半導體');
+    });
+
+    it('選擇「沿用轉錄結果重跑 LLM 融合校正」顯示唯讀原轉錄摘要、支援清空 LLM 覆寫為空字串並送出後導向新任務', async () => {
+      const user = userEvent.setup();
+      let capturedBody: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-fusion-src', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-fusion-src',
+              title: '融合來源任務',
+              kind: 'recording',
+              has_audio: true,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: {
+                engines: ['cohere', 'breeze'],
+                timing_engine: 'cohere',
+                diarization: 'nemotron3',
+                language: 'zh',
+                domain: '資安',
+                correction_llm: 'profile:lmstudio',
+                summary_llm: 'profile:lmstudio',
+                no_correction: false,
+                no_summary: false,
+                docx: false,
+                local_only: false,
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-fusion-src/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-fusion-src',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-fusion-src/files/:kind', () => HttpResponse.text('內容')),
+        http.post('/api/v1/jobs/job-fusion-src/rerun', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            { job_id: 'job-fusion-new', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+        http.get('/api/v1/jobs/job-fusion-new', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-fusion-new',
+              title: '融合來源任務',
+              kind: 'raw_asr',
+              job_status: 'queued',
+              queue_position: 0,
+              available_files: [],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-fusion-new/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-fusion-new',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-fusion-src']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      // 切換至階段 2：沿用轉錄結果重跑 LLM 融合校正
+      await user.click(
+        within(dialog).getByRole('radio', { name: /沿用轉錄結果重跑 LLM 融合校正/ }),
+      );
+
+      const summaryBar = within(dialog).getByRole('region', { name: '原轉錄唯讀摘要' });
+      expect(summaryBar).toHaveTextContent(/cohere、breeze/);
+      expect(summaryBar).toHaveTextContent(/nemotron3/);
+      expect(summaryBar).toHaveTextContent(/僅複製轉錄結果，不會重跑語音辨識/);
+      // 不顯示錄音階段才有的引擎多選與並行數
+      expect(within(dialog).queryByLabelText('並行數')).not.toBeInTheDocument();
+
+      // 調整計時引擎、詞庫領域並明確清除 correction_llm 為「跟隨系統預設」("")
+      await user.selectOptions(within(dialog).getByLabelText('計時引擎'), 'breeze');
+      await user.selectOptions(within(dialog).getByLabelText('詞庫領域'), '半導體');
+      await user.selectOptions(within(dialog).getByLabelText('融合校正 LLM'), '');
+      await user.click(within(dialog).getByLabelText(/輸出 Word 文件/));
+
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+
+      await waitFor(() => {
+        expect(capturedBody).not.toBeNull();
+      });
+      expect(capturedBody).toMatchObject({
+        stage: 'from_fusion',
+        timing_engine: 'breeze',
+        domain: '半導體',
+        correction_llm: '',
+        docx: true,
+      });
+      expect(await screen.findByRole('heading', { name: '融合來源任務' })).toBeInTheDocument();
+    });
+
+    it('前端即時驗證（未選引擎、計時引擎不在已選引擎內、Cohere 設為 auto、local-only 禁選雲端 LLM）顯示繁中錯誤並阻擋送出', async () => {
+      const user = userEvent.setup();
+      let postCount = 0;
+
+      server.use(
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(
+            makeSettingsLlm({
+              privacy: 'allow-cloud',
+              providers: [
+                {
+                  name: 'lmstudio',
+                  kind: 'openai-compat',
+                  base_url: 'http://localhost:1234/v1',
+                  model: 'qwen3-14b',
+                  locality: null,
+                  effective_locality: 'local',
+                  api_key_set: false,
+                  api_key_masked: null,
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: true,
+                  idle_timeout_min: 10,
+                  extra_args: [],
+                },
+                {
+                  name: 'cloud_gpt',
+                  kind: 'openai-compat',
+                  base_url: 'https://api.openai.com/v1',
+                  model: 'gpt-4o',
+                  locality: 'cloud',
+                  effective_locality: 'cloud',
+                  api_key_set: true,
+                  api_key_masked: 'sk-***',
+                  api_key_env: null,
+                  model_path: null,
+                  correction_thinking: false,
+                  summary_thinking: false,
+                  idle_timeout_min: null,
+                  extra_args: [],
+                },
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-val-test', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-val-test',
+              title: '驗證測試任務',
+              kind: 'recording',
+              has_audio: true,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: {
+                engines: ['cohere'],
+                timing_engine: 'cohere',
+                diarization: 'nemotron3',
+                engine_concurrency: 2,
+                language: 'zh',
+                engine_languages: { cohere: 'auto' },
+                domain: '資安',
+                correction_llm: 'profile:cloud_gpt',
+                summary_llm: 'profile:lmstudio',
+                no_correction: false,
+                no_summary: false,
+                docx: false,
+                local_only: false,
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-val-test/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-val-test',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-val-test/files/:kind', () => HttpResponse.text('內容')),
+        http.post('/api/v1/jobs/job-val-test/rerun', () => {
+          postCount += 1;
+          return HttpResponse.json(
+            { job_id: 'job-val-new', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-val-test']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      // 1. 取消勾選所有 ASR 引擎 → 顯示未選引擎錯誤
+      const cohereCb = within(dialog).getByRole('checkbox', { name: '啟用 cohere 引擎' });
+      await user.click(cohereCb);
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('至少須啟用一個 ASR 引擎');
+      expect(postCount).toBe(0);
+
+      // 2. 勾回 breeze，但計時引擎仍是 cohere → 顯示計時引擎不在已選引擎內錯誤
+      await user.click(within(dialog).getByRole('checkbox', { name: '啟用 breeze 引擎' }));
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+        '計時引擎（cohere）必須包含在已啟用的 ASR 引擎內',
+      );
+      expect(postCount).toBe(0);
+
+      // 3. 切回 timing_engine=breeze，但原參數帶有 cohere: 'auto' → 顯示 Cohere 不支援自動偵測
+      await user.selectOptions(within(dialog).getByLabelText('計時引擎'), 'breeze');
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Cohere 不支援自動偵測');
+      expect(postCount).toBe(0);
+
+      // 4. 改回 cohere 覆寫為跟隨全域（''），勾選 local_only 但融合校正 LLM 仍指向雲端 cloud_gpt → 阻擋並顯示繁中錯誤
+      await user.selectOptions(within(dialog).getByLabelText('cohere 語言覆寫'), '');
+      await user.click(within(dialog).getByRole('checkbox', { name: '僅限本機' }));
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+        '僅限本機模式下不可選擇雲端融合校正 LLM 服務',
+      );
+      expect(postCount).toBe(0);
+    });
+
+    it('已有總結之已審閱任務於工具列顯示「重新生成總結」，送出 force=true、預覽上方顯示進度橫幅並於完成後刷新新版內容', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+      let phase: 'idle' | 'queued' | 'running' | 'done' = 'idle';
+      let capturedBody: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              summary_llm: 'profile:lmstudio',
+              docx: false,
+              effective_docx: false,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-resum', () => {
+          const base = makeJob({
+            job_id: 'job-resum',
+            title: '已審閱含總結會議',
+            job_status: 'human_reviewed',
+            available_files: ['raw_asr', 'srt', 'transcript', 'summary'],
+            can_summarize: false,
+            can_resummarize: phase === 'idle' || phase === 'done',
+          });
+          if (phase === 'queued') {
+            return HttpResponse.json({
+              ...base,
+              summary_status: 'queued',
+              summary_queue_position: 0,
+              can_resummarize: false,
+              resummarize_disabled_reason: '此任務已有會議總結正在排隊或產生中',
+            });
+          }
+          if (phase === 'running') {
+            return HttpResponse.json({
+              ...base,
+              summary_status: 'running',
+              can_resummarize: false,
+              resummarize_disabled_reason: '此任務已有會議總結正在排隊或產生中',
+            });
+          }
+          return HttpResponse.json(base);
+        }),
+        http.get('/api/v1/jobs/job-resum/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-resum',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-resum/files/:kind', ({ params }) => {
+          if (params.kind === 'summary') {
+            return HttpResponse.text(
+              phase === 'done'
+                ? '### 新版會議總結 v2\n\n- 反映人工定稿後決議'
+                : '### 舊版會議總結 v1\n\n- 初版摘要',
+            );
+          }
+          if (params.kind === 'srt') {
+            return HttpResponse.text('1\n00:00:00,000 --> 00:00:02,000\n字幕');
+          }
+          return HttpResponse.text('逐字稿');
+        }),
+        http.post('/api/v1/jobs/job-resum/summarize', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          phase = 'queued';
+          return HttpResponse.json(
+            { job_id: 'job-resum', summary_status: 'queued' } satisfies Schemas['SummarizeJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-resum']);
+
+      // 切換到會議總結分頁
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('舊版會議總結 v1');
+
+      const regenBtn = screen.getByRole('button', { name: '重新生成總結' });
+      expect(regenBtn).toBeEnabled();
+      await user.click(regenBtn);
+
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      expect(
+        within(dialog).getByRole('radio', { name: /僅（重新）生成會議總結/ }),
+      ).toBeChecked();
+      expect(within(dialog).getByText(/已完成逐段人工定稿審閱/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/將以遞增檔名/)).toBeInTheDocument();
+
+      await user.click(within(dialog).getByRole('button', { name: '重新生成總結' }));
+
+      await waitFor(() => {
+        expect(capturedBody).toEqual({
+          summary_llm: 'profile:lmstudio',
+          docx: false,
+          force: true,
+        });
+      });
+
+      // 留在原頁並於既有總結預覽上方顯示 SummaryProgressNotice，同時停用重新生成按鈕
+      expect(await screen.findByText(/排隊中，前面還有 0 個/)).toBeInTheDocument();
+      expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('舊版會議總結 v1');
+      expect(screen.getByRole('button', { name: '重新生成總結' })).toBeDisabled();
+
+      phase = 'running';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      expect(await screen.findByText(/正在產生會議總結/)).toBeInTheDocument();
+
+      // 完成後自動刷新 /files/summary，呈現新版總結並保留已審閱狀態
+      phase = 'done';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('新版會議總結 v2');
+      });
+      expect(screen.getByText('已審閱定稿')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '重新生成總結' })).toBeEnabled();
+    });
+
+    it('已有總結但重產失敗（summary_status=failed）時於既有預覽上方顯示重試橫幅', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-resum-fail', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-resum-fail',
+              title: '重產總結失敗會議',
+              job_status: 'llm_done',
+              available_files: ['srt', 'transcript', 'summary'],
+              can_summarize: false,
+              can_resummarize: true,
+              summary_status: 'failed',
+              summary_error: '總結模型逾時',
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-resum-fail/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-resum-fail',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-resum-fail/files/:kind', ({ params }) =>
+          params.kind === 'summary' ? HttpResponse.text('### 舊版總結仍可讀') : HttpResponse.text('字幕'),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-resum-fail']);
+
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      expect(await screen.findByText('重新生成會議總結失敗')).toBeInTheDocument();
+      expect(screen.getByText('總結模型逾時')).toBeInTheDocument();
+      expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('舊版總結仍可讀');
+
+      await user.click(screen.getByRole('button', { name: '重新設定並重試' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      expect(
+        within(dialog).getByRole('radio', { name: /僅（重新）生成會議總結/ }),
+      ).toBeChecked();
+    });
+
+    it('任務資訊區顯示可點擊的「來源任務」連結與重跑起點標籤並可回跳來源詳情頁', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-child-fusion', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-child-fusion',
+              title: '週會記錄',
+              kind: 'raw_asr',
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: {
+                timing_engine: 'cohere',
+                language: 'zh',
+                domain: '資安',
+                parent_job_id: 'job-parent-001',
+                rerun_stage: 'from_fusion',
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-child-fusion/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-child-fusion',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-child-fusion/files/:kind', () => HttpResponse.text('內容')),
+        http.get('/api/v1/jobs/job-parent-001', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-parent-001',
+              title: '原始週會錄音',
+              kind: 'recording',
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-parent-001/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-parent-001',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-parent-001/files/:kind', () => HttpResponse.text('1\n00:00:00,000 --> 00:00:01,000\n原字幕')),
+      );
+
+      renderAppAt(['/studio/jobs/job-child-fusion']);
+
+      const infoSection = await screen.findByRole('region', { name: '任務資訊' });
+      const parentLink = within(infoSection).getByRole('link', { name: 'job-parent-001' });
+      expect(parentLink).toHaveAttribute('href', '/studio/jobs/job-parent-001');
+      expect(within(infoSection).getByText('沿用轉錄重跑融合')).toBeInTheDocument();
+
+      await user.click(parentLink);
+      expect(await screen.findByRole('heading', { name: '原始週會錄音' })).toBeInTheDocument();
+    });
+
+    it('選擇「從錄音完整重跑」送出 engines、engine_languages、diarization 等覆寫並於新任務顯示「從錄音重跑」來源標籤', async () => {
+      const user = userEvent.setup();
+      let capturedBody: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/jobs/job-audio-src', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-audio-src',
+              title: '完整錄音會議',
+              kind: 'recording',
+              has_audio: true,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: {
+                engines: ['cohere', 'breeze', 'qwen3'],
+                timing_engine: 'cohere',
+                diarization: 'nemotron3',
+                engine_concurrency: 3,
+                language: 'zh',
+                domain: '資安',
+                no_correction: false,
+                no_summary: false,
+                docx: false,
+                local_only: false,
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-audio-src/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-audio-src',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-audio-src/files/:kind', () => HttpResponse.text('內容')),
+        http.post('/api/v1/jobs/job-audio-src/rerun', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            { job_id: 'job-audio-child', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+        http.get('/api/v1/jobs/job-audio-child', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-audio-child',
+              title: '完整錄音會議',
+              kind: 'recording',
+              job_status: 'queued',
+              queue_position: 0,
+              available_files: [],
+              request_params: {
+                engines: ['cohere', 'breeze'],
+                timing_engine: 'breeze',
+                parent_job_id: 'job-audio-src',
+                rerun_stage: 'from_audio',
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-audio-child/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-audio-child',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-audio-src']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      expect(within(dialog).getByRole('radio', { name: /從錄音完整重跑/ })).toBeChecked();
+      await user.click(within(dialog).getByRole('checkbox', { name: '啟用 qwen3 引擎' }));
+      await user.selectOptions(within(dialog).getByLabelText('計時引擎'), 'breeze');
+      await user.selectOptions(within(dialog).getByLabelText('breeze 語言覆寫'), 'en');
+      await user.selectOptions(
+        within(dialog).getByLabelText('說話者辨識後端'),
+        'pyannote-community-1',
+      );
+
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+
+      await waitFor(() => {
+        expect(capturedBody).not.toBeNull();
+      });
+      expect(capturedBody).toMatchObject({
+        stage: 'from_audio',
+        engines: ['cohere', 'breeze'],
+        timing_engine: 'breeze',
+        diarization: 'pyannote-community-1',
+        engine_languages: {
+          cohere: null,
+          breeze: 'en',
+          qwen3: null,
+        },
+      });
+
+      const infoSection = await screen.findByRole('region', { name: '任務資訊' });
+      expect(within(infoSection).getByRole('link', { name: 'job-audio-src' })).toHaveAttribute(
+        'href',
+        '/studio/jobs/job-audio-src',
+      );
+      expect(within(infoSection).getByText('從錄音重跑')).toBeInTheDocument();
     });
   });
 });

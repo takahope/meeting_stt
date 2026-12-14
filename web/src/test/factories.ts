@@ -6,6 +6,18 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
   const defaultCanSummarize =
     (jobStatus === 'llm_done' || jobStatus === 'human_reviewed') &&
     !availableFiles.includes('summary');
+  const summaryActive =
+    overrides.summary_status === 'queued' || overrides.summary_status === 'running';
+  const defaultCanResummarize =
+    !summaryActive &&
+    (overrides.can_summarize !== undefined && !availableFiles.includes('summary')
+      ? overrides.can_summarize
+      : jobStatus === 'llm_done' || jobStatus === 'human_reviewed');
+  const defaultResummarizeReason = summaryActive
+    ? '此任務已有會議總結正在排隊或產生中'
+    : overrides.can_summarize === false && !availableFiles.includes('summary')
+      ? (overrides.summarize_disabled_reason ?? null)
+      : null;
   return {
     job_id: 'job-demo-001',
     audio_uri: 'sec_weekly.m4a',
@@ -41,6 +53,8 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     summary_queue_position: null,
     can_summarize: defaultCanSummarize,
     summarize_disabled_reason: null,
+    can_resummarize: defaultCanResummarize,
+    resummarize_disabled_reason: defaultResummarizeReason,
     diarization_enabled: true,
     ...overrides,
   };
