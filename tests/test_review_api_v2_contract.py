@@ -169,6 +169,21 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "DeleteGlossaryDomainResponse",
     }.issubset(schemas.keys())
 
+    # 9. Ticket 59：三階段任務重跑模型與總結重產欄位
+    rerun_op = paths["/api/v1/jobs/{job_id}/rerun"]["post"]
+    rerun_req_schema = rerun_op["requestBody"]["content"]["application/json"]["schema"]
+    rerun_req_ref = rerun_req_schema.get("$ref") or next(
+        (item.get("$ref") for item in rerun_req_schema.get("anyOf", []) if isinstance(item, dict) and "$ref" in item),
+        None,
+    )
+    assert rerun_req_ref == "#/components/schemas/RerunJobRequest"
+    assert "RerunJobRequest" in schemas
+    assert {"stage", "engines", "timing_engine", "domain", "correction_llm", "summary_llm"}.issubset(
+        schemas["RerunJobRequest"]["properties"].keys()
+    )
+    assert "force" in schemas["SummarizeJobRequest"]["properties"]
+    assert {"can_resummarize", "resummarize_disabled_reason"}.issubset(job_props.keys())
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""

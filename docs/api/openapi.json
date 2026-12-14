@@ -1336,6 +1336,11 @@
             "title": "Available Files",
             "type": "array"
           },
+          "can_resummarize": {
+            "default": false,
+            "title": "Can Resummarize",
+            "type": "boolean"
+          },
           "can_summarize": {
             "default": false,
             "title": "Can Summarize",
@@ -1462,6 +1467,17 @@
               }
             ],
             "title": "Result Summary"
+          },
+          "resummarize_disabled_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resummarize Disabled Reason"
           },
           "reviewed_at": {
             "anyOf": [
@@ -2983,6 +2999,195 @@
         "title": "QueueStatusOut",
         "type": "object"
       },
+      "RerunJobRequest": {
+        "description": "三階段任務重跑請求模型（所有欄位皆選填，未傳入者繼承原任務或系統預設）。",
+        "properties": {
+          "correction_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Llm"
+          },
+          "diarization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diarization"
+          },
+          "docx": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Docx"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "engine_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Concurrency"
+          },
+          "engine_languages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Languages"
+          },
+          "engines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engines"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "local_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Only"
+          },
+          "no_correction": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Correction"
+          },
+          "no_summary": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Summary"
+          },
+          "speakers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speakers"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "from_audio",
+                  "from_fusion"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "summary_llm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Llm"
+          },
+          "timing_engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing Engine"
+          }
+        },
+        "title": "RerunJobRequest",
+        "type": "object"
+      },
       "RevokeAliasPreviewItem": {
         "description": "批次撤銷試算別名明細模型。",
         "properties": {
@@ -3290,6 +3495,11 @@
               }
             ],
             "title": "Docx"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
           },
           "summary_llm": {
             "anyOf": [
@@ -5103,7 +5313,7 @@
     },
     "/api/v1/jobs/{job_id}/rerun": {
       "post": {
-        "description": "以相同參數重新排隊建立新任務（建立新 job_id，沿用同一份 raw_asr）。\n\nReturns:\n    ``{job_id: <新 job_id>, job_status: \"queued\"}``",
+        "description": "從錄音完整重跑（``from_audio``）或沿用轉錄結果重跑融合校正（``from_fusion``）。\n\n未傳請求本文時，完全沿用原任務類型與參數（向後相容）。\n\nReturns:\n    ``{job_id: <新 job_id>, job_status: \"queued\"}``",
         "operationId": "rerun_job_api_v1_jobs__job_id__rerun_post",
         "parameters": [
           {
@@ -5132,6 +5342,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RerunJobRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -5143,11 +5370,14 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "description": "重跑參數驗證失敗或違反 local-only 隱私限制"
+          },
           "404": {
             "description": "任務不存在"
           },
           "409": {
-            "description": "任務仍在等待/執行中，或缺少建單參數"
+            "description": "任務仍在等待/執行中、缺少前置檔案或參數格式損毀"
           },
           "422": {
             "content": {
@@ -5158,6 +5388,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "非 macOS 或缺少 mac extras（僅 from_audio 階段）"
           }
         },
         "security": [

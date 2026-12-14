@@ -819,3 +819,160 @@ def test_append_job_warnings_deduplicates_and_preserves_other_fields(
     finally:
         j_repo.close()
 
+
+def test_resummarize_force_creates_incremented_summary_and_updates_eligibility(
+    tmp_path: Path,
+    _db_urls: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """已有總結時：force=false 回 409；force=true 應保留舊檔並寫出遞增檔名，檔案端點回傳最新版，且反映 can_resummarize。"""
+    import sys
+    import threading
+    import types
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'privacy = "local-only"\n'
+        "[pipeline]\n"
+        'summary_llm = "profile:local_qwen"\n'
+        "docx = false\n\n"
+        "[providers.local_qwen]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1234/v1"\n'
+        'model = "qwen3-14b"\n',
+        encoding="utf-8",
+    )
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    transcript_path = _create_done_job(
+        j_url,
+        jobs_base,
+        "job-resum-1",
+        job_status="human_reviewed",
+        with_summary=True,
+    )
+    orig_summary_path = transcript_path.with_name("meeting_summary.md")
+    assert orig_summary_path.read_text(encoding="utf-8") == "# 既有總結\n"
+
+    # 建立其他狀態任務檢查 can_resummarize / resummarize_disabled_reason
+    cli_dir = tmp_path / "cli_out"
+    _create_done_job(j_url, jobs_base, "job-resum-cli", job_status="done", with_summary=True, transcript_dir=cli_dir)
+    _create_done_job(j_url, jobs_base, "job-resum-notr", job_status="llm_done", with_transcript=False)
+    _create_done_job(j_url, jobs_base, "job-resum-failed", job_status="failed")
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        s_path.write_text("# 第二版會議總結\n\n- 反映最新審閱定稿\n", encoding="utf-8")
+        return True
+
+    def _fake_convert_file(src: str, fmt: str, outputfile: str) -> None:
+        assert fmt == "docx"
+        Path(outputfile).write_bytes(b"NEW_DOCX")
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+    monkeypatch.setitem(sys.modules, "pypandoc", types.SimpleNamespace(convert_file=_fake_convert_file))
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda task: task(),
+    )
+    client = TestClient(app)
+
+    # 1. 已有總結的已完成/已審閱任務：can_summarize=False，但 can_resummarize=True
+    before = client.get("/api/v1/jobs/job-resum-1").json()
+    assert before["can_summarize"] is False
+    assert before["summarize_disabled_reason"] is None
+    assert before["can_resummarize"] is True
+    assert before["resummarize_disabled_reason"] is None
+
+    # 其他不可重產狀態
+    cli_job = client.get("/api/v1/jobs/job-resum-cli").json()
+    assert cli_job["can_resummarize"] is False
+    assert cli_job["resummarize_disabled_reason"] == "外部 CLI 任務不支援透過網頁寫入檔案"
+
+    notr_job = client.get("/api/v1/jobs/job-resum-notr").json()
+    assert notr_job["can_resummarize"] is False
+    assert "找不到逐字稿" in (notr_job["resummarize_disabled_reason"] or "")
+
+    failed_job = client.get("/api/v1/jobs/job-resum-failed").json()
+    assert failed_job["can_resummarize"] is False
+    assert failed_job["resummarize_disabled_reason"]
+
+    # 2. force=false 或省略 force 時，既有總結仍回 409
+    assert client.post("/api/v1/jobs/job-resum-1/summarize").status_code == 409
+    assert client.post("/api/v1/jobs/job-resum-1/summarize", json={"force": False}).status_code == 409
+
+    # 3. force=true 且 docx=true：寫出遞增檔名，舊檔完全保留，保留 human_reviewed，GET /files/summary 回傳新版
+    resp = client.post(
+        "/api/v1/jobs/job-resum-1/summarize",
+        json={"force": True, "docx": True},
+    )
+    assert resp.status_code == 202, resp.text
+    assert resp.json() == {"job_id": "job-resum-1", "summary_status": "queued"}
+
+    assert orig_summary_path.read_text(encoding="utf-8") == "# 既有總結\n"
+    v1_summary = transcript_path.with_name("meeting_summary_1.md")
+    v1_docx = transcript_path.with_name("meeting_summary_1.docx")
+    assert v1_summary.is_file()
+    assert v1_docx.is_file()
+
+    after = client.get("/api/v1/jobs/job-resum-1").json()
+    assert after["job_status"] == "human_reviewed"
+    assert after["can_resummarize"] is True
+    assert "summary" in after["available_files"]
+    assert "summary_docx" in after["available_files"]
+
+    file_resp = client.get("/api/v1/jobs/job-resum-1/files/summary")
+    assert file_resp.status_code == 200
+    assert "第二版會議總結" in file_resp.text
+
+    # 4. 排隊／執行中時即使 force=true 也必須回 409 且 can_resummarize=False
+    tasks: list[Any] = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _blocking_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        entered.set()
+        release.wait(timeout=5)
+        s_path.write_text("# 第三版\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _blocking_summary)
+
+    queued_app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=tasks.append,
+    )
+    q_client = TestClient(queued_app)
+    r_q = q_client.post("/api/v1/jobs/job-resum-1/summarize", json={"force": True})
+    assert r_q.status_code == 202
+
+    q_job = q_client.get("/api/v1/jobs/job-resum-1").json()
+    assert q_job["summary_status"] == "queued"
+    assert q_job["can_resummarize"] is False
+    assert q_job["resummarize_disabled_reason"]
+    assert q_client.post("/api/v1/jobs/job-resum-1/summarize", json={"force": True}).status_code == 409
+
+    t = threading.Thread(target=tasks[0])
+    t.start()
+    assert entered.wait(timeout=2)
+    r_job = q_client.get("/api/v1/jobs/job-resum-1").json()
+    assert r_job["summary_status"] == "running"
+    assert r_job["can_resummarize"] is False
+    assert q_client.post("/api/v1/jobs/job-resum-1/summarize", json={"force": True}).status_code == 409
+    release.set()
+    t.join(timeout=2)
+    assert transcript_path.with_name("meeting_summary_2.md").is_file()
+
+

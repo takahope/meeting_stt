@@ -291,6 +291,9 @@ def create_app(
         summary_queue_position: int | None = None
         can_summarize: bool = False
         summarize_disabled_reason: str | None = None
+        # ticket 59 新增欄位（會議總結重新生成資格狀態）
+        can_resummarize: bool = False
+        resummarize_disabled_reason: str | None = None
         # ticket 50 新增欄位（是否啟用說話者辨識）
         diarization_enabled: bool = True
 
@@ -299,6 +302,26 @@ def create_app(
 
         summary_llm: str | None = None
         docx: bool | None = None
+        force: bool = False
+
+    class RerunJobRequest(BaseModel):
+        """三階段任務重跑請求模型（所有欄位皆選填，未傳入者繼承原任務或系統預設）。"""
+
+        stage: Literal["from_audio", "from_fusion"] | None = None
+        engines: list[str] | None = None
+        timing_engine: str | None = None
+        engine_concurrency: int | None = None
+        diarization: str | None = None
+        speakers: str | None = None
+        language: str | None = None
+        engine_languages: dict[str, str | None] | None = None
+        domain: str | None = None
+        correction_llm: str | None = None
+        summary_llm: str | None = None
+        no_correction: bool | None = None
+        no_summary: bool | None = None
+        docx: bool | None = None
+        local_only: bool | None = None
 
     class SummarizeJobAcceptedResponse(BaseModel):
         """單獨補產會議總結非同步回應模型（202 Accepted）。"""
@@ -1219,25 +1242,33 @@ def create_app(
         response_model=CreateJobAcceptedResponse,
         status_code=202,
         responses={
+            400: {"description": "重跑參數驗證失敗或違反 local-only 隱私限制"},
             404: {"description": "任務不存在"},
-            409: {"description": "任務仍在等待/執行中，或缺少建單參數"},
+            409: {"description": "任務仍在等待/執行中、缺少前置檔案或參數格式損毀"},
+            503: {"description": "非 macOS 或缺少 mac extras（僅 from_audio 階段）"},
         },
     )
     def rerun_job(
         job_id: str,
+        body: RerunJobRequest | None = Body(default=None),
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
         _auth: None = Depends(_check_auth),
     ) -> CreateJobAcceptedResponse:
-        """以相同參數重新排隊建立新任務（建立新 job_id，沿用同一份 raw_asr）。
+        """從錄音完整重跑（``from_audio``）或沿用轉錄結果重跑融合校正（``from_fusion``）。
+
+        未傳請求本文時，完全沿用原任務類型與參數（向後相容）。
 
         Returns:
             ``{job_id: <新 job_id>, job_status: "queued"}``
         """
-        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.config import validate_engine_languages  # noqa: PLC0415
+        from pipeline.glossary.repo import open_job_repo, validate_domain_name  # noqa: PLC0415
         from pipeline.import_service import ImportRawRequest  # noqa: PLC0415
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+        from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
 
         cfg = _resolve_config()
+        _pl = getattr(cfg, "pipeline", None)
         j_url = _effective_jobs_db_url(cfg)
 
         j_repo = open_job_repo(j_url)
@@ -1253,93 +1284,362 @@ def create_app(
         if orig_status in ("queued", "running"):
             raise HTTPException(status_code=409, detail="原任務仍在等待或執行中，無法重跑")
 
-        raw_params_str = original.get("request_params")
-        if not raw_params_str:
-            raise HTTPException(status_code=409, detail="原任務缺少建單參數（request_params），無法重跑")
+        # ── 解析原任務 request_params（缺參數時以系統設定與任務欄位補齊；僅 JSON 損毀才回 409）
+        raw_params_val = original.get("request_params")
+        if raw_params_val is None or (isinstance(raw_params_val, str) and not raw_params_val.strip()):
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params_val, dict):
+            params = raw_params_val
+        else:
+            try:
+                parsed_params = json.loads(raw_params_val)
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=f"建單參數解析失敗：{exc}") from exc
+            if not isinstance(parsed_params, dict):
+                raise HTTPException(status_code=409, detail="建單參數解析失敗：格式必須為 JSON 物件")
+            params = parsed_params
 
-        try:
-            params = json.loads(raw_params_str)
-        except Exception as exc:
-            raise HTTPException(status_code=409, detail=f"建單參數解析失敗：{exc}") from exc
+        fields_set = body.model_fields_set if body is not None else set()
+        orig_kind: str = original.get("kind") or params.get("kind") or "raw_asr"
 
-        orig_kind: str = original.get("kind") or "raw_asr"
+        if body is not None and "stage" in fields_set and body.stage is not None:
+            effective_stage: Literal["from_audio", "from_fusion"] = body.stage
+        else:
+            effective_stage = "from_audio" if orig_kind == "recording" else "from_fusion"
 
-        # ── kind=recording：需要原始音訊 ─────────────────────────────────
-        if orig_kind == "recording":
-            orig_audio_path = original.get("audio_path")
-            if not orig_audio_path or not Path(orig_audio_path).is_file():
+        # ── 階段前置條件檢查（409 / 503，必須在建立任何新目錄前完成）──────────
+        orig_audio_path_str: str | None = None
+        orig_raw_asr_str: str | None = None
+        raw_engines_order: list[str] = []
+        raw_asr_diarization: str | None = None
+
+        if effective_stage == "from_audio":
+            if orig_kind != "recording":
+                raise HTTPException(status_code=409, detail="僅錄音任務支援從錄音完整重跑")
+            orig_audio_path_str = original.get("audio_path")
+            if not orig_audio_path_str or not Path(orig_audio_path_str).is_file():
                 raise HTTPException(status_code=409, detail="原任務的音訊檔不存在（已刪除），無法重跑")
+            env_ok, env_missing = _effective_mac_env_check()
+            if not env_ok:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
+                )
         else:
-            # kind=raw_asr：需要 raw_asr.json
-            orig_raw_asr = original.get("raw_asr_path")
-            if not orig_raw_asr or not Path(orig_raw_asr).is_file():
+            orig_raw_asr_str = original.get("raw_asr_path")
+            if not orig_raw_asr_str or not Path(orig_raw_asr_str).is_file():
                 raise HTTPException(status_code=409, detail="原任務的 raw_asr.json 不存在，無法重跑")
-
-        # 建立新任務目錄
-        new_job_id = str(_uuid_module.uuid4())
-        new_base_dir = _effective_jobs_base() / new_job_id
-        new_base_dir.mkdir(parents=True, exist_ok=True)
-
-        if orig_kind == "recording":
-            # 複製音訊至新任務目錄
-            orig_audio_path = original.get("audio_path", "")
-            new_audio_suffix = Path(orig_audio_path).suffix
-            new_audio_path = new_base_dir / f"audio{new_audio_suffix}"
             try:
-                shutil.copy2(orig_audio_path, new_audio_path)
-            except Exception as exc:
-                shutil.rmtree(new_base_dir, ignore_errors=True)
-                raise HTTPException(status_code=500, detail=f"音訊複製失敗：{exc}") from exc
-            new_raw_asr_path = new_base_dir / "raw_asr.json"  # 佔位符；轉錄後才產生
-        else:
-            orig_raw_asr = original.get("raw_asr_path", "")
-            new_raw_asr_path = new_base_dir / "raw_asr.json"
-            try:
-                shutil.copy2(orig_raw_asr, new_raw_asr_path)
-            except Exception as exc:
-                shutil.rmtree(new_base_dir, ignore_errors=True)
-                raise HTTPException(status_code=500, detail=f"raw_asr 複製失敗：{exc}") from exc
+                parsed_raw_asr = read_raw_asr(Path(orig_raw_asr_str))
+            except (RawAsrValidationError, ValueError, OSError) as exc:
+                raise HTTPException(status_code=409, detail=f"原任務的 raw_asr.json 格式無效：{exc}") from exc
+            raw_asr_diarization = parsed_raw_asr.diarization_backend or None
+            for eng_key in (parsed_raw_asr.engines or {}).keys():
+                if eng_key not in raw_engines_order:
+                    raw_engines_order.append(eng_key)
+            for seg in parsed_raw_asr.segments or []:
+                for eng_key in (seg.results or {}).keys():
+                    if eng_key not in raw_engines_order:
+                        raw_engines_order.append(eng_key)
 
-        # 解析建單參數
+        # ── 跨階段參數解析與驗證（400）────────────────────────────────────────
         created_by: str = _resolve_actor(x_meeting_user, cfg) or params.get("created_by", "system")
-        dom: str = params.get("domain") or _effective_domain(cfg)
-        timing_engine: str = params.get("timing_engine", "cohere")
-        speakers: str | None = params.get("speakers")
-        language: str | None = params.get("language")
-        no_summary: bool = bool(params.get("no_summary", True))
-        no_correction: bool = bool(params.get("no_correction", False))
-        docx_flag: bool = bool(params.get("docx", False))
-        correction_llm_spec: str | None = params.get("correction_llm")
-        summary_llm_spec: str | None = params.get("summary_llm")
-        local_only: bool = bool(params.get("local_only", False))
-        privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
-        rerun_engines: list[str] = params.get("engines") or ["cohere", "breeze", "qwen3"]
-        rerun_diarization: str = params.get("diarization") or "nemotron3"
-        rerun_concurrency: int = int(params.get("engine_concurrency") or 3)
-        rerun_language: str = language or "zh"
-        _rerun_pl = getattr(cfg, "pipeline", None)
-        rerun_engine_languages: dict[str, str] | None = (
-            params["engine_languages"]
-            if "engine_languages" in params
-            else (dict(_rerun_pl.engine_languages) if _rerun_pl and _rerun_pl.engine_languages else None)
-        )
 
+        if "domain" in fields_set:
+            if body is not None and body.domain is not None and body.domain.strip():
+                try:
+                    dom = validate_domain_name(body.domain)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                dom = _effective_domain(cfg)
+        else:
+            dom = params.get("domain") or original.get("domain_tag") or _effective_domain(cfg)
+
+        default_no_summary = _pl.no_summary if _pl and _pl.no_summary is not None else True
+        if "no_summary" in fields_set and body is not None:
+            no_summary = bool(body.no_summary) if body.no_summary is not None else default_no_summary
+        elif "no_summary" in params and params["no_summary"] is not None:
+            no_summary = bool(params["no_summary"])
+        else:
+            no_summary = default_no_summary
+
+        default_no_correction = _pl.no_correction if _pl and _pl.no_correction is not None else False
+        if "no_correction" in fields_set and body is not None:
+            no_correction = bool(body.no_correction) if body.no_correction is not None else default_no_correction
+        elif "no_correction" in params and params["no_correction"] is not None:
+            no_correction = bool(params["no_correction"])
+        else:
+            no_correction = default_no_correction
+
+        default_docx = _pl.docx if _pl and _pl.docx is not None else False
+        if "docx" in fields_set and body is not None:
+            docx_flag = bool(body.docx) if body.docx is not None else default_docx
+        elif "docx" in params and params["docx"] is not None:
+            docx_flag = bool(params["docx"])
+        else:
+            docx_flag = default_docx
+
+        if "local_only" in fields_set and body is not None:
+            local_only = bool(body.local_only) if body.local_only is not None else False
+        else:
+            local_only = bool(params.get("local_only", False))
+
+        if "correction_llm" in fields_set and body is not None:
+            correction_llm_spec: str | None = (
+                (body.correction_llm.strip() or None) if body.correction_llm is not None else None
+            )
+        else:
+            raw_c = params.get("correction_llm")
+            correction_llm_spec = (raw_c.strip() or None) if isinstance(raw_c, str) else None
+
+        if "summary_llm" in fields_set and body is not None:
+            summary_llm_spec: str | None = (
+                (body.summary_llm.strip() or None) if body.summary_llm is not None else None
+            )
+        else:
+            raw_s = params.get("summary_llm")
+            summary_llm_spec = (raw_s.strip() or None) if isinstance(raw_s, str) else None
+
+        pipeline_correction_llm = _pl.correction_llm if _pl else None
+        pipeline_summary_llm = _pl.summary_llm if _pl else None
         effective_correction_llm: str | None = (
-            None if no_correction else (
-                (correction_llm_spec.strip() if correction_llm_spec else None)
+            None
+            if no_correction
+            else (
+                correction_llm_spec
+                or pipeline_correction_llm
                 or getattr(cfg, "correction_llm", None)
                 or getattr(cfg, "llm", None)
             )
         )
         effective_summary_llm: str | None = (
-            None if no_summary else (
-                (summary_llm_spec.strip() if summary_llm_spec else None)
+            None
+            if no_summary
+            else (
+                summary_llm_spec
+                or pipeline_summary_llm
                 or getattr(cfg, "summary_llm", None)
                 or getattr(cfg, "llm", None)
             )
         )
 
-        # 保存建單參數到新任務
+        privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        _providers = getattr(cfg, "providers", {})
+        for label, spec in [
+            ("correction_llm", effective_correction_llm),
+            ("summary_llm", effective_summary_llm),
+        ]:
+            if spec:
+                try:
+                    p = parse_provider(spec, profiles=_providers)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
+                if privacy == "local-only" and p.locality == "cloud":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"local-only 模式下不能使用雲端 Provider（{label}={spec}）",
+                    )
+
+        # 驗證明確傳入的跨階段欄位
+        _VALID_MAC_ENGINES = {"cohere", "breeze", "qwen3"}
+        parsed_body_engines: list[str] | None = None
+        if "engines" in fields_set and body is not None and body.engines is not None:
+            parsed_body_engines = []
+            for item in body.engines:
+                name = item.strip()
+                if name and name not in parsed_body_engines:
+                    parsed_body_engines.append(name)
+            if not parsed_body_engines:
+                raise HTTPException(
+                    status_code=400,
+                    detail="engines 不可為空，請至少指定一個合法引擎（cohere、breeze、qwen3）",
+                )
+            unknown_engines = [e for e in parsed_body_engines if e not in _VALID_MAC_ENGINES]
+            if unknown_engines:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"不支援的 ASR 引擎：{', '.join(unknown_engines)}；合法引擎：cohere、breeze、qwen3",
+                )
+
+        if "engine_concurrency" in fields_set and body is not None and body.engine_concurrency is not None:
+            if body.engine_concurrency <= 0:
+                raise HTTPException(status_code=400, detail="engine_concurrency 須為正整數")
+
+        validated_body_diarization: str | None = None
+        if "diarization" in fields_set and body is not None and body.diarization is not None and body.diarization.strip():
+            validated_body_diarization = _validate_diarization_backend(body.diarization)
+
+        validated_body_el: dict[str, str | None] | None = None
+        if "engine_languages" in fields_set and body is not None and body.engine_languages is not None:
+            try:
+                validated_body_el = validate_engine_languages(
+                    body.engine_languages,
+                    allow_none_values=True,
+                    prefix="engine_languages",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # ── 依階段解析最終參數 ────────────────────────────────────────────
+        new_kind: Literal["recording", "raw_asr"] = (
+            "recording" if effective_stage == "from_audio" else "raw_asr"
+        )
+        rerun_engines: list[str] = []
+        rerun_diarization: str = ""
+        rerun_concurrency: int = 3
+        rerun_language: str = "zh"
+        rerun_engine_languages: dict[str, str] | None = None
+        raw_diarization_out: str | None = None
+
+        if new_kind == "recording":
+            if parsed_body_engines is not None:
+                rerun_engines = parsed_body_engines
+            elif "engines" not in fields_set and params.get("engines"):
+                rerun_engines = [str(e).strip() for e in params["engines"] if str(e).strip()]
+            else:
+                rerun_engines = list(_pl.engines) if _pl and _pl.engines else ["cohere", "breeze", "qwen3"]
+
+            if "timing_engine" in fields_set and body is not None:
+                timing_input = body.timing_engine.strip() if body.timing_engine is not None else ""
+                if timing_input:
+                    timing_engine = timing_input
+                else:
+                    default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
+                    timing_engine = default_te if default_te in rerun_engines else rerun_engines[0]
+            elif params.get("timing_engine"):
+                timing_engine = str(params["timing_engine"]).strip()
+            else:
+                default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
+                timing_engine = default_te if default_te in rerun_engines else rerun_engines[0]
+
+            if timing_engine not in rerun_engines:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"timing_engine（{timing_engine!r}）必須在本次啟用的 engines（{', '.join(rerun_engines)}）內",
+                )
+
+            if validated_body_diarization is not None:
+                rerun_diarization = validated_body_diarization
+            elif "diarization" in fields_set:
+                rerun_diarization = _pl.diarization if _pl and _pl.diarization else "nemotron3"
+            elif params.get("diarization"):
+                rerun_diarization = _validate_diarization_backend(str(params["diarization"]))
+            else:
+                rerun_diarization = _pl.diarization if _pl and _pl.diarization else "nemotron3"
+
+            if "engine_concurrency" in fields_set and body is not None and body.engine_concurrency is not None:
+                rerun_concurrency = int(body.engine_concurrency)
+            elif "engine_concurrency" in fields_set:
+                rerun_concurrency = int(_pl.engine_concurrency if _pl and _pl.engine_concurrency else 3)
+            elif params.get("engine_concurrency") is not None:
+                rerun_concurrency = int(params["engine_concurrency"])
+                if rerun_concurrency <= 0:
+                    raise HTTPException(status_code=400, detail="engine_concurrency 須為正整數")
+            else:
+                rerun_concurrency = int(_pl.engine_concurrency if _pl and _pl.engine_concurrency else 3)
+
+            if "language" in fields_set and body is not None:
+                lang_input = body.language.strip() if body.language is not None else ""
+                language: str | None = lang_input or (_pl.language if _pl and _pl.language else "zh")
+            elif "language" in params:
+                language = params["language"]
+            else:
+                language = _pl.language if _pl and _pl.language else "zh"
+            rerun_language = language or "zh"
+
+            if "engine_languages" in fields_set:
+                if validated_body_el is None:
+                    rerun_engine_languages = (
+                        dict(_pl.engine_languages) if _pl and _pl.engine_languages else None
+                    )
+                else:
+                    cleaned_el = {k: v for k, v in validated_body_el.items() if v is not None}
+                    rerun_engine_languages = cleaned_el or None
+            elif "engine_languages" in params:
+                rerun_engine_languages = params["engine_languages"]
+            else:
+                rerun_engine_languages = (
+                    dict(_pl.engine_languages) if _pl and _pl.engine_languages else None
+                )
+
+            if "speakers" in fields_set and body is not None:
+                speakers: str | None = (body.speakers.strip() or None) if body.speakers is not None else None
+            else:
+                speakers = params.get("speakers")
+            if rerun_diarization == "none":
+                speakers = None
+        else:
+            raw_diarization_out = raw_asr_diarization or params.get("diarization")
+
+            if "timing_engine" in fields_set and body is not None:
+                timing_input = body.timing_engine.strip() if body.timing_engine is not None else ""
+                if timing_input:
+                    timing_engine = timing_input
+                else:
+                    default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
+                    timing_engine = (
+                        default_te
+                        if (not raw_engines_order or default_te in raw_engines_order)
+                        else raw_engines_order[0]
+                    )
+            elif params.get("timing_engine"):
+                timing_engine = str(params["timing_engine"]).strip()
+            else:
+                default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
+                timing_engine = (
+                    default_te
+                    if (not raw_engines_order or default_te in raw_engines_order)
+                    else raw_engines_order[0]
+                )
+
+            if raw_engines_order and timing_engine not in raw_engines_order:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"計時引擎 {timing_engine!r} 不在原轉錄結果可用引擎清單內（可用引擎：{', '.join(raw_engines_order)}）",
+                )
+
+            if "language" in fields_set and body is not None:
+                lang_input = body.language.strip() if body.language is not None else ""
+                language = lang_input or (_pl.language if _pl else None)
+            elif "language" in params:
+                language = params["language"]
+            else:
+                language = _pl.language if _pl else None
+
+            if "speakers" in fields_set and body is not None:
+                speakers = (body.speakers.strip() or None) if body.speakers is not None else None
+            else:
+                speakers = params.get("speakers")
+            if raw_diarization_out == "none":
+                speakers = None
+
+        # ── 建立新任務目錄並複製所需輸入（失敗時清理暫存目錄）────────────────
+        new_job_id = str(_uuid_module.uuid4())
+        new_base_dir = _effective_jobs_base() / new_job_id
+        new_base_dir.mkdir(parents=True, exist_ok=True)
+        new_audio_path: Path | None = None
+
+        if new_kind == "recording":
+            assert orig_audio_path_str is not None
+            new_audio_suffix = Path(orig_audio_path_str).suffix
+            new_audio_path = new_base_dir / f"audio{new_audio_suffix}"
+            try:
+                shutil.copy2(orig_audio_path_str, new_audio_path)
+            except Exception as exc:
+                shutil.rmtree(new_base_dir, ignore_errors=True)
+                raise HTTPException(status_code=500, detail=f"音訊複製失敗：{exc}") from exc
+            new_raw_asr_path = new_base_dir / "raw_asr.json"  # 佔位符；轉錄後才產生
+        else:
+            assert orig_raw_asr_str is not None
+            new_raw_asr_path = new_base_dir / "raw_asr.json"
+            try:
+                shutil.copy2(orig_raw_asr_str, new_raw_asr_path)
+            except Exception as exc:
+                shutil.rmtree(new_base_dir, ignore_errors=True)
+                raise HTTPException(status_code=500, detail=f"raw_asr 複製失敗：{exc}") from exc
+
+        # ── 保存建單參數到新任務（沿用原標題不加後綴，並寫入來源追溯）──────────
         new_req_params_dict: dict[str, Any] = {
             "timing_engine": timing_engine,
             "speakers": speakers,
@@ -1352,39 +1652,40 @@ def create_app(
             "local_only": local_only,
             "domain": dom,
             "created_by": created_by,
-            "kind": orig_kind,
+            "kind": new_kind,
+            "parent_job_id": job_id,
+            "rerun_stage": effective_stage,
         }
-        if orig_kind == "recording":
+        if new_kind == "recording":
             new_req_params_dict.update({
                 "engines": rerun_engines,
                 "diarization": rerun_diarization,
                 "engine_concurrency": rerun_concurrency,
                 "engine_languages": rerun_engine_languages,
             })
-        elif params.get("diarization"):
-            new_req_params_dict["diarization"] = params["diarization"]
+        elif raw_diarization_out:
+            new_req_params_dict["diarization"] = raw_diarization_out
         new_req_params_json = json.dumps(new_req_params_dict, ensure_ascii=False)
 
-        # 預先建立新任務記錄（狀態：queued）
         orig_title = original.get("title")
         orig_duration = original.get("audio_duration_sec")
         try:
             j_repo2 = open_job_repo(j_url)
             j_repo2.create_job(
                 new_job_id,
-                audio_uri=new_raw_asr_path.name if orig_kind != "recording" else new_audio_path.name,
+                audio_uri=new_audio_path.name if new_audio_path is not None else new_raw_asr_path.name,
                 domain_tag=dom,
                 raw_asr_path=str(new_raw_asr_path),
                 job_status="queued",
                 request_params=new_req_params_json,
                 title=orig_title,
-                audio_path=str(new_audio_path) if orig_kind == "recording" else None,
+                audio_path=str(new_audio_path) if new_audio_path is not None else None,
                 audio_duration_sec=orig_duration,
-                kind=orig_kind,
+                kind=new_kind,
             )
             j_repo2.close()
         except Exception as exc:
-            if orig_kind == "recording":
+            if new_audio_path is not None:
                 new_audio_path.unlink(missing_ok=True)
             shutil.rmtree(new_base_dir, ignore_errors=True)
             raise HTTPException(status_code=500, detail=f"新任務記錄建立失敗：{exc}") from exc
@@ -1413,9 +1714,10 @@ def create_app(
             skip_job_creation=True,
         )
 
-        # kind=recording 時需要前置轉錄步驟
+        # 僅 from_audio（recording）需要前置轉錄步驟；from_fusion 直接跳過 ASR
         rerun_pre_fn: "Callable[..., None] | None" = None
-        if orig_kind == "recording":
+        if new_kind == "recording":
+            assert new_audio_path is not None
             _rerun_audio = new_audio_path
             _rerun_engines = rerun_engines
             _rerun_diarization = rerun_diarization
@@ -1483,9 +1785,12 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
+        force = bool(body.force) if body is not None else False
         resolved_files = _resolve_job_files(record)
         ok_prereq, prereq_reason, transcript_path = _check_summarize_prereqs(
-            record, set(resolved_files.keys())
+            record,
+            set(resolved_files.keys()),
+            allow_existing=force,
         )
         if not ok_prereq or transcript_path is None:
             raise HTTPException(
@@ -2172,15 +2477,18 @@ def create_app(
         return {}
 
     def _check_summarize_prereqs(
-        record: dict[str, Any], available_files: set[str]
+        record: dict[str, Any],
+        available_files: set[str],
+        *,
+        allow_existing: bool = False,
     ) -> tuple[bool, str | None, Path | None]:
-        """檢核任務是否符合單獨補產會議總結的前置條件，並回傳逐字稿路徑。"""
+        """檢核任務是否符合單獨補產或重新生成會議總結的前置條件，並回傳逐字稿路徑。"""
         raw_status = record.get("job_status", "")
         norm_status = "llm_done" if raw_status in _LEGACY_DONE_STATUSES else raw_status
         if norm_status not in ("llm_done", "human_reviewed"):
             return False, "僅限已完成或已審閱的任務可補產會議總結", None
 
-        if "summary" in available_files:
+        if not allow_existing and "summary" in available_files:
             return False, "此任務已存在會議總結檔案", None
 
         transcript_raw = record.get("transcript_path")
@@ -2212,6 +2520,15 @@ def create_app(
         if norm_status not in ("llm_done", "human_reviewed") or "summary" in available_files:
             return False, None
         ok, reason, _ = _check_summarize_prereqs(record, available_files)
+        return ok, reason
+
+    def _compute_resummarize_eligibility(
+        record: dict[str, Any], available_files: set[str]
+    ) -> tuple[bool, str | None]:
+        """判定任務是否可（重新）生成會議總結（含已有總結的已完成／已審閱任務）。"""
+        ok, reason, _ = _check_summarize_prereqs(
+            record, available_files, allow_existing=True
+        )
         return ok, reason
 
     def _is_llama_loading_for_spec(cfg: Any, spec: Any) -> bool:
@@ -2249,6 +2566,14 @@ def create_app(
                     sum_qid = _summarize_queue_id(jid)
                     if sum_qid in _queued_job_ids:
                         job["summary_queue_position"] = _queued_job_ids.index(sum_qid)
+
+        if job.get("summary_status") in ("queued", "running"):
+            job["can_resummarize"] = False
+            job["resummarize_disabled_reason"] = "此任務已有會議總結正在排隊或產生中"
+        else:
+            can_resum, resum_disabled_reason = _compute_resummarize_eligibility(job, available)
+            job["can_resummarize"] = can_resum
+            job["resummarize_disabled_reason"] = resum_disabled_reason
 
         job["llm_loading"] = False
         stage = job.get("stage")
