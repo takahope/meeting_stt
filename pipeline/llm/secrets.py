@@ -21,17 +21,14 @@ import os
 import tomllib
 from pathlib import Path
 
-_DEFAULT_SECRETS_PATH = Path.home() / ".config" / "meeting-stt" / "secrets.toml"
-
-
 def _get_secrets_path(secrets_path: Path | None = None) -> Path:
-    """回傳 secrets 檔的有效路徑。"""
+    """回傳 secrets 檔的有效路徑（預設依當前 HOME 動態解析）。"""
     if secrets_path is not None:
         return secrets_path
     env = os.environ.get("MEETING_SECRETS_PATH")
     if env:
         return Path(env)
-    return _DEFAULT_SECRETS_PATH
+    return Path.home() / ".config" / "meeting-stt" / "secrets.toml"
 
 
 def read_api_key(name: str, *, secrets_path: Path | None = None) -> str | None:

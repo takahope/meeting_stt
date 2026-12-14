@@ -1385,4 +1385,61 @@ describe('Ticket 51 一鍵層說話者辨識開關與無說話者呈現', () => 
     expect(within(transcriptPanel).getByText('00:01:05')).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '說話者命名' })).not.toBeInTheDocument();
   });
+
+  it('一鍵層首頁與單一會議頁不將 pending 任務視為進行中輪詢狀態', async () => {
+    vi.useFakeTimers();
+    let listFetches = 0;
+    let detailFetches = 0;
+
+    server.use(
+      http.get('/api/v1/jobs', () => {
+        listFetches += 1;
+        return HttpResponse.json(
+          makeJobListResponse([
+            makeJob({
+              job_id: 'job-oc-pending',
+              title: '殘留待處理錄音',
+              job_status: 'pending',
+              available_files: [],
+            }),
+          ]),
+        );
+      }),
+      http.get('/api/v1/jobs/job-oc-pending', () => {
+        detailFetches += 1;
+        return HttpResponse.json(
+          makeJob({
+            job_id: 'job-oc-pending',
+            title: '殘留待處理錄音',
+            job_status: 'pending',
+            available_files: [],
+          }),
+        );
+      }),
+    );
+
+    const homeView = renderAppAt(['/']);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(listFetches).toBe(1);
+    expect(screen.getByText('待處理')).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(listFetches).toBe(1);
+    homeView.unmount();
+
+    renderAppAt(['/m/job-oc-pending']);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(detailFetches).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(detailFetches).toBe(1);
+  });
 });

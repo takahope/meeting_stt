@@ -543,3 +543,169 @@ def test_import_raw_skipped_segment_exit1(tmp_path: Path):
     raw_path = _write_fixture(tmp_path, _make_raw_asr(segments=[ok, dead]))
     code = main(["import-raw", str(raw_path), "--output-dir", str(tmp_path / "out"), "--no-summary"])
     assert code == 1
+
+
+def test_import_raw_all_engines_failed_marks_job_failed(tmp_path: Path):
+    """CLI import-raw 所有 Segment 均無可用文字（結束碼 3）時，任務紀錄應收斂為 failed 而非滯留 pending。"""
+    from pipeline.glossary.repo import open_job_repo
+
+    segs = [
+        RawSegment(
+            segment_id=1,
+            start=0.0,
+            end=5.0,
+            speaker="SPEAKER_00",
+            results={
+                "cohere": RawEngineResult(text=None, words=None, error="gpu_oom"),
+                "breeze": RawEngineResult(text=None, words=None, error="timeout"),
+            },
+        )
+    ]
+    raw_path = _write_fixture(tmp_path, _make_raw_asr(segments=segs))
+    jobs_db_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    out_dir = tmp_path / "no_output"
+
+    code = main(
+        [
+            "import-raw",
+            str(raw_path),
+            "--output-dir", str(out_dir),
+            "--jobs-db", jobs_db_url,
+            "--no-summary",
+        ]
+    )
+
+    assert code == 3
+    assert not out_dir.exists()
+
+    repo = open_job_repo(jobs_db_url)
+    try:
+        rows, total = repo.list_jobs()
+    finally:
+        repo.close()
+    assert total == 1
+    job = rows[0]
+    assert job["job_status"] == "failed"
+    assert job["error_message"]
+    assert job["finished_at"] is not None
+
+
+def test_import_raw_unexpected_exception_after_job_creation_marks_job_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """CLI import-raw 建單後若中途拋出未預期例外，任務紀錄應標記為 failed 且原例外照常向上拋出。"""
+    from pipeline.glossary.repo import open_job_repo
+
+    raw_path = _write_fixture(tmp_path)
+    jobs_db_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    out_dir = tmp_path / "out"
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("模擬磁碟寫入中斷")
+
+    monkeypatch.setattr("pipeline.exporters.export_srt", _boom)
+
+    with pytest.raises(RuntimeError, match="模擬磁碟寫入中斷"):
+        main(
+            [
+                "import-raw",
+                str(raw_path),
+                "--output-dir", str(out_dir),
+                "--jobs-db", jobs_db_url,
+                "--no-summary",
+            ]
+        )
+
+    repo = open_job_repo(jobs_db_url)
+    try:
+        rows, total = repo.list_jobs()
+    finally:
+        repo.close()
+    assert total == 1
+    job = rows[0]
+    assert job["job_status"] == "failed"
+    assert "模擬磁碟寫入中斷" in (job["error_message"] or "")
+    assert job["finished_at"] is not None
+
+
+def test_service_run_import_raw_all_engines_failed_marks_job_failed(tmp_path: Path):
+    """直接呼叫 run_import_raw(skip_job_creation=False) 遇全段無文字（結束碼 3）應將任務更新為 failed。"""
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.import_service import ImportRawRequest, run_import_raw
+
+    segs = [
+        RawSegment(
+            segment_id=1,
+            start=0.0,
+            end=5.0,
+            speaker="SPEAKER_00",
+            results={
+                "cohere": RawEngineResult(text=None, words=None, error="gpu_oom"),
+            },
+        )
+    ]
+    raw_path = _write_fixture(tmp_path, _make_raw_asr(segments=segs))
+    jobs_db_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+
+    res = run_import_raw(
+        ImportRawRequest(
+            raw_asr_path=raw_path,
+            output_dir=tmp_path / "out",
+            jobs_db_url=jobs_db_url,
+            no_summary=True,
+            no_correction=True,
+            skip_job_creation=False,
+        )
+    )
+
+    assert res.exit_code == 3
+    assert res.job_id is not None
+
+    repo = open_job_repo(jobs_db_url)
+    try:
+        job = repo.get_job(res.job_id)
+    finally:
+        repo.close()
+    assert job is not None
+    assert job["job_status"] == "failed"
+    assert job["error_message"]
+    assert job["finished_at"] is not None
+
+
+def test_service_run_import_raw_unexpected_exception_after_job_creation_marks_job_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """直接呼叫 run_import_raw(skip_job_creation=False) 建單後發生例外應將任務標為 failed 再向上拋出。"""
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.import_service import ImportRawRequest, run_import_raw
+
+    raw_path = _write_fixture(tmp_path)
+    jobs_db_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("服務層寫檔中斷")
+
+    monkeypatch.setattr("pipeline.exporters.export_srt", _boom)
+
+    with pytest.raises(RuntimeError, match="服務層寫檔中斷"):
+        run_import_raw(
+            ImportRawRequest(
+                raw_asr_path=raw_path,
+                output_dir=tmp_path / "out",
+                jobs_db_url=jobs_db_url,
+                no_summary=True,
+                no_correction=True,
+                skip_job_creation=False,
+            )
+        )
+
+    repo = open_job_repo(jobs_db_url)
+    try:
+        rows, total = repo.list_jobs()
+    finally:
+        repo.close()
+    assert total == 1
+    job = rows[0]
+    assert job["job_status"] == "failed"
+    assert "服務層寫檔中斷" in (job["error_message"] or "")
+    assert job["finished_at"] is not None

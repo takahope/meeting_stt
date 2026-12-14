@@ -13,10 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-_CONFIG_SEARCH_PATHS: list[Path] = [
-    Path("meeting_stt.toml"),
-    Path.home() / ".config" / "meeting-stt" / "config.toml",
-]
+# 測試 monkeypatch 覆寫用；未覆寫（None）時由 load_config() 依當前 HOME 動態組裝搜尋清單
+_CONFIG_SEARCH_PATHS: list[Path] | None = None
 
 # Provider 名稱合法格式：小寫英數字、連字號與底線，長度 1–32
 _PROVIDER_NAME_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
@@ -284,7 +282,9 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
 def load_config(config_path: Path | None = None) -> Config:
     """載入 TOML 設定檔，回傳 Config。
 
-    - 若 ``config_path`` 為 None，依序嘗試 ``_CONFIG_SEARCH_PATHS``。
+    - 若 ``config_path`` 為 None，依序嘗試 ``./meeting_stt.toml`` 與
+      ``~/.config/meeting-stt/config.toml``（每次呼叫動態解析 ``HOME``）；
+      若 ``_CONFIG_SEARCH_PATHS`` 被明確覆寫（例如測試 monkeypatch），則改用該清單。
     - 找不到檔案 → 回傳空 Config（所有欄位為 None）。
     - 未知鍵忽略（其他 ticket 的鍵不影響本模組）。
 
@@ -293,9 +293,15 @@ def load_config(config_path: Path | None = None) -> Config:
     ValueError
         檔案存在但解析失敗，或已知欄位值無效（如非法 privacy 值）。
     """
-    paths: list[Path | None] = (
-        [config_path] if config_path is not None else list(_CONFIG_SEARCH_PATHS)
-    )
+    if config_path is not None:
+        paths: list[Path | None] = [config_path]
+    elif _CONFIG_SEARCH_PATHS is not None:
+        paths = list(_CONFIG_SEARCH_PATHS)
+    else:
+        paths = [
+            Path("meeting_stt.toml"),
+            Path.home() / ".config" / "meeting-stt" / "config.toml",
+        ]
 
     for path in paths:
         if path is None:

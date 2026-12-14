@@ -2006,4 +2006,199 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByRole('dialog', { name: '產生會議總結' })).toBeInTheDocument();
     });
   });
+
+  describe('5. Ticket 54：pending 任務非進行中語意對齊', () => {
+    it('任務列表允許勾選與全選 pending 任務並批次刪除，同時仍跳過 queued/running 任務', async () => {
+      const user = userEvent.setup();
+      let deletedBatchIds: string[] = [];
+
+      const jobs = [
+        makeJob({ job_id: 'job-pending-1', title: '殘留待處理任務', job_status: 'pending' }),
+        makeJob({ job_id: 'job-done-2', title: '已完成任務', job_status: 'llm_done' }),
+        makeJob({ job_id: 'job-run-3', title: '執行中任務', job_status: 'running' }),
+        makeJob({ job_id: 'job-queue-4', title: '排隊中任務', job_status: 'queued' }),
+      ];
+
+      server.use(
+        http.get('/api/v1/jobs', () =>
+          HttpResponse.json(
+            makeJobListResponse(
+              deletedBatchIds.length > 0
+                ? jobs.filter((j) => !deletedBatchIds.includes(j.job_id))
+                : jobs,
+            ),
+          ),
+        ),
+        http.post('/api/v1/jobs/batch-delete', async ({ request }) => {
+          const body = (await request.json()) as { job_ids: string[] };
+          deletedBatchIds = body.job_ids;
+          return HttpResponse.json({
+            deleted_ids: body.job_ids,
+            skipped: [],
+          } satisfies Schemas['BatchDeleteJobsResponse']);
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      expect(await screen.findByText('殘留待處理任務')).toBeInTheDocument();
+      expect(screen.getByText('待處理')).toBeInTheDocument();
+
+      const cbPending = screen.getByRole('checkbox', {
+        name: '選取任務 殘留待處理任務',
+      }) as HTMLInputElement;
+      const cbDone = screen.getByRole('checkbox', {
+        name: '選取任務 已完成任務',
+      }) as HTMLInputElement;
+      const cbRun = screen.getByRole('checkbox', {
+        name: '選取任務 執行中任務',
+      }) as HTMLInputElement;
+      const cbQueue = screen.getByRole('checkbox', {
+        name: '選取任務 排隊中任務',
+      }) as HTMLInputElement;
+
+      expect(cbPending).toBeEnabled();
+      expect(cbDone).toBeEnabled();
+      expect(cbRun).toBeDisabled();
+      expect(cbQueue).toBeDisabled();
+
+      // 點擊表頭全選：應涵蓋 pending 與 llm_done，跳過 running 與 queued
+      await user.click(screen.getByRole('checkbox', { name: '全選本頁可刪除任務' }));
+      expect(cbPending.checked).toBe(true);
+      expect(cbDone.checked).toBe(true);
+      expect(cbRun.checked).toBe(false);
+      expect(cbQueue.checked).toBe(false);
+      expect(screen.getByText('已選 2 筆')).toBeInTheDocument();
+
+      // 執行批次刪除
+      await user.click(screen.getByRole('button', { name: /刪除已選/ }));
+      const dialog = await screen.findByRole('dialog');
+      await user.click(within(dialog).getByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => {
+        expect(deletedBatchIds).toEqual(['job-pending-1', 'job-done-2']);
+      });
+    });
+
+    it('任務列表僅剩 pending 與終止狀態任務時不進行 2 秒背景輪詢', async () => {
+      vi.useFakeTimers();
+      let fetchCount = 0;
+
+      server.use(
+        http.get('/api/v1/jobs', () => {
+          fetchCount += 1;
+          return HttpResponse.json(
+            makeJobListResponse([
+              makeJob({ job_id: 'job-p-only', title: '待處理測試紀錄', job_status: 'pending' }),
+              makeJob({ job_id: 'job-d-only', title: '已完成紀錄', job_status: 'llm_done' }),
+            ]),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(fetchCount).toBe(1);
+      expect(screen.getByText('待處理')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(fetchCount).toBe(1);
+    });
+
+    it('任務詳情頁面對 pending 任務不顯示進行中轉圈、解鎖刪除與清除錄音且可刪除導回列表', async () => {
+      const user = userEvent.setup();
+      let deletedId: string | null = null;
+
+      server.use(
+        http.get('/api/v1/jobs/job-pending-detail', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-pending-detail',
+              title: '殘留待處理詳情',
+              job_status: 'pending',
+              has_audio: true,
+              available_files: [],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-pending-detail/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-pending-detail',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.delete('/api/v1/jobs/job-pending-detail', () => {
+          deletedId = 'job-pending-detail';
+          return HttpResponse.json({
+            job_id: 'job-pending-detail',
+            deleted: true,
+          } satisfies Schemas['DeleteJobResponse']);
+        }),
+        http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      );
+
+      renderAppAt(['/studio/jobs/job-pending-detail']);
+
+      expect(await screen.findByRole('heading', { name: '殘留待處理詳情' })).toBeInTheDocument();
+      expect(screen.getByText('待處理')).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: '執行進度' })).not.toBeInTheDocument();
+      expect(screen.queryByText('正在執行處理流程…')).not.toBeInTheDocument();
+
+      const delBtn = screen.getByRole('button', { name: '刪除任務' });
+      const clearAudioBtn = screen.getByRole('button', { name: '清除錄音' });
+      expect(delBtn).toBeEnabled();
+      expect(clearAudioBtn).toBeEnabled();
+
+      await user.click(delBtn);
+      const dialog = await screen.findByRole('dialog');
+      await user.click(within(dialog).getByRole('button', { name: '確認刪除' }));
+
+      await waitFor(() => {
+        expect(deletedId).toBe('job-pending-detail');
+      });
+      expect(await screen.findByRole('heading', { name: '任務列表' })).toBeInTheDocument();
+    });
+
+    it('任務詳情頁面對 pending 任務不進行 2 秒背景輪詢', async () => {
+      vi.useFakeTimers();
+      let detailFetches = 0;
+
+      server.use(
+        http.get('/api/v1/jobs/job-pending-nopoll', () => {
+          detailFetches += 1;
+          return HttpResponse.json(
+            makeJob({
+              job_id: 'job-pending-nopoll',
+              title: '不輪詢待處理任務',
+              job_status: 'pending',
+              available_files: [],
+            }),
+          );
+        }),
+        http.get('/api/v1/jobs/job-pending-nopoll/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-pending-nopoll',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-pending-nopoll']);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(detailFetches).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(detailFetches).toBe(1);
+    });
+  });
 });

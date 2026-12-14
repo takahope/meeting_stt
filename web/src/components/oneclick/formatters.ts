@@ -151,7 +151,7 @@ export function formatJobListStatus(job: JobOut): string {
 }
 
 export function isJobInProgress(status: string | undefined): boolean {
-  return status === 'queued' || status === 'running' || status === 'pending';
+  return status === 'queued' || status === 'running';
 }
 
 export function parseSpeakersFromParams(raw: unknown): Record<string, string> {

@@ -67,6 +67,31 @@ class TestLoadConfig:
         config = load_config()
         assert config == Config()
 
+    def test_load_config_resolves_home_dynamically_after_import(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """模組匯入後切換 HOME，load_config() 應動態讀取新 HOME 的 config.toml 而非快取舊 HOME。"""
+        workdir = tmp_path / "empty_cwd"
+        workdir.mkdir()
+        monkeypatch.chdir(workdir)
+
+        home_a = tmp_path / "home_a"
+        cfg_a = home_a / ".config" / "meeting-stt" / "config.toml"
+        cfg_a.parent.mkdir(parents=True)
+        cfg_a.write_text('user = "alice"\njobs_db = "sqlite:///a.db"\n', encoding="utf-8")
+
+        home_b = tmp_path / "home_b"
+        home_b.mkdir()
+
+        monkeypatch.setenv("HOME", str(home_a))
+        loaded_a = load_config()
+        assert loaded_a.user == "alice"
+        assert loaded_a.jobs_db == "sqlite:///a.db"
+
+        monkeypatch.setenv("HOME", str(home_b))
+        loaded_b = load_config()
+        assert loaded_b == Config()
+
 
 class TestLoadConfigProviders:
     def test_no_providers_gives_empty_dict(self, tmp_path: Path):

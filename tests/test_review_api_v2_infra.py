@@ -620,3 +620,81 @@ def test_corrupted_toml_config_falls_back_to_default_config(tmp_path: Path) -> N
     resp = client.get("/api/v1/jobs")
     assert resp.status_code == 200
     assert resp.json()["total"] == 0
+
+
+def test_review_api_default_paths_resolve_home_dynamically_after_import_and_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未顯式傳入 jobs_base_dir 與 config_path 時，模組匯入與建 app 後切換 HOME 應動態解析新家目錄。"""
+    import json
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    workdir = tmp_path / "empty_cwd"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    home_a = tmp_path / "home_a"
+    home_b = tmp_path / "home_b"
+    home_a.mkdir()
+    home_b.mkdir()
+
+    monkeypatch.setenv("HOME", str(home_a))
+    # 建立 app 時未傳 jobs_base_dir、config_path、jobs_db_url
+    app = create_app(job_executor=lambda _task: None)
+    client = TestClient(app)
+
+    # 先在 home_a 查詢設定寫入路徑
+    resp_a = client.get("/api/v1/settings/llm")
+    assert resp_a.status_code == 200
+    expected_cfg_a = home_a / ".config" / "meeting-stt" / "config.toml"
+    assert resp_a.json()["config_path"] == str(expected_cfg_a)
+
+    # 建 app 後再切換 HOME 到 home_b：設定讀寫與任務工作目錄皆須落於 home_b
+    monkeypatch.setenv("HOME", str(home_b))
+    resp_b = client.get("/api/v1/settings/llm")
+    assert resp_b.status_code == 200
+    expected_cfg_b = home_b / ".config" / "meeting-stt" / "config.toml"
+    assert resp_b.json()["config_path"] == str(expected_cfg_b)
+
+    put_resp = client.put("/api/v1/settings/llm", json={"privacy": "local-only"})
+    assert put_resp.status_code == 200, put_resp.text
+    assert expected_cfg_b.is_file()
+    assert not expected_cfg_a.exists()
+
+    # 上傳 raw_asr.json 建單（不傳 jobs_base_dir），檔案應落在 home_b/.local/share/meeting-stt/jobs/<job_id>
+    minimal_raw = json.dumps(
+        {
+            "schema_version": 1,
+            "recording": "demo.m4a",
+            "language": "zh",
+            "diarization_backend": "pyannote",
+            "engines": {
+                "cohere": {"model": "cohere-transcribe", "runtime": "mlx", "seconds": 0.5}
+            },
+            "segments": [
+                {
+                    "segment_id": 1,
+                    "start": 0.0,
+                    "end": 1.0,
+                    "speaker": "SPEAKER_00",
+                    "results": {
+                        "cohere": {"text": "測試", "words": None, "error": None}
+                    },
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    post_resp = client.post(
+        "/api/v1/jobs",
+        files={"raw_asr": ("demo_raw_asr.json", minimal_raw, "application/json")},
+        data={"no_summary": "true", "no_correction": "true"},
+    )
+    assert post_resp.status_code == 202, post_resp.text
+    job_id = post_resp.json()["job_id"]
+
+    job_dir_b = home_b / ".local" / "share" / "meeting-stt" / "jobs" / job_id
+    job_dir_a = home_a / ".local" / "share" / "meeting-stt" / "jobs" / job_id
+    assert (job_dir_b / "raw_asr.json").is_file()
+    assert not job_dir_a.exists()
