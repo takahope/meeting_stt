@@ -11,22 +11,16 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { isSummaryActive } from './jobFormatters';
+import {
+  COHERE_LANGUAGE_OPTIONS,
+  KNOWN_DIARIZATIONS,
+  KNOWN_ENGINES,
+  LANGUAGE_OPTIONS,
+  type EngineLanguageKey,
+} from '../../lib/pipelineOptions';
 
 export type RerunStageOption = 'from_audio' | 'from_fusion' | 'summary_only';
 export type PresetSource = 'original' | 'global';
-
-const KNOWN_ENGINES = ['cohere', 'breeze', 'qwen3'] as const;
-type EngineLanguageKey = (typeof KNOWN_ENGINES)[number];
-const KNOWN_DIARIZATIONS = ['nemotron3', 'pyannote-community-1'] as const;
-const COHERE_LANGUAGE_OPTIONS = [
-  { value: 'zh', label: '繁體中文 (zh)' },
-  { value: 'en', label: 'English (en)' },
-  { value: 'ja', label: '日本語 (ja)' },
-] as const;
-const LANGUAGE_OPTIONS = [
-  ...COHERE_LANGUAGE_OPTIONS,
-  { value: 'auto', label: '自動偵測 (auto)' },
-] as const;
 
 interface RerunFormState {
   engines: string[];
@@ -70,6 +64,18 @@ function parseStringArray(raw: unknown): string[] | null {
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter((item) => item.length > 0);
   return items.length > 0 ? items : null;
+}
+
+function parseEngineList(raw: unknown): string[] | null {
+  const arr = parseStringArray(raw);
+  if (arr) return arr;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const keys = Object.keys(raw as Record<string, unknown>)
+      .map((k) => k.trim())
+      .filter((k) => k.length > 0);
+    return keys.length > 0 ? keys : null;
+  }
+  return null;
 }
 
 function buildGlobalFormState(
@@ -294,6 +300,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
 
   const hasOriginalParams = hasRecordedRequestParams(job);
   const touchedRef = useRef(false);
+  const stageTouchedRef = useRef(false);
 
   const [selectedStage, setSelectedStage] = useState<RerunStageOption>(() =>
     resolveInitialStage(stageOptions, initialStage),
@@ -312,6 +319,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
   useEffect(() => {
     if (!open) return;
     touchedRef.current = false;
+    stageTouchedRef.current = false;
     setSelectedStage(resolveInitialStage(stageOptions, initialStage));
     const initial = buildOriginalFormState(job, pipelineQuery.data, llmSettingsQuery.data);
     setForm(initial);
@@ -323,6 +331,17 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
     setSubmitError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, job.job_id, initialStage]);
+
+  // 系統狀態延遲載入後，若使用者尚未手動切換階段且目前階段變為不可用，自動切至可用階段
+  useEffect(() => {
+    if (!open || stageTouchedRef.current) return;
+    const currentOpt = stageOptions.find((o) => o.stage === selectedStage);
+    if (currentOpt?.available) return;
+    const fallback = resolveInitialStage(stageOptions, initialStage);
+    if (fallback !== selectedStage) {
+      setSelectedStage(fallback);
+    }
+  }, [open, stageOptions, selectedStage, initialStage]);
 
   // 設定查詢於對話框開啟後才回來時，若使用者尚未修改則同步預設基底
   useEffect(() => {
@@ -355,6 +374,8 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
     },
   });
 
+  const hasSummary = (job.available_files ?? []).includes('summary');
+
   const summarizeMutation = useMutation({
     mutationFn: (payload: Schemas['SummarizeJobRequest']) =>
       apiRequest<Schemas['SummarizeJobAcceptedResponse']>(
@@ -365,9 +386,17 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
           silentStatuses: [400, 409],
         },
       ),
-    onSuccess: async () => {
+    onSuccess: async (_data, variables) => {
+      const isResummarize = Boolean(variables.force ?? hasSummary);
       onClose();
-      await queryClient.invalidateQueries({ queryKey: ['job', job.job_id] });
+      pushToast({
+        variant: 'success',
+        title: isResummarize ? '已排入重新生成會議總結' : '已排入產生會議總結',
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['job', job.job_id] }),
+        queryClient.invalidateQueries({ queryKey: ['job-file', job.job_id] }),
+      ]);
     },
     onError: (err) => {
       setSubmitError(err instanceof ApiError ? err.detail : '無法啟動會議總結任務');
@@ -398,8 +427,11 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
   }, [domainsQuery.data, statsQuery.data, job.domain_tag, form.domain]);
 
   const origEngines = useMemo(
-    () => parseStringArray(reqParams.engines) ?? [],
-    [reqParams.engines],
+    () =>
+      parseStringArray(reqParams.engines) ??
+      parseEngineList(job.result_summary?.engines) ??
+      [],
+    [reqParams.engines, job.result_summary],
   );
   const origDiarization =
     typeof reqParams.diarization === 'string' && reqParams.diarization.trim()
@@ -472,7 +504,6 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
 
   const isPending = rerunMutation.isPending || summarizeMutation.isPending;
   const selectedMeta = stageOptions.find((o) => o.stage === selectedStage);
-  const hasSummary = (job.available_files ?? []).includes('summary');
 
   const pipeline = pipelineQuery.data;
   const llmCfg = llmSettingsQuery.data;
@@ -713,6 +744,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
                   checked={checked}
                   disabled={!opt.available}
                   onChange={() => {
+                    stageTouchedRef.current = true;
                     setSelectedStage(opt.stage);
                     setValidationError(null);
                     setSubmitError(null);

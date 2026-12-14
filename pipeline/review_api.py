@@ -58,6 +58,9 @@ def _default_jobs_base() -> Path:
     return Path.home() / ".local" / "share" / "meeting-stt" / "jobs"
 
 
+_VALID_MAC_ENGINES = frozenset({"cohere", "breeze", "qwen3"})
+
+
 @dataclass
 class _SummaryTaskState:
     """單獨補產會議總結執行期狀態。"""
@@ -954,7 +957,6 @@ def create_app(
             ``{job_id, job_status: "queued"}``
         """
         from pipeline.import_service import ImportRawError, ImportRawRequest, run_import_raw  # noqa: PLC0415
-        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
         cfg = _resolve_config()
         _pl = getattr(cfg, "pipeline", None)
@@ -1012,21 +1014,12 @@ def create_app(
 
         # 隱私檢查（exit 2 鏡像，HTTP 400，必須在建立輸出目錄前執行）
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
-        _providers = getattr(cfg, "providers", {})
-        for label, spec in [
-            ("correction_llm", effective_correction_llm),
-            ("summary_llm", effective_summary_llm),
-        ]:
-            if spec:
-                try:
-                    p = parse_provider(spec, profiles=_providers)
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
-                if privacy == "local-only" and p.locality == "cloud":
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"local_only=true 下不能使用雲端 Provider（{label}={spec}）",
-                    )
+        _validate_llm_specs_and_privacy(
+            cfg,
+            privacy=privacy,
+            correction_llm=effective_correction_llm,
+            summary_llm=effective_summary_llm,
+        )
 
         # 格式驗證（同步 400，必須在建立輸出目錄與任務記錄前執行）
         raw_bytes = raw_asr.file.read()
@@ -1264,7 +1257,6 @@ def create_app(
         from pipeline.config import validate_engine_languages  # noqa: PLC0415
         from pipeline.glossary.repo import open_job_repo, validate_domain_name  # noqa: PLC0415
         from pipeline.import_service import ImportRawRequest  # noqa: PLC0415
-        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
         from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
 
         cfg = _resolve_config()
@@ -1425,42 +1417,19 @@ def create_app(
         )
 
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
-        _providers = getattr(cfg, "providers", {})
-        for label, spec in [
-            ("correction_llm", effective_correction_llm),
-            ("summary_llm", effective_summary_llm),
-        ]:
-            if spec:
-                try:
-                    p = parse_provider(spec, profiles=_providers)
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
-                if privacy == "local-only" and p.locality == "cloud":
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"local-only 模式下不能使用雲端 Provider（{label}={spec}）",
-                    )
+        _validate_llm_specs_and_privacy(
+            cfg,
+            privacy=privacy,
+            correction_llm=effective_correction_llm,
+            summary_llm=effective_summary_llm,
+            no_summary=no_summary,
+            require_summary_in_local_only=True,
+        )
 
         # 驗證明確傳入的跨階段欄位
-        _VALID_MAC_ENGINES = {"cohere", "breeze", "qwen3"}
         parsed_body_engines: list[str] | None = None
         if "engines" in fields_set and body is not None and body.engines is not None:
-            parsed_body_engines = []
-            for item in body.engines:
-                name = item.strip()
-                if name and name not in parsed_body_engines:
-                    parsed_body_engines.append(name)
-            if not parsed_body_engines:
-                raise HTTPException(
-                    status_code=400,
-                    detail="engines 不可為空，請至少指定一個合法引擎（cohere、breeze、qwen3）",
-                )
-            unknown_engines = [e for e in parsed_body_engines if e not in _VALID_MAC_ENGINES]
-            if unknown_engines:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"不支援的 ASR 引擎：{', '.join(unknown_engines)}；合法引擎：cohere、breeze、qwen3",
-                )
+            parsed_body_engines = _validate_mac_engines(body.engines)
 
         if "engine_concurrency" in fields_set and body is not None and body.engine_concurrency is not None:
             if body.engine_concurrency <= 0:
@@ -1485,10 +1454,31 @@ def create_app(
         new_kind: Literal["recording", "raw_asr"] = (
             "recording" if effective_stage == "from_audio" else "raw_asr"
         )
+
+        def _resolve_timing_engine(
+            allowed_engines: list[str],
+            error_detail_fn: Callable[[str], str],
+        ) -> str:
+            default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
+            fallback_te = (
+                default_te
+                if (not allowed_engines or default_te in allowed_engines)
+                else allowed_engines[0]
+            )
+            if "timing_engine" in fields_set and body is not None:
+                timing_input = body.timing_engine.strip() if body.timing_engine is not None else ""
+                resolved_te = timing_input or fallback_te
+            elif params.get("timing_engine"):
+                resolved_te = str(params["timing_engine"]).strip()
+            else:
+                resolved_te = fallback_te
+            if allowed_engines and resolved_te not in allowed_engines:
+                raise HTTPException(status_code=400, detail=error_detail_fn(resolved_te))
+            return resolved_te
+
         rerun_engines: list[str] = []
         rerun_diarization: str = ""
         rerun_concurrency: int = 3
-        rerun_language: str = "zh"
         rerun_engine_languages: dict[str, str] | None = None
         raw_diarization_out: str | None = None
 
@@ -1500,24 +1490,10 @@ def create_app(
             else:
                 rerun_engines = list(_pl.engines) if _pl and _pl.engines else ["cohere", "breeze", "qwen3"]
 
-            if "timing_engine" in fields_set and body is not None:
-                timing_input = body.timing_engine.strip() if body.timing_engine is not None else ""
-                if timing_input:
-                    timing_engine = timing_input
-                else:
-                    default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
-                    timing_engine = default_te if default_te in rerun_engines else rerun_engines[0]
-            elif params.get("timing_engine"):
-                timing_engine = str(params["timing_engine"]).strip()
-            else:
-                default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
-                timing_engine = default_te if default_te in rerun_engines else rerun_engines[0]
-
-            if timing_engine not in rerun_engines:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"timing_engine（{timing_engine!r}）必須在本次啟用的 engines（{', '.join(rerun_engines)}）內",
-                )
+            timing_engine = _resolve_timing_engine(
+                rerun_engines,
+                lambda te: f"timing_engine（{te!r}）必須在本次啟用的 engines（{', '.join(rerun_engines)}）內",
+            )
 
             if validated_body_diarization is not None:
                 rerun_diarization = validated_body_diarization
@@ -1539,15 +1515,6 @@ def create_app(
             else:
                 rerun_concurrency = int(_pl.engine_concurrency if _pl and _pl.engine_concurrency else 3)
 
-            if "language" in fields_set and body is not None:
-                lang_input = body.language.strip() if body.language is not None else ""
-                language: str | None = lang_input or (_pl.language if _pl and _pl.language else "zh")
-            elif "language" in params:
-                language = params["language"]
-            else:
-                language = _pl.language if _pl and _pl.language else "zh"
-            rerun_language = language or "zh"
-
             if "engine_languages" in fields_set:
                 if validated_body_el is None:
                     rerun_engine_languages = (
@@ -1562,57 +1529,37 @@ def create_app(
                 rerun_engine_languages = (
                     dict(_pl.engine_languages) if _pl and _pl.engine_languages else None
                 )
-
-            if "speakers" in fields_set and body is not None:
-                speakers: str | None = (body.speakers.strip() or None) if body.speakers is not None else None
-            else:
-                speakers = params.get("speakers")
-            if rerun_diarization == "none":
-                speakers = None
         else:
             raw_diarization_out = raw_asr_diarization or params.get("diarization")
+            timing_engine = _resolve_timing_engine(
+                raw_engines_order,
+                lambda te: (
+                    f"計時引擎 {te!r} 不在原轉錄結果可用引擎清單內"
+                    f"（可用引擎：{', '.join(raw_engines_order)}）"
+                ),
+            )
 
-            if "timing_engine" in fields_set and body is not None:
-                timing_input = body.timing_engine.strip() if body.timing_engine is not None else ""
-                if timing_input:
-                    timing_engine = timing_input
-                else:
-                    default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
-                    timing_engine = (
-                        default_te
-                        if (not raw_engines_order or default_te in raw_engines_order)
-                        else raw_engines_order[0]
-                    )
-            elif params.get("timing_engine"):
-                timing_engine = str(params["timing_engine"]).strip()
-            else:
-                default_te = _pl.timing_engine if _pl and _pl.timing_engine else "cohere"
-                timing_engine = (
-                    default_te
-                    if (not raw_engines_order or default_te in raw_engines_order)
-                    else raw_engines_order[0]
-                )
+        default_lang: str | None = (
+            (_pl.language if _pl and _pl.language else "zh")
+            if new_kind == "recording"
+            else (_pl.language if _pl else None)
+        )
+        if "language" in fields_set and body is not None:
+            lang_input = body.language.strip() if body.language is not None else ""
+            language: str | None = lang_input or default_lang
+        elif "language" in params:
+            language = params["language"]
+        else:
+            language = default_lang
+        rerun_language: str = language or "zh"
 
-            if raw_engines_order and timing_engine not in raw_engines_order:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"計時引擎 {timing_engine!r} 不在原轉錄結果可用引擎清單內（可用引擎：{', '.join(raw_engines_order)}）",
-                )
-
-            if "language" in fields_set and body is not None:
-                lang_input = body.language.strip() if body.language is not None else ""
-                language = lang_input or (_pl.language if _pl else None)
-            elif "language" in params:
-                language = params["language"]
-            else:
-                language = _pl.language if _pl else None
-
-            if "speakers" in fields_set and body is not None:
-                speakers = (body.speakers.strip() or None) if body.speakers is not None else None
-            else:
-                speakers = params.get("speakers")
-            if raw_diarization_out == "none":
-                speakers = None
+        if "speakers" in fields_set and body is not None:
+            speakers: str | None = (body.speakers.strip() or None) if body.speakers is not None else None
+        else:
+            speakers = params.get("speakers")
+        effective_diarization_out = rerun_diarization if new_kind == "recording" else raw_diarization_out
+        if effective_diarization_out == "none":
+            speakers = None
 
         # ── 建立新任務目錄並複製所需輸入（失敗時清理暫存目錄）────────────────
         new_job_id = str(_uuid_module.uuid4())
@@ -1663,8 +1610,12 @@ def create_app(
                 "engine_concurrency": rerun_concurrency,
                 "engine_languages": rerun_engine_languages,
             })
-        elif raw_diarization_out:
-            new_req_params_dict["diarization"] = raw_diarization_out
+        else:
+            raw_engines_out = raw_engines_order or params.get("engines")
+            if raw_engines_out:
+                new_req_params_dict["engines"] = raw_engines_out
+            if raw_diarization_out:
+                new_req_params_dict["diarization"] = raw_diarization_out
         new_req_params_json = json.dumps(new_req_params_dict, ensure_ascii=False)
 
         orig_title = original.get("title")
@@ -1924,6 +1875,59 @@ def create_app(
             )
         return cleaned
 
+    def _validate_mac_engines(raw_items: Any) -> list[str]:
+        """解析、去重並驗證 macOS ASR 引擎清單；空值或未知引擎時拋出 400 HTTPException。"""
+        cleaned: list[str] = []
+        for item in raw_items:
+            name = str(item).strip()
+            if name and name not in cleaned:
+                cleaned.append(name)
+        if not cleaned:
+            raise HTTPException(
+                status_code=400,
+                detail="engines 不可為空，請至少指定一個合法引擎（cohere、breeze、qwen3）",
+            )
+        unknown = [e for e in cleaned if e not in _VALID_MAC_ENGINES]
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的 ASR 引擎：{', '.join(unknown)}；合法引擎：cohere、breeze、qwen3",
+            )
+        return cleaned
+
+    def _validate_llm_specs_and_privacy(
+        cfg: Any,
+        *,
+        privacy: str,
+        correction_llm: str | None,
+        summary_llm: str | None,
+        no_summary: bool = True,
+        require_summary_in_local_only: bool = False,
+    ) -> None:
+        """驗證校正／總結 LLM 規格與 local-only 隱私限制，違規時同步拋出 400。"""
+        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
+
+        providers = getattr(cfg, "providers", {})
+        for label, spec in [
+            ("correction_llm", correction_llm),
+            ("summary_llm", summary_llm),
+        ]:
+            if spec:
+                try:
+                    p = parse_provider(spec, profiles=providers)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
+                if privacy == "local-only" and p.locality == "cloud":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"local-only 模式下不能使用雲端 Provider（{label}={spec}）",
+                    )
+        if require_summary_in_local_only and privacy == "local-only" and not no_summary and not summary_llm:
+            raise HTTPException(
+                status_code=400,
+                detail="local-only 模式下尚未設定本機總結 LLM 服務，請先至設定頁指定模型或停用會議總結",
+            )
+
     # ── POST /api/v1/recordings ───────────────────────────────────────────
 
     @app.post(
@@ -1969,7 +1973,6 @@ def create_app(
             ``{job_id, job_status: "queued"}``
         """
         from pipeline.audio import SUPPORTED_EXTENSIONS  # noqa: PLC0415
-        from pipeline.llm.registry import parse_provider  # noqa: PLC0415
 
         # ── macOS / mac extras 環境檢查（同步 503，不留任何副作用）────────
         env_ok, env_missing = _effective_mac_env_check()
@@ -2002,25 +2005,8 @@ def create_app(
             (_pl.docx if _pl and _pl.docx is not None else False)
         )
         # ── 解析並驗證 engines / timing_engine / diarization / engine_concurrency ──
-        _VALID_MAC_ENGINES = {"cohere", "breeze", "qwen3"}
         if engines is not None:
-            parsed_engines: list[str] = []
-            for item in engines.split(","):
-                name = item.strip()
-                if name and name not in parsed_engines:
-                    parsed_engines.append(name)
-            if not parsed_engines:
-                raise HTTPException(
-                    status_code=400,
-                    detail="engines 不可為空，請至少指定一個合法引擎（cohere、breeze、qwen3）",
-                )
-            unknown_engines = [e for e in parsed_engines if e not in _VALID_MAC_ENGINES]
-            if unknown_engines:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"不支援的 ASR 引擎：{', '.join(unknown_engines)}；合法引擎：cohere、breeze、qwen3",
-                )
-            effective_engines = parsed_engines
+            effective_engines = _validate_mac_engines(engines.split(","))
         else:
             effective_engines = _pl.engines if _pl and _pl.engines else ["cohere", "breeze", "qwen3"]
 
@@ -2088,21 +2074,12 @@ def create_app(
 
         # ── 隱私檢查（同步 400）───────────────────────────────────────────
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
-        _providers = getattr(cfg, "providers", {})
-        for label, spec in [
-            ("correction_llm", effective_correction_llm),
-            ("summary_llm", effective_summary_llm),
-        ]:
-            if spec:
-                try:
-                    p = parse_provider(spec, profiles=_providers)
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
-                if privacy == "local-only" and p.locality == "cloud":
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"local_only=true 下不能使用雲端 Provider（{label}={spec}）",
-                    )
+        _validate_llm_specs_and_privacy(
+            cfg,
+            privacy=privacy,
+            correction_llm=effective_correction_llm,
+            summary_llm=effective_summary_llm,
+        )
 
         # ── 磁碟空間檢查（同步 507）───────────────────────────────────────
         base_jobs_dir = _effective_jobs_base()
@@ -2522,15 +2499,6 @@ def create_app(
         ok, reason, _ = _check_summarize_prereqs(record, available_files)
         return ok, reason
 
-    def _compute_resummarize_eligibility(
-        record: dict[str, Any], available_files: set[str]
-    ) -> tuple[bool, str | None]:
-        """判定任務是否可（重新）生成會議總結（含已有總結的已完成／已審閱任務）。"""
-        ok, reason, _ = _check_summarize_prereqs(
-            record, available_files, allow_existing=True
-        )
-        return ok, reason
-
     def _is_llama_loading_for_spec(cfg: Any, spec: Any) -> bool:
         """判斷指定 Provider 規格是否指向正在載入中的常駐 llama-server。"""
         if llama_manager is None or not spec or not str(spec).startswith("profile:"):
@@ -2571,7 +2539,9 @@ def create_app(
             job["can_resummarize"] = False
             job["resummarize_disabled_reason"] = "此任務已有會議總結正在排隊或產生中"
         else:
-            can_resum, resum_disabled_reason = _compute_resummarize_eligibility(job, available)
+            can_resum, resum_disabled_reason, _ = _check_summarize_prereqs(
+                job, available, allow_existing=True
+            )
             job["can_resummarize"] = can_resum
             job["resummarize_disabled_reason"] = resum_disabled_reason
 

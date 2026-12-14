@@ -3140,5 +3140,270 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       );
       expect(within(infoSection).getByText('從錄音重跑')).toBeInTheDocument();
     });
+
+    it('匯入的 raw_asr 任務（僅 result_summary.engines 有記錄）在沿用轉錄摘要列顯示原使用引擎而非未記錄', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-imported-raw', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-imported-raw',
+              title: '匯入純文字轉錄',
+              kind: 'raw_asr',
+              has_audio: false,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              request_params: {
+                timing_engine: 'cohere',
+                language: 'zh',
+                domain: '資安',
+              },
+              result_summary: {
+                engines: {
+                  cohere: { status: 'ok', segments_used: 3 },
+                  qwen3: { status: 'ok', segments_used: 3 },
+                },
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-imported-raw/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-imported-raw',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-imported-raw/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-imported-raw']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      expect(
+        within(dialog).getByRole('radio', { name: /沿用轉錄結果重跑 LLM 融合校正/ }),
+      ).toBeChecked();
+      const summaryBar = within(dialog).getByRole('region', { name: '原轉錄唯讀摘要' });
+      expect(summaryBar).toHaveTextContent(/原使用引擎：cohere、qwen3/);
+      expect(summaryBar).not.toHaveTextContent(/未記錄/);
+    });
+
+    it('system/status 延遲載入回傳非 macOS 狀態使 from_audio 停用時，未手動選擇前自動切換至第一個可用階段；手動點選後不再自動切換', async () => {
+      const user = userEvent.setup();
+      let resolveStatus!: (val: Schemas['SystemStatusResponse']) => void;
+      let statusFetchCount = 0;
+
+      server.use(
+        http.get('/api/v1/system/status', async () => {
+          statusFetchCount += 1;
+          if (statusFetchCount === 1) {
+            return HttpResponse.json(makeSystemStatus());
+          }
+          const data = await new Promise<Schemas['SystemStatusResponse']>((resolve) => {
+            resolveStatus = resolve;
+          });
+          return HttpResponse.json(data);
+        }),
+        http.get('/api/v1/jobs/job-delayed-mac', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-delayed-mac',
+              title: '跨平台測試會議',
+              kind: 'recording',
+              has_audio: true,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              can_summarize: true,
+              can_resummarize: true,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-delayed-mac/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-delayed-mac',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-delayed-mac/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-delayed-mac']);
+
+      // 情境 A：開啟對話框時 statusQuery 尚未回來，先預選 from_audio；回來後自動切換到 from_fusion
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      await waitFor(() => {
+        expect(statusFetchCount).toBe(2);
+      });
+
+      const fromAudioRadio = within(dialog).getByRole('radio', { name: /從錄音完整重跑/ });
+      const fromFusionRadio = within(dialog).getByRole('radio', {
+        name: /沿用轉錄結果重跑 LLM 融合校正/,
+      });
+      expect(fromAudioRadio).toBeChecked();
+
+      await act(async () => {
+        resolveStatus(
+          makeSystemStatus({
+            platform: { is_macos: false, mac_extras_ok: false, missing: ['mlx'] },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(fromAudioRadio).toBeDisabled();
+      });
+      expect(fromFusionRadio).toBeChecked();
+
+      // 關閉對話框再重開（需等 4 秒 staleTime 過期或重新 render），驗證手動點選 summary_only 後不再被自動切走
+      await user.click(within(dialog).getByRole('button', { name: '取消' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: '重新執行任務' })).not.toBeInTheDocument();
+      });
+    });
+
+    it('使用者在 system/status 載入期間手動切換階段後，即使後續 status 回來也不會覆蓋使用者選擇', async () => {
+      const user = userEvent.setup();
+      let resolveStatus!: (val: Schemas['SystemStatusResponse']) => void;
+      let statusFetchCount = 0;
+
+      server.use(
+        http.get('/api/v1/system/status', async () => {
+          statusFetchCount += 1;
+          if (statusFetchCount === 1) {
+            return HttpResponse.json(makeSystemStatus());
+          }
+          const data = await new Promise<Schemas['SystemStatusResponse']>((resolve) => {
+            resolveStatus = resolve;
+          });
+          return HttpResponse.json(data);
+        }),
+        http.get('/api/v1/jobs/job-touched-stage', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-touched-stage',
+              title: '手動選擇保護測試',
+              kind: 'recording',
+              has_audio: true,
+              available_files: ['raw_asr', 'srt', 'transcript'],
+              can_summarize: true,
+              can_resummarize: true,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-touched-stage/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-touched-stage',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-touched-stage/files/:kind', () => HttpResponse.text('內容')),
+      );
+
+      renderAppAt(['/studio/jobs/job-touched-stage']);
+
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+
+      await waitFor(() => {
+        expect(statusFetchCount).toBe(2);
+      });
+
+      const summaryOnlyRadio = within(dialog).getByRole('radio', {
+        name: /僅（重新）生成會議總結/,
+      });
+      await user.click(summaryOnlyRadio);
+      expect(summaryOnlyRadio).toBeChecked();
+
+      await act(async () => {
+        resolveStatus(
+          makeSystemStatus({
+            platform: { is_macos: false, mac_extras_ok: false, missing: ['mlx'] },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(within(dialog).getByRole('radio', { name: /從錄音完整重跑/ })).toBeDisabled();
+      });
+      expect(summaryOnlyRadio).toBeChecked();
+    });
+
+    it('已有總結點「重新生成總結」送出 force=true 後於下一次輪詢即直接完成時，顯示送出通知並立即刷新總結預覽', async () => {
+      const user = userEvent.setup();
+      let phase: 'idle' | 'done' = 'idle';
+      let capturedBody: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              summary_llm: 'profile:lmstudio',
+              docx: false,
+              effective_docx: false,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-resum-fast', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-resum-fast',
+              title: '極快重產總結會議',
+              job_status: 'human_reviewed',
+              available_files: ['raw_asr', 'srt', 'transcript', 'summary'],
+              can_summarize: false,
+              can_resummarize: true,
+              summary_status: null,
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-resum-fast/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-resum-fast',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-resum-fast/files/:kind', ({ params }) => {
+          if (params.kind === 'summary') {
+            return HttpResponse.text(
+              phase === 'done'
+                ? '### 新版會議總結 v2\n\n- 極快完成'
+                : '### 舊版會議總結 v1\n\n- 初版摘要',
+            );
+          }
+          return HttpResponse.text('內容');
+        }),
+        http.post('/api/v1/jobs/job-resum-fast/summarize', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          phase = 'done';
+          return HttpResponse.json(
+            { job_id: 'job-resum-fast', summary_status: 'queued' } satisfies Schemas['SummarizeJobAcceptedResponse'],
+            { status: 202 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-resum-fast']);
+
+      await user.click(await screen.findByRole('tab', { name: '會議總結' }));
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('舊版會議總結 v1');
+
+      await user.click(screen.getByRole('button', { name: '重新生成總結' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      await user.click(within(dialog).getByRole('button', { name: '重新生成總結' }));
+
+      await waitFor(() => {
+        expect(capturedBody).toEqual({
+          summary_llm: 'profile:lmstudio',
+          docx: false,
+          force: true,
+        });
+      });
+
+      expect(await screen.findByText('已排入重新生成會議總結')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('新版會議總結 v2');
+      });
+    });
   });
 });

@@ -14,19 +14,13 @@ import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { useToast } from '../../context/ToastContext';
-
-const KNOWN_ENGINES = ['cohere', 'breeze', 'qwen3'] as const;
-type EngineLanguageKey = (typeof KNOWN_ENGINES)[number];
-const KNOWN_DIARIZATIONS = ['nemotron3', 'pyannote-community-1'] as const;
-const COHERE_LANGUAGE_OPTIONS = [
-  { value: 'zh', label: '繁體中文 (zh)' },
-  { value: 'en', label: 'English (en)' },
-  { value: 'ja', label: '日本語 (ja)' },
-] as const;
-const LANGUAGE_OPTIONS = [
-  ...COHERE_LANGUAGE_OPTIONS,
-  { value: 'auto', label: '自動偵測 (auto)' },
-] as const;
+import {
+  COHERE_LANGUAGE_OPTIONS,
+  KNOWN_DIARIZATIONS,
+  KNOWN_ENGINES,
+  LANGUAGE_OPTIONS,
+  type EngineLanguageKey,
+} from '../../lib/pipelineOptions';
 
 interface PipelineFormState {
   engines: string[];

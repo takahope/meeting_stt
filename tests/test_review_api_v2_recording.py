@@ -897,6 +897,9 @@ def test_rerun_from_fusion_on_recording_after_audio_deleted_skips_asr_and_valida
     assert new_detail["domain_tag"] == "金融"
     assert new_detail["request_params"]["parent_job_id"] == orig_id
     assert new_detail["request_params"]["rerun_stage"] == "from_fusion"
+    assert new_detail["request_params"]["engines"] == ["cohere", "breeze"]
+    assert "engine_concurrency" not in new_detail["request_params"]
+    assert "engine_languages" not in new_detail["request_params"]
     assert new_detail["request_params"]["timing_engine"] == "breeze"
     assert new_detail["request_params"]["speakers"] == "SPEAKER_00=陳總"
     assert new_detail["request_params"]["language"] == "en"
@@ -1084,6 +1087,23 @@ def test_rerun_from_audio_overrides_clears_and_validates_errors(
         json={"stage": "from_audio", "local_only": True, "no_summary": False, "summary_llm": ""},
     )
     assert inherited_cloud_resp.status_code == 400
+
+    # local_only=True 且 no_summary=False 但未設定任何 summary_llm（原本會退回雲端 agy）時，
+    # from_audio 與 from_fusion 皆須在建目錄前同步回 400
+    cfg.write_text('privacy = "allow-cloud"\n', encoding="utf-8")
+    for stage in ("from_audio", "from_fusion"):
+        missing_sum_resp = client.post(
+            f"/api/v1/jobs/{orig_id}/rerun",
+            json={
+                "stage": stage,
+                "local_only": True,
+                "no_correction": True,
+                "no_summary": False,
+                "summary_llm": "",
+            },
+        )
+        assert missing_sum_resp.status_code == 400, f"stage={stage}: {missing_sum_resp.text}"
+        assert "總結" in missing_sum_resp.json()["detail"]
 
     # mac 環境不通過時 from_audio 回 503
     mac_ok_flag["ok"] = False

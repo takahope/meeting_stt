@@ -21,11 +21,12 @@ import {
 import { formatDuration, formatFileSize } from '../../components/jobs/jobFormatters';
 import { stripFileExtension } from '../../components/oneclick/formatters';
 import { Button } from '../../components/ui/Button';
+import { KNOWN_DIARIZATIONS, KNOWN_ENGINES } from '../../lib/pipelineOptions';
 
 type JobInputMode = 'recording' | 'raw_asr';
 
-const ASR_ENGINE_OPTIONS = ['cohere', 'breeze', 'qwen3'] as const;
-const DIARIZATION_BACKEND_OPTIONS = ['nemotron3', 'pyannote-community-1'] as const;
+const ASR_ENGINE_OPTIONS = KNOWN_ENGINES;
+const DIARIZATION_BACKEND_OPTIONS = KNOWN_DIARIZATIONS;
 const SUPPORTED_AUDIO_EXTENSIONS = ['.m4a', '.mp3', '.mp4', '.wav'] as const;
 
 interface RawAsrPreview {
