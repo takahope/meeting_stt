@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, Lock, RotateCcw, Save } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
-import { useGlossaryStatsQuery } from '../../components/glossary/api';
+import { useGlossaryDomainsQuery } from '../../components/glossary/api';
 import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
 import { Badge } from '../../components/ui/Badge';
@@ -77,7 +77,7 @@ export function PipelineSettingsPage() {
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
   });
 
-  const statsQuery = useGlossaryStatsQuery();
+  const domainsQuery = useGlossaryDomainsQuery();
 
   const [form, setForm] = useState<PipelineFormState | null>(null);
   const [lastActiveDiarization, setLastActiveDiarization] = useState<string>('nemotron3');
@@ -263,7 +263,7 @@ export function PipelineSettingsPage() {
   const data = pipelineQuery.data;
   const providers = llmSettingsQuery.data?.providers ?? [];
   const privacy = llmSettingsQuery.data?.privacy ?? 'allow-cloud';
-  const availableDomains = statsQuery.data?.domains ?? [];
+  const availableDomains = (domainsQuery.data?.domains ?? []).map((d) => d.name);
   const isLocalOnly = privacy === 'local-only';
   const inheritedCorrectionLlm =
     llmSettingsQuery.data?.correction_llm || llmSettingsQuery.data?.llm || null;
@@ -519,7 +519,11 @@ export function PipelineSettingsPage() {
                   </select>
                 </label>
                 {data.domain == null ? (
-                  <p className="text-ui-xs text-text-muted">預設：不指定領域</p>
+                  <p className="text-ui-xs text-text-muted">
+                    {data.effective_domain
+                      ? `目前實際生效預設：${data.effective_domain}`
+                      : '預設：不指定領域'}
+                  </p>
                 ) : null}
               </div>
             </div>

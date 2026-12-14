@@ -4,7 +4,15 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
 import { getDraftStorageKey } from '../../../components/review/reviewUtils';
-import { makeGlossaryStats, makeJob, makePipelineSettings, makeSettingsLlm, makeSystemStatus } from '../../../test/factories';
+import {
+  makeGlossaryDomain,
+  makeGlossaryDomainsResponse,
+  makeGlossaryStats,
+  makeJob,
+  makePipelineSettings,
+  makeSettingsLlm,
+  makeSystemStatus,
+} from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
 
@@ -1195,6 +1203,92 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await waitFor(() => {
         expect((screen.getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('cohere');
       });
+    });
+
+    it('詞庫領域下拉同步顯示含空領域之最新領域清單，並支援「＋ 新增領域…」建立後自動選取送出', async () => {
+      const user = userEvent.setup();
+      let domains = [
+        makeGlossaryDomain({ name: '資安', is_default: true }),
+        makeGlossaryDomain({
+          name: '空領域專案',
+          term_count: 0,
+          active_term_count: 0,
+          alias_count: 0,
+          verified_alias_count: 0,
+          is_default: false,
+        }),
+      ];
+      let capturedDomain: FormDataEntryValue | null = null;
+
+      const originalFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input) === '/api/v1/recordings' && init?.method === 'POST' && init.body instanceof FormData) {
+          capturedDomain = init.body.get('domain');
+        }
+        return originalFetch(input, init);
+      });
+
+      server.use(
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(makeSystemStatus({ ready: 'green' })),
+        ),
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(makePipelineSettings({ domain: null, effective_domain: '資安' })),
+        ),
+        http.get('/api/v1/glossary/domains', () =>
+          HttpResponse.json(makeGlossaryDomainsResponse(domains)),
+        ),
+        http.post('/api/v1/glossary/domains', async ({ request }) => {
+          const body = (await request.json()) as Schemas['CreateGlossaryDomainRequest'];
+          const created = makeGlossaryDomain({
+            name: body.name,
+            description: body.description ?? '',
+            term_count: 0,
+            active_term_count: 0,
+            alias_count: 0,
+            verified_alias_count: 0,
+            is_default: false,
+          });
+          domains = [...domains, created];
+          return HttpResponse.json(created, { status: 201 });
+        }),
+        http.post('/api/v1/recordings', () =>
+          HttpResponse.json(
+            { job_id: 'job-newdom-1', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+            { status: 202 },
+          ),
+        ),
+        http.get('/api/v1/jobs/job-newdom-1', () =>
+          HttpResponse.json(
+            makeJob({ job_id: 'job-newdom-1', title: '法務錄音', job_status: 'queued', available_files: [] }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      const domainSelect = (await screen.findByLabelText('詞庫領域')) as HTMLSelectElement;
+      await waitFor(() => {
+        expect(Array.from(domainSelect.options).map((o) => o.value)).toContain('空領域專案');
+      });
+
+      // 選取「＋ 新增領域…」開啟 CreateDomainModal，選單不卡在 sentinel
+      await user.selectOptions(domainSelect, '__create_domain__');
+      expect(domainSelect.value).toBe('');
+
+      const dialog = await screen.findByRole('dialog', { name: '新增領域' });
+      await user.type(within(dialog).getByLabelText(/領域名稱/), '法務');
+      await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+
+      await waitFor(() => expect(domainSelect.value).toBe('法務'));
+
+      const fileInput = screen.getByLabelText('選擇錄音檔或 raw_asr.json 檔案') as HTMLInputElement;
+      await user.upload(fileInput, new File(['a'], 'legal.m4a', { type: 'audio/mp4' }));
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
+
+      expect(await screen.findByRole('heading', { name: '法務錄音' })).toBeInTheDocument();
+      fetchSpy.mockRestore();
+      expect(capturedDomain).toBe('法務');
     });
   });
 

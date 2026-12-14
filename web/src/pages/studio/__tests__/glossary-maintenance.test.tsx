@@ -39,8 +39,36 @@ function makeTerm(
   };
 }
 
-function setupGlossaryState(initialTerms: Schemas['GlossaryTermOut'][]) {
+function makeDomain(
+  overrides: Partial<Schemas['GlossaryDomainOut']> = {},
+): Schemas['GlossaryDomainOut'] {
+  return {
+    name: '資安',
+    description: '資訊安全詞庫',
+    term_count: 1,
+    active_term_count: 1,
+    alias_count: 1,
+    verified_alias_count: 1,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-12T00:00:00Z',
+    is_default: true,
+    ...overrides,
+  };
+}
+
+function setupGlossaryState(
+  initialTerms: Schemas['GlossaryTermOut'][],
+  initialDomains?: Schemas['GlossaryDomainOut'][],
+) {
   let terms = structuredClone(initialTerms);
+  let domainsState: Schemas['GlossaryDomainOut'][] = initialDomains
+    ? structuredClone(initialDomains)
+    : [
+        makeDomain({ name: '資安', description: '資訊安全詞庫', is_default: true }),
+        makeDomain({ name: '半導體', description: '晶圓與封測', is_default: false }),
+      ];
+  let defaultDomain = domainsState.find((d) => d.is_default)?.name ?? '資安';
+  let pipelineDomain: string | null = defaultDomain;
   let nextTermId = 100;
   let nextAliasId = 1000;
 
@@ -58,6 +86,13 @@ function setupGlossaryState(initialTerms: Schemas['GlossaryTermOut'][]) {
     unverifyCalls: Array<{ termId: number; body: Schemas['VerifyAliasRequest'] }>;
     deleteAliasIds: number[];
     statusPatches: Array<{ termId: number; body: Schemas['UpdateTermStatusRequest'] }>;
+    createDomainBodies: Schemas['CreateGlossaryDomainRequest'][];
+    updateDomainCalls: Array<{ name: string; body: Schemas['UpdateGlossaryDomainRequest'] }>;
+    deleteDomainCalls: Array<{
+      name: string;
+      mode: string | null;
+      targetDomain: string | null;
+    }>;
   } = {
     listQueries: [],
     createTermBodies: [],
@@ -66,9 +101,120 @@ function setupGlossaryState(initialTerms: Schemas['GlossaryTermOut'][]) {
     unverifyCalls: [],
     deleteAliasIds: [],
     statusPatches: [],
+    createDomainBodies: [],
+    updateDomainCalls: [],
+    deleteDomainCalls: [],
   };
 
   server.use(
+    http.get('/api/v1/glossary/domains', () => {
+      const computed = domainsState.map((d) => {
+        const domainTerms = terms.filter((t) => t.domain_tag === d.name);
+        return {
+          ...d,
+          term_count: domainTerms.length,
+          active_term_count: domainTerms.filter((t) => t.status === 'active').length,
+          alias_count: domainTerms.reduce((acc, t) => acc + t.aliases.length, 0),
+          verified_alias_count: domainTerms.reduce(
+            (acc, t) => acc + t.aliases.filter((a) => a.is_verified).length,
+            0,
+          ),
+          is_default: d.name === defaultDomain,
+        };
+      });
+      return HttpResponse.json({
+        domains: computed,
+        default_domain: defaultDomain,
+        total: computed.length,
+      } satisfies Schemas['GlossaryDomainsResponse']);
+    }),
+
+    http.post('/api/v1/glossary/domains', async ({ request }) => {
+      const body = (await request.json()) as Schemas['CreateGlossaryDomainRequest'];
+      recordedRequests.createDomainBodies.push(body);
+      const name = body.name.trim();
+      if (domainsState.some((d) => d.name === name)) {
+        return HttpResponse.json({ detail: `領域「${name}」已存在` }, { status: 409 });
+      }
+      const created = makeDomain({
+        name,
+        description: body.description ?? '',
+        term_count: 0,
+        active_term_count: 0,
+        alias_count: 0,
+        verified_alias_count: 0,
+        is_default: name === defaultDomain,
+      });
+      domainsState = [...domainsState, created];
+      return HttpResponse.json(created, { status: 201 });
+    }),
+
+    http.patch('/api/v1/glossary/domains/:name', async ({ params, request }) => {
+      const rawName = decodeURIComponent(String(params.name));
+      const body = (await request.json()) as Schemas['UpdateGlossaryDomainRequest'];
+      recordedRequests.updateDomainCalls.push({ name: rawName, body });
+      const target = domainsState.find((d) => d.name === rawName);
+      if (!target) {
+        return HttpResponse.json({ detail: `領域「${rawName}」不存在` }, { status: 404 });
+      }
+      const nextName = body.new_name !== undefined && body.new_name !== null ? body.new_name.trim() : rawName;
+      if (nextName !== rawName && domainsState.some((d) => d.name === nextName)) {
+        return HttpResponse.json({ detail: `目標領域「${nextName}」已存在` }, { status: 409 });
+      }
+      const nextDesc =
+        body.description !== undefined && body.description !== null ? body.description : target.description;
+      if (nextName !== rawName) {
+        terms = terms.map((t) => (t.domain_tag === rawName ? { ...t, domain_tag: nextName } : t));
+        if (defaultDomain === rawName) defaultDomain = nextName;
+        if (pipelineDomain === rawName) pipelineDomain = nextName;
+      }
+      const updated: Schemas['GlossaryDomainOut'] = {
+        ...target,
+        name: nextName,
+        description: nextDesc,
+        is_default: nextName === defaultDomain,
+      };
+      domainsState = domainsState.map((d) => (d.name === rawName ? updated : d));
+      return HttpResponse.json(updated);
+    }),
+
+    http.delete('/api/v1/glossary/domains/:name', ({ params, request }) => {
+      const rawName = decodeURIComponent(String(params.name));
+      const url = new URL(request.url);
+      const mode = (url.searchParams.get('mode') ?? 'delete_terms') as 'delete_terms' | 'migrate';
+      const targetDomain = url.searchParams.get('target_domain');
+      recordedRequests.deleteDomainCalls.push({ name: rawName, mode, targetDomain });
+
+      const target = domainsState.find((d) => d.name === rawName);
+      if (!target) {
+        return HttpResponse.json({ detail: `領域「${rawName}」不存在` }, { status: 404 });
+      }
+      const affectedTerms = terms.filter((t) => t.domain_tag === rawName);
+      const affectedAliases = affectedTerms.reduce((acc, t) => acc + t.aliases.length, 0);
+
+      if (mode === 'migrate') {
+        if (!targetDomain || !domainsState.some((d) => d.name === targetDomain)) {
+          return HttpResponse.json({ detail: '目標領域不存在' }, { status: 404 });
+        }
+        terms = terms.map((t) => (t.domain_tag === rawName ? { ...t, domain_tag: targetDomain } : t));
+        if (defaultDomain === rawName) defaultDomain = targetDomain;
+        if (pipelineDomain === rawName) pipelineDomain = targetDomain;
+      } else {
+        terms = terms.filter((t) => t.domain_tag !== rawName);
+        if (pipelineDomain === rawName) pipelineDomain = null;
+        if (defaultDomain === rawName) defaultDomain = '資安';
+      }
+      domainsState = domainsState.filter((d) => d.name !== rawName);
+      return HttpResponse.json({
+        deleted: true,
+        name: rawName,
+        mode,
+        target_domain: mode === 'migrate' ? targetDomain : null,
+        affected_terms: affectedTerms.length,
+        affected_aliases: affectedAliases,
+      } satisfies Schemas['DeleteGlossaryDomainResponse']);
+    }),
+
     http.get('/api/v1/glossary/stats', () => {
       const stats: Schemas['GlossaryStatsResponse'] = {
         total_terms: terms.length,
@@ -79,7 +225,7 @@ function setupGlossaryState(initialTerms: Schemas['GlossaryTermOut'][]) {
           (acc, t) => acc + t.aliases.filter((a) => a.is_verified).length,
           0,
         ),
-        domains: ['資安', '半導體'],
+        domains: domainsState.map((d) => d.name),
       };
       return HttpResponse.json(stats);
     }),
@@ -748,5 +894,289 @@ describe('Ticket 36 詞庫與維護', () => {
 
     expect(await screen.findByText('沒有符合條件的誤聽別名')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /確認撤銷/ })).toBeDisabled();
+  });
+});
+
+describe('Ticket 58 領域生命週期管理與對話框連動', () => {
+  it('支援 ?tab=domains 與切換領域管理分頁，顯示預設徽章與統計，並可新增空領域與驗證名稱（含 409 重複錯誤）', async () => {
+    const user = userEvent.setup();
+    const recorded = setupGlossaryState(
+      [
+        makeTerm({
+          id: 1,
+          canonical_term: '零信任架構',
+          domain_tag: '資安',
+          status: 'active',
+          aliases: [
+            makeAlias({ id: 11, is_verified: true }),
+            makeAlias({ id: 12, alias_text: '靈信任', is_verified: false }),
+          ],
+        }),
+      ],
+      [
+        makeDomain({ name: '資安', description: '資訊安全詞庫', is_default: true }),
+        makeDomain({ name: '空領域範例', description: '尚未填入詞條', is_default: false }),
+      ],
+    );
+
+    renderAppAt(['/studio/glossary']);
+    expect(await screen.findByText('零信任架構')).toBeInTheDocument();
+
+    // 切換至「領域管理」分頁
+    const domainTab = screen.getByRole('tab', { name: /領域管理/ });
+    await user.click(domainTab);
+    expect(domainTab).toHaveAttribute('aria-selected', 'true');
+
+    const table = await screen.findByRole('table', { name: '領域管理列表' });
+    const secRow = within(table).getByText('資安').closest('tr')!;
+    expect(within(secRow).getByText('目前預設')).toBeInTheDocument();
+    expect(within(secRow).getByText('資訊安全詞庫')).toBeInTheDocument();
+    expect(within(secRow).getByText('1 / 1')).toBeInTheDocument();
+    expect(within(secRow).getByText('1 / 2')).toBeInTheDocument();
+
+    const emptyRow = within(table).getByText('空領域範例').closest('tr')!;
+    expect(within(emptyRow).getByText('尚未填入詞條')).toBeInTheDocument();
+    expect(within(emptyRow).getAllByText('0 / 0')).toHaveLength(2);
+
+    // 開啟新增領域對話框並測試前端驗證
+    await user.click(screen.getByRole('button', { name: /新增領域/ }));
+    const dialog = await screen.findByRole('dialog', { name: '新增領域' });
+
+    // 空白名稱驗證
+    await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('請輸入領域名稱');
+    expect(recorded.createDomainBodies).toHaveLength(0);
+
+    // 超過 64 字元驗證
+    const nameInput = within(dialog).getByLabelText(/領域名稱/);
+    await user.type(nameInput, 'a'.repeat(65));
+    await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('64');
+    expect(recorded.createDomainBodies).toHaveLength(0);
+
+    // 撞名 409 錯誤顯示於對話框內且不關閉對話框
+    await user.clear(nameInput);
+    await user.type(nameInput, '資安');
+    await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('領域「資安」已存在');
+    expect(screen.getByRole('dialog', { name: '新增領域' })).toBeInTheDocument();
+
+    // 建立全新空領域
+    await user.clear(nameInput);
+    await user.type(nameInput, ' 法務合規 ');
+    await user.type(within(dialog).getByLabelText(/領域說明/), '法規遵循會議');
+    await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+
+    await waitFor(() => {
+      expect(recorded.createDomainBodies).toContainEqual({
+        name: '法務合規',
+        description: '法規遵循會議',
+      });
+    });
+    expect(await within(table).findByText('法務合規')).toBeInTheDocument();
+    expect(within(table).getByText('法規遵循會議')).toBeInTheDocument();
+  });
+
+  it('編輯領域支援改名與修改說明、阻擋與既有領域撞名（409），改名預設領域同步更新目前預設標示', async () => {
+    const user = userEvent.setup();
+    const recorded = setupGlossaryState(
+      [makeTerm({ id: 1, canonical_term: '零信任', domain_tag: '資安/雲端' })],
+      [
+        makeDomain({ name: '資安/雲端', description: '原始說明', is_default: true }),
+        makeDomain({ name: '半導體', description: '晶圓', is_default: false }),
+      ],
+    );
+
+    renderAppAt(['/studio/glossary?tab=domains']);
+
+    const table = await screen.findByRole('table', { name: '領域管理列表' });
+    await user.click(within(table).getByRole('button', { name: '編輯領域 資安/雲端' }));
+
+    const dialog = await screen.findByRole('dialog', { name: /編輯領域「資安\/雲端」/ });
+    const nameInput = within(dialog).getByLabelText(/領域名稱/);
+    const descInput = within(dialog).getByLabelText(/領域說明/);
+
+    // 嘗試改名為已存在的「半導體」→ 後端回 409 顯示錯誤不關閉
+    await user.clear(nameInput);
+    await user.type(nameInput, '半導體');
+    await user.click(within(dialog).getByRole('button', { name: '儲存變更' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('目標領域「半導體」已存在');
+    expect(screen.getByRole('dialog', { name: /編輯領域/ })).toBeInTheDocument();
+
+    // 改名為「企業資安」並更新說明
+    await user.clear(nameInput);
+    await user.type(nameInput, '企業資安');
+    await user.clear(descInput);
+    await user.type(descInput, '更新後說明');
+    await user.click(within(dialog).getByRole('button', { name: '儲存變更' }));
+
+    await waitFor(() => {
+      expect(recorded.updateDomainCalls).toContainEqual({
+        name: '資安/雲端',
+        body: { new_name: '企業資安', description: '更新後說明' },
+      });
+    });
+
+    const renamedRow = (await within(table).findByText('企業資安')).closest('tr')!;
+    expect(within(renamedRow).getByText('目前預設')).toBeInTheDocument();
+    expect(within(renamedRow).getByText('更新後說明')).toBeInTheDocument();
+    expect(within(table).queryByText('資安/雲端')).not.toBeInTheDocument();
+  });
+
+  it('刪除領域依空領域／可轉移／無可轉移領域呈現對應確認選項，並清楚顯示 409 進行中任務錯誤', async () => {
+    const user = userEvent.setup();
+    let blockDeleteDomain: string | null = '資安';
+
+    const recorded = setupGlossaryState(
+      [
+        makeTerm({
+          id: 1,
+          canonical_term: '零信任架構',
+          domain_tag: '資安',
+          aliases: [makeAlias({ id: 11 }), makeAlias({ id: 12, alias_text: '靈信任', is_verified: false })],
+        }),
+        makeTerm({
+          id: 2,
+          canonical_term: 'EUV 微影',
+          domain_tag: '半導體',
+          aliases: [makeAlias({ id: 13, alias_text: '一優微', is_verified: false })],
+        }),
+      ],
+      [
+        makeDomain({ name: '資安', is_default: true }),
+        makeDomain({ name: '半導體', is_default: false }),
+        makeDomain({ name: '待清除空領域', description: '空領域', is_default: false }),
+      ],
+    );
+
+    // 攔截 DELETE：先模擬「資安」因進行中任務回 409，解除後才放行
+    server.use(
+      http.delete('/api/v1/glossary/domains/:name', ({ params }) => {
+        const rawName = decodeURIComponent(String(params.name));
+        if (blockDeleteDomain === rawName) {
+          return HttpResponse.json(
+            { detail: `領域「${rawName}」尚有 2 個進行中任務，請待任務結束後再刪除` },
+            { status: 409 },
+          );
+        }
+        return undefined; // fall through to setupGlossaryState handler
+      }),
+    );
+
+    renderAppAt(['/studio/glossary?tab=domains']);
+    const table = await screen.findByRole('table', { name: '領域管理列表' });
+
+    // 1) 刪除空領域「待清除空領域」：直接確認，不出現轉移選項
+    await user.click(within(table).getByRole('button', { name: '刪除領域 待清除空領域' }));
+    const emptyDialog = await screen.findByRole('dialog', { name: /確認刪除領域「待清除空領域」/ });
+    expect(within(emptyDialog).queryByLabelText(/轉移目標領域/)).not.toBeInTheDocument();
+    await user.click(within(emptyDialog).getByRole('button', { name: '確認刪除' }));
+
+    await waitFor(() => {
+      expect(recorded.deleteDomainCalls).toContainEqual({
+        name: '待清除空領域',
+        mode: 'delete_terms',
+        targetDomain: null,
+      });
+    });
+    await waitFor(() => {
+      expect(within(table).queryByText('待清除空領域')).not.toBeInTheDocument();
+    });
+
+    // 2) 刪除含詞條領域「資安」：先遇 409 顯示錯誤不關閉；解除阻擋後可切換「一併刪除」再切回「轉移」至「半導體」
+    await user.click(within(table).getByRole('button', { name: '刪除領域 資安' }));
+    const migrateDialog = await screen.findByRole('dialog', { name: /確認刪除領域「資安」/ });
+    expect(within(migrateDialog).getByText(/1 筆標準詞/)).toBeInTheDocument();
+    expect(within(migrateDialog).getByText(/2 筆誤聽別名/)).toBeInTheDocument();
+
+    const targetSelect = within(migrateDialog).getByLabelText(/轉移目標領域/) as HTMLSelectElement;
+    // 目標下拉不得包含自身「資安」
+    expect(Array.from(targetSelect.options).map((o) => o.value)).toEqual(['半導體']);
+
+    // 切換為一併刪除選項後切回轉移
+    await user.click(within(migrateDialog).getByRole('radio', { name: /連同標準詞與所有誤聽別名一併刪除/ }));
+    expect(within(migrateDialog).queryByLabelText(/轉移目標領域/)).not.toBeInTheDocument();
+    await user.click(within(migrateDialog).getByRole('radio', { name: /將標準詞轉移至其他領域/ }));
+    expect(within(migrateDialog).getByLabelText(/轉移目標領域/)).toBeInTheDocument();
+
+    await user.click(within(migrateDialog).getByRole('button', { name: '確認刪除' }));
+    expect(await within(migrateDialog).findByRole('alert')).toHaveTextContent('尚有 2 個進行中任務');
+    expect(screen.getByRole('dialog', { name: /確認刪除領域「資安」/ })).toBeInTheDocument();
+
+    blockDeleteDomain = null;
+    await user.click(within(migrateDialog).getByRole('button', { name: '確認刪除' }));
+
+    await waitFor(() => {
+      expect(recorded.deleteDomainCalls).toContainEqual({
+        name: '資安',
+        mode: 'migrate',
+        targetDomain: '半導體',
+      });
+    });
+    await waitFor(() => {
+      expect(within(table).queryByText('資安')).not.toBeInTheDocument();
+    });
+
+    // 3) 僅剩最後一個含詞條領域「半導體」：無其他領域可轉移，僅提供一併刪除並說明
+    await user.click(within(table).getByRole('button', { name: '刪除領域 半導體' }));
+    const lastDialog = await screen.findByRole('dialog', { name: /確認刪除領域「半導體」/ });
+    expect(within(lastDialog).queryByLabelText(/轉移目標領域/)).not.toBeInTheDocument();
+    expect(within(lastDialog).getByText(/沒有其他可轉移的目標領域/)).toBeInTheDocument();
+
+    await user.click(within(lastDialog).getByRole('button', { name: '確認刪除' }));
+    await waitFor(() => {
+      expect(recorded.deleteDomainCalls).toContainEqual({
+        name: '半導體',
+        mode: 'delete_terms',
+        targetDomain: null,
+      });
+    });
+    expect(await screen.findByText('尚未建立任何領域')).toBeInTheDocument();
+  });
+
+  it('新增標準詞對話框從最新領域清單選取（含空領域），並支援「＋ 新增領域…」建立後自動選取填入', async () => {
+    const user = userEvent.setup();
+    const recorded = setupGlossaryState(
+      [makeTerm({ id: 1, canonical_term: '零信任', domain_tag: '資安' })],
+      [
+        makeDomain({ name: '資安', is_default: true }),
+        makeDomain({ name: '空領域測試', description: '尚無標準詞', is_default: false }),
+      ],
+    );
+
+    renderAppAt(['/studio/glossary']);
+    expect(await screen.findByText('零信任')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '新增標準詞' }));
+    const termDialog = await screen.findByRole('dialog', { name: '新增標準詞' });
+
+    const domainSelect = within(termDialog).getByLabelText('領域') as HTMLSelectElement;
+    expect(Array.from(domainSelect.options).map((o) => o.textContent)).toContain('空領域測試');
+
+    // 選擇「＋ 新增領域…」開啟 CreateDomainModal，同時選單不卡在動作 sentinel 值
+    await user.selectOptions(domainSelect, '__create_domain__');
+    expect(domainSelect.value).toBe('');
+
+    const domainDialog = await screen.findByRole('dialog', { name: '新增領域' });
+    await user.type(within(domainDialog).getByLabelText(/領域名稱/), '合規稽核');
+    await user.click(within(domainDialog).getByRole('button', { name: '建立領域' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '新增領域' })).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(domainSelect.value).toBe('合規稽核');
+    });
+
+    await user.type(within(termDialog).getByLabelText(/標準詞/), '個資盤點');
+    await user.click(within(termDialog).getByRole('button', { name: '建立標準詞' }));
+
+    await waitFor(() => {
+      expect(recorded.createTermBodies).toHaveLength(1);
+    });
+    expect(recorded.createTermBodies[0]).toMatchObject({
+      canonical_term: '個資盤點',
+      domain: '合規稽核',
+    });
   });
 });

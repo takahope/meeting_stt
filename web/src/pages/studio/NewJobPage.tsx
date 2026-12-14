@@ -12,6 +12,11 @@ import {
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, type Schemas } from '../../api/client';
+import { CreateDomainModal } from '../../components/glossary/CreateDomainModal';
+import {
+  CREATE_DOMAIN_OPTION_VALUE,
+  useGlossaryDomainsQuery,
+} from '../../components/glossary/api';
 import { formatDuration, formatFileSize } from '../../components/jobs/jobFormatters';
 import { stripFileExtension } from '../../components/oneclick/formatters';
 import { Button } from '../../components/ui/Button';
@@ -103,6 +108,7 @@ export function NewJobPage() {
 
   const [language, setLanguage] = useState('zh');
   const [domain, setDomain] = useState('');
+  const [createDomainOpen, setCreateDomainOpen] = useState(false);
   const [correctionLlm, setCorrectionLlm] = useState('');
   const [summaryLlm, setSummaryLlm] = useState('');
   const [noCorrection, setNoCorrection] = useState(false);
@@ -129,10 +135,7 @@ export function NewJobPage() {
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
   });
 
-  const statsQuery = useQuery({
-    queryKey: ['glossary', 'stats'],
-    queryFn: () => apiRequest<Schemas['GlossaryStatsResponse']>('/api/v1/glossary/stats'),
-  });
+  const domainsQuery = useGlossaryDomainsQuery();
 
   const isRed = statusQuery.data?.ready === 'red';
   const redReasons = statusQuery.data?.reasons ?? [];
@@ -261,10 +264,11 @@ export function NewJobPage() {
   }, [effectiveLocalOnly, cloudProfileSet, correctionLlm, summaryLlm]);
 
   const domainOptions = useMemo(() => {
-    const opts = new Set<string>(statsQuery.data?.domains ?? []);
+    const names = (domainsQuery.data?.domains ?? []).map((d) => d.name);
+    const opts = new Set<string>(names);
     if (domain) opts.add(domain);
-    return Array.from(opts).sort();
-  }, [statsQuery.data?.domains, domain]);
+    return Array.from(opts);
+  }, [domainsQuery.data, domain]);
 
   const diarizationBackendOptions = useMemo(() => {
     const opts: string[] = [...DIARIZATION_BACKEND_OPTIONS];
@@ -505,7 +509,8 @@ export function NewJobPage() {
   const submitDisabled = createJobMutation.isPending || (mode === 'recording' && isRed);
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col min-h-full">
+    <>
+      <form onSubmit={handleSubmit} className="flex flex-col min-h-full">
       <header className="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5">
           <Link
@@ -1036,17 +1041,27 @@ export function NewJobPage() {
                     aria-label="詞庫領域"
                     value={domain}
                     onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === CREATE_DOMAIN_OPTION_VALUE) {
+                        setCreateDomainOpen(true);
+                        return;
+                      }
                       touchedRef.current.add('domain');
-                      setDomain(e.target.value);
+                      setDomain(val);
                     }}
                     className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
                   >
-                    <option value="">（不指定）</option>
+                    <option value="">
+                      {pipelineQuery.data?.effective_domain
+                        ? `（跟隨預設：${pipelineQuery.data.effective_domain}）`
+                        : '（不指定）'}
+                    </option>
                     {domainOptions.map((d) => (
                       <option key={d} value={d}>
                         {d}
                       </option>
                     ))}
+                    <option value={CREATE_DOMAIN_OPTION_VALUE}>＋ 新增領域…</option>
                   </select>
                 </label>
               </div>
@@ -1224,5 +1239,15 @@ export function NewJobPage() {
         </div>
       </div>
     </form>
+
+    <CreateDomainModal
+      open={createDomainOpen}
+      onClose={() => setCreateDomainOpen(false)}
+      onCreated={(createdName) => {
+        touchedRef.current.add('domain');
+        setDomain(createdName);
+      }}
+    />
+    </>
   );
 }

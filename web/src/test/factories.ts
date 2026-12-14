@@ -102,6 +102,47 @@ export function makeSystemStatus(
   };
 }
 
+export function makeGlossaryDomain(
+  overrides: Partial<Schemas['GlossaryDomainOut']> = {},
+): Schemas['GlossaryDomainOut'] {
+  return {
+    name: '資安',
+    description: '資訊安全與合規詞庫',
+    term_count: 80,
+    active_term_count: 72,
+    alias_count: 200,
+    verified_alias_count: 180,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-12T00:00:00Z',
+    is_default: true,
+    ...overrides,
+  };
+}
+
+export function makeGlossaryDomainsResponse(
+  domains: Schemas['GlossaryDomainOut'][] = [
+    makeGlossaryDomain({ name: '資安', is_default: true }),
+    makeGlossaryDomain({
+      name: '半導體',
+      description: '晶圓製造與封測術語',
+      term_count: 48,
+      active_term_count: 40,
+      alias_count: 140,
+      verified_alias_count: 115,
+      is_default: false,
+    }),
+  ],
+  overrides: Partial<Schemas['GlossaryDomainsResponse']> = {},
+): Schemas['GlossaryDomainsResponse'] {
+  const defaultDom = domains.find((d) => d.is_default)?.name ?? domains[0]?.name ?? '資安';
+  return {
+    domains,
+    default_domain: defaultDom,
+    total: domains.length,
+    ...overrides,
+  };
+}
+
 export function makeGlossaryStats(
   overrides: Partial<Schemas['GlossaryStatsResponse']> = {},
 ): Schemas['GlossaryStatsResponse'] {
@@ -178,6 +219,7 @@ export function makePipelineSettings(
     effective_diarization: 'nemotron3',
     effective_engine_concurrency: 3,
     effective_language: 'zh',
+    effective_domain: '資安',
     effective_no_summary: false,
     effective_no_correction: false,
     effective_docx: true,
