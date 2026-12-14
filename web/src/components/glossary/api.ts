@@ -73,6 +73,9 @@ export function validateDomainName(
   if (CONTROL_CHAR_RE.test(raw)) {
     return { valid: false, error: '領域名稱不可包含控制字元' };
   }
+  if (raw.includes('/') || raw.includes('\\')) {
+    return { valid: false, error: '領域名稱不可包含斜線（/ 或 \\）' };
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     return { valid: false, error: '請輸入領域名稱' };

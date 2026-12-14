@@ -1643,4 +1643,61 @@ describe('Ticket 58 一鍵首頁領域選擇與快捷新增', () => {
     await user.click(screen.getByRole('button', { name: '開始處理' }));
     await waitFor(() => expect(sentDomains).toEqual(['法務', '法務']));
   });
+
+  it('effective_domain 不在 glossary_domains 清單中時仍保留預設值，不被其他領域覆寫且可選送出', async () => {
+    const user = userEvent.setup();
+    const sentDomains: Array<FormDataEntryValue | null> = [];
+
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/recordings') && init?.body instanceof FormData) {
+        sentDomains.push(init.body.get('domain'));
+      }
+      return originalFetch(input, init);
+    });
+
+    server.use(
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(
+          makePipelineSettings({
+            domain: null,
+            effective_domain: '資安',
+          }),
+        ),
+      ),
+      http.get('/api/v1/glossary/domains', () =>
+        HttpResponse.json(
+          makeGlossaryDomainsResponse([makeGlossaryDomain({ name: '醫療', is_default: false })], {
+            default_domain: '資安',
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () =>
+        HttpResponse.json(
+          { job_id: 'job-keep-eff', job_status: 'queued' } satisfies Schemas['CreateJobAcceptedResponse'],
+          { status: 202 },
+        ),
+      ),
+    );
+
+    renderAppAt(['/']);
+    await screen.findByText('可以開始');
+
+    await user.upload(screen.getByLabelText('選擇錄音檔案'), [
+      new File(['a'], 'keep1.m4a', { type: 'audio/mp4' }),
+      new File(['b'], 'keep2.m4a', { type: 'audio/mp4' }),
+    ]);
+
+    const domainSelect = screen.getByLabelText('領域（預設詞庫）') as HTMLSelectElement;
+    await waitFor(() => {
+      expect(Array.from(domainSelect.options).map((o) => o.value)).toContain('醫療');
+    });
+    expect(domainSelect.value).toBe('資安');
+    expect(Array.from(domainSelect.options).map((o) => o.value)).toContain('資安');
+
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(sentDomains).toEqual(['資安', '資安']));
+  });
 });

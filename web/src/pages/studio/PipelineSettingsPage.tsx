@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, Lock, RotateCcw, Save } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
-import { useGlossaryDomainsQuery } from '../../components/glossary/api';
+import {
+  useGlossaryDomainsQuery,
+  useGlossaryStatsQuery,
+} from '../../components/glossary/api';
 import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
 import { Badge } from '../../components/ui/Badge';
@@ -78,6 +81,7 @@ export function PipelineSettingsPage() {
   });
 
   const domainsQuery = useGlossaryDomainsQuery();
+  const statsQuery = useGlossaryStatsQuery();
 
   const [form, setForm] = useState<PipelineFormState | null>(null);
   const [lastActiveDiarization, setLastActiveDiarization] = useState<string>('nemotron3');
@@ -263,7 +267,12 @@ export function PipelineSettingsPage() {
   const data = pipelineQuery.data;
   const providers = llmSettingsQuery.data?.providers ?? [];
   const privacy = llmSettingsQuery.data?.privacy ?? 'allow-cloud';
-  const availableDomains = (domainsQuery.data?.domains ?? []).map((d) => d.name);
+  const availableDomains = Array.from(
+    new Set([
+      ...(domainsQuery.data?.domains ?? []).map((d) => d.name),
+      ...(statsQuery.data?.domains ?? []),
+    ]),
+  );
   const isLocalOnly = privacy === 'local-only';
   const inheritedCorrectionLlm =
     llmSettingsQuery.data?.correction_llm || llmSettingsQuery.data?.llm || null;

@@ -954,6 +954,15 @@ describe('Ticket 58 領域生命週期管理與對話框連動', () => {
     expect(within(dialog).getByRole('alert')).toHaveTextContent('64');
     expect(recorded.createDomainBodies).toHaveLength(0);
 
+    // 禁止 / 與 \ 斜線驗證
+    for (const slashName of ['資安/雲端', '資安\\雲端']) {
+      await user.clear(nameInput);
+      await user.type(nameInput, slashName);
+      await user.click(within(dialog).getByRole('button', { name: '建立領域' }));
+      expect(within(dialog).getByRole('alert')).toHaveTextContent('斜線');
+      expect(recorded.createDomainBodies).toHaveLength(0);
+    }
+
     // 撞名 409 錯誤顯示於對話框內且不關閉對話框
     await user.clear(nameInput);
     await user.type(nameInput, '資安');
@@ -980,9 +989,9 @@ describe('Ticket 58 領域生命週期管理與對話框連動', () => {
   it('編輯領域支援改名與修改說明、阻擋與既有領域撞名（409），改名預設領域同步更新目前預設標示', async () => {
     const user = userEvent.setup();
     const recorded = setupGlossaryState(
-      [makeTerm({ id: 1, canonical_term: '零信任', domain_tag: '資安/雲端' })],
+      [makeTerm({ id: 1, canonical_term: '零信任', domain_tag: '資安-雲端' })],
       [
-        makeDomain({ name: '資安/雲端', description: '原始說明', is_default: true }),
+        makeDomain({ name: '資安-雲端', description: '原始說明', is_default: true }),
         makeDomain({ name: '半導體', description: '晶圓', is_default: false }),
       ],
     );
@@ -990,9 +999,9 @@ describe('Ticket 58 領域生命週期管理與對話框連動', () => {
     renderAppAt(['/studio/glossary?tab=domains']);
 
     const table = await screen.findByRole('table', { name: '領域管理列表' });
-    await user.click(within(table).getByRole('button', { name: '編輯領域 資安/雲端' }));
+    await user.click(within(table).getByRole('button', { name: '編輯領域 資安-雲端' }));
 
-    const dialog = await screen.findByRole('dialog', { name: /編輯領域「資安\/雲端」/ });
+    const dialog = await screen.findByRole('dialog', { name: /編輯領域「資安-雲端」/ });
     const nameInput = within(dialog).getByLabelText(/領域名稱/);
     const descInput = within(dialog).getByLabelText(/領域說明/);
 
@@ -1012,7 +1021,7 @@ describe('Ticket 58 領域生命週期管理與對話框連動', () => {
 
     await waitFor(() => {
       expect(recorded.updateDomainCalls).toContainEqual({
-        name: '資安/雲端',
+        name: '資安-雲端',
         body: { new_name: '企業資安', description: '更新後說明' },
       });
     });
@@ -1020,7 +1029,7 @@ describe('Ticket 58 領域生命週期管理與對話框連動', () => {
     const renamedRow = (await within(table).findByText('企業資安')).closest('tr')!;
     expect(within(renamedRow).getByText('目前預設')).toBeInTheDocument();
     expect(within(renamedRow).getByText('更新後說明')).toBeInTheDocument();
-    expect(within(table).queryByText('資安/雲端')).not.toBeInTheDocument();
+    expect(within(table).queryByText('資安-雲端')).not.toBeInTheDocument();
   });
 
   it('刪除領域依空領域／可轉移／無可轉移領域呈現對應確認選項，並清楚顯示 409 進行中任務錯誤', async () => {

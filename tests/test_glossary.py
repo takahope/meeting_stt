@@ -907,6 +907,10 @@ class TestDomainNameValidationAndRepoCrud:
             "資安\t測試",
             "資安\x00",
             "資安\x7f",
+            "資安/雲端",
+            "資安\\雲端",
+            "/",
+            "\\",
         ],
     )
     def test_validate_domain_name_rejects_invalid_names(self, bad: str):
@@ -914,6 +918,20 @@ class TestDomainNameValidationAndRepoCrud:
 
         with pytest.raises(ValueError):
             validate_domain_name(bad)
+
+    def test_glossary_repo_abc_enforces_abstract_methods(self):
+        """GlossaryRepo ABC 須完整要求 create_domain 與 close 等抽象方法。"""
+        from pipeline.glossary.repo import GlossaryRepo
+
+        assert {"create_domain", "close", "list_domains", "get_domain", "update_domain", "delete_domain"}.issubset(
+            GlossaryRepo.__abstractmethods__
+        )
+
+        class _PartialRepo(GlossaryRepo):
+            pass
+
+        with pytest.raises(TypeError):
+            _PartialRepo()
 
     def test_create_get_list_domains_counts_without_join_multiplication(self, sqlite_glossary_repo):
         """list_domains 與 get_domain 應正確統計標準詞、啟用數與別名數（無多表 JOIN 膨脹）。"""

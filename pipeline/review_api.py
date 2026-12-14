@@ -3179,15 +3179,16 @@ def create_app(
             open_job_repo,
         )
 
-        if body.new_name is not None and body.new_name == name and body.description is None:
-            raise HTTPException(
-                status_code=400,
-                detail="新領域名稱與原名稱相同，請至少提供一項有效變更",
-            )
-
         cfg = _resolve_config()
         g_repo = _open_glossary_repo_or_error(cfg)
         try:
+            if g_repo.get_domain(name) is None:
+                raise HTTPException(status_code=404, detail=f"找不到領域：{name}")
+            if body.new_name is not None and body.new_name == name and body.description is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="新領域名稱與原名稱相同，請至少提供一項有效變更",
+                )
             updated = g_repo.update_domain(
                 name,
                 new_name=body.new_name,
@@ -3234,7 +3235,6 @@ def create_app(
         from pipeline.glossary.repo import (  # noqa: PLC0415
             DomainNotFoundError,
             open_job_repo,
-            validate_domain_name,
         )
 
         cfg = _resolve_config()
@@ -3252,30 +3252,16 @@ def create_app(
                     detail=f"領域「{name}」尚有 {active_count} 筆進行中任務，請待任務完成後再刪除",
                 )
 
-            cleaned_target: str | None = None
-            if mode == "migrate":
-                if not target_domain or not target_domain.strip():
-                    raise HTTPException(
-                        status_code=400,
-                        detail="migrate 模式須指定目標領域 target_domain",
-                    )
-                try:
-                    cleaned_target = validate_domain_name(target_domain)
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-                if cleaned_target == name:
-                    raise HTTPException(status_code=400, detail="目標領域不可與來源領域相同")
-                if g_repo.get_domain(cleaned_target) is None:
-                    raise HTTPException(
-                        status_code=404, detail=f"目標領域不存在：{cleaned_target}"
-                    )
-
             try:
-                g_repo.delete_domain(name, mode=mode, target_domain=cleaned_target)
+                g_repo.delete_domain(name, mode=mode, target_domain=target_domain)
             except DomainNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            cleaned_target = (
+                target_domain.strip() if mode == "migrate" and target_domain is not None else None
+            )
 
             if mode == "migrate":
                 assert cleaned_target is not None
@@ -3665,23 +3651,43 @@ def create_app(
             tmp_p.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"設定檔寫入失敗：{exc}") from exc
 
-    def _sync_domain_in_config(old_name: str, new_name: str | None) -> bool:
-        """在設定鎖保護下，同步更新或清除 config.toml 頂層 domain 與 [pipeline].domain。"""
+    def _atomic_config_write(
+        update_fn: "Callable[[dict[str, Any]], dict[str, Any] | None]",
+        *,
+        require_existing: bool = False,
+    ) -> bool:
+        """原子讀合並寫設定檔；現有設定無法解析時拋出 HTTPException 409。
+
+        :param update_fn: 接受現有資料 dict，回傳合並後的新 dict；回傳 None 表示無須寫入。
+        :param require_existing: 若為 True 且設定檔不存在，直接回傳 False 不建檔。
+        """
         import tomllib as _tomllib  # noqa: PLC0415
 
         write_path = _effective_config_write_path()
         with _config_lock:
-            if not write_path.is_file():
+            existing_data: dict[str, Any] = {}
+            if write_path.is_file():
+                try:
+                    with open(write_path, "rb") as f:
+                        existing_data = _tomllib.load(f)
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
+                    ) from exc
+            elif require_existing:
                 return False
-            try:
-                with open(write_path, "rb") as f:
-                    existing_data = _tomllib.load(f)
-            except (OSError, ValueError) as exc:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
-                ) from exc
 
+            new_data = update_fn(existing_data)
+            if new_data is None:
+                return False
+            _write_toml_atomic(write_path, new_data)
+            return True
+
+    def _sync_domain_in_config(old_name: str, new_name: str | None) -> bool:
+        """在設定鎖保護下，同步更新或清除 config.toml 頂層 domain 與 [pipeline].domain。"""
+
+        def _update(existing_data: dict[str, Any]) -> dict[str, Any] | None:
             changed = False
             if existing_data.get("domain") == old_name:
                 if new_name is None:
@@ -3703,36 +3709,9 @@ def create_app(
                     existing_data.pop("pipeline", None)
                 changed = True
 
-            if not changed:
-                return False
+            return existing_data if changed else None
 
-            _write_toml_atomic(write_path, existing_data)
-            return True
-
-    def _atomic_config_write(
-        update_fn: "Callable[[dict[str, Any]], dict[str, Any]]",
-    ) -> None:
-        """原子讀合並寫設定檔；現有設定無法解析時拋出 HTTPException 409。
-
-        :param update_fn: 接受現有資料 dict，回傳合並後的新 dict。
-        """
-        import tomllib as _tomllib  # noqa: PLC0415
-
-        write_path = _effective_config_write_path()
-        with _config_lock:
-            existing_data: dict[str, Any] = {}
-            if write_path.is_file():
-                try:
-                    with open(write_path, "rb") as f:
-                        existing_data = _tomllib.load(f)
-                except (OSError, ValueError) as exc:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
-                    ) from exc
-
-            new_data = update_fn(existing_data)
-            _write_toml_atomic(write_path, new_data)
+        return _atomic_config_write(_update, require_existing=True)
 
     # ── Pipeline 設定 Pydantic 模型 ───────────────────────────────────────────
 

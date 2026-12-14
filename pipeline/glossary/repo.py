@@ -26,7 +26,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 # ── 資料結構 ─────────────────────────────────────────────────────────────
@@ -102,7 +102,7 @@ class DomainNotFoundError(ValueError):
 
 
 def validate_domain_name(name: str) -> str:
-    """驗證並正規化領域名稱：去前後空白、非空、長度 <= 64、禁止控制字元。"""
+    """驗證並正規化領域名稱：去前後空白、非空、長度 <= 64、禁止控制字元與斜線（/、\\）。"""
     if not isinstance(name, str):
         raise ValueError("領域名稱須為字串")
     if any(
@@ -110,6 +110,8 @@ def validate_domain_name(name: str) -> str:
         for ch in name
     ):
         raise ValueError("領域名稱不可包含控制字元")
+    if "/" in name or "\\" in name:
+        raise ValueError("領域名稱不可包含斜線（/ 或 \\）")
     cleaned = name.strip()
     if not cleaned:
         raise ValueError("領域名稱不可為空")
@@ -171,6 +173,136 @@ _LIST_DOMAINS_SELECT = """
         GROUP BY t.domain_tag
     ) ac ON ac.domain_tag = d.name
 """
+
+
+def _migrate_domain_terms(
+    repo: "GlossaryRepo",
+    execute_fn: Callable[[str, tuple[Any, ...]], Any],
+    placeholder: str,
+    source_domain: str,
+    target_domain: str,
+) -> int:
+    """將來源領域的所有詞條與別名搬遷至目標領域，遇同名標準詞或別名時合併欄位並保留較高狀態。"""
+    p = placeholder
+    src_terms = repo.list_terms(domain_tag=source_domain)
+    migrated_count = 0
+    for src in src_terms:
+        dst = repo.get_term_by_canonical(src.canonical_term, target_domain, src.language)
+        if dst is None:
+            execute_fn(
+                f"UPDATE glossary_terms "
+                f"SET domain_tag={p}, updated_at=CURRENT_TIMESTAMP WHERE id={p}",
+                (target_domain, src.id),
+            )
+            migrated_count += 1
+            continue
+
+        merged_status = _pick_higher_ranked(dst.status, src.status, _STATUS_RANK)
+        merged_weight = max(dst.priority_weight, src.priority_weight)
+        merged_hits = dst.hit_count + src.hit_count
+        merged_desc = _merge_descriptions(dst.description, src.description)
+        merged_pinyin = dst.phonetic_pinyin or src.phonetic_pinyin
+        execute_fn(
+            f"""
+            UPDATE glossary_terms
+            SET status={p}, priority_weight={p}, hit_count={p}, description={p},
+                phonetic_pinyin={p}, updated_at=CURRENT_TIMESTAMP
+            WHERE id={p}
+            """,
+            (merged_status, merged_weight, merged_hits, merged_desc, merged_pinyin, dst.id),
+        )
+
+        src_aliases = repo.list_aliases(src.id)
+        for sa in src_aliases:
+            da = repo.get_alias(dst.id, sa.alias_text)
+            if da is None:
+                execute_fn(
+                    f"UPDATE glossary_aliases SET term_id={p} WHERE id={p}",
+                    (dst.id, sa.id),
+                )
+            else:
+                merged_verified = max(da.is_verified, sa.is_verified)
+                merged_occ = da.occurrence_count + sa.occurrence_count
+                merged_conf = max(da.confidence_score, sa.confidence_score)
+                merged_source = _pick_higher_ranked(da.source, sa.source, _SOURCE_RANK)
+                merged_alias_pinyin = da.alias_pinyin or sa.alias_pinyin
+                execute_fn(
+                    f"""
+                    UPDATE glossary_aliases
+                    SET is_verified={p}, occurrence_count={p}, confidence_score={p},
+                        source={p}, alias_pinyin={p}, last_seen_at=CURRENT_TIMESTAMP
+                    WHERE id={p}
+                    """,
+                    (
+                        merged_verified,
+                        merged_occ,
+                        merged_conf,
+                        merged_source,
+                        merged_alias_pinyin,
+                        da.id,
+                    ),
+                )
+                execute_fn(
+                    f"DELETE FROM glossary_aliases WHERE id={p}", (sa.id,)
+                )
+
+        execute_fn(f"DELETE FROM glossary_terms WHERE id={p}", (src.id,))
+        migrated_count += 1
+    return migrated_count
+
+
+def _delete_domain_impl(
+    repo: "GlossaryRepo",
+    conn: Any,
+    execute_fn: Callable[[str, tuple[Any, ...]], Any],
+    placeholder: str,
+    name: str,
+    *,
+    mode: str = "delete_terms",
+    target_domain: str | None = None,
+) -> dict[str, int]:
+    """刪除領域共用實作（SQLite 與 PostgreSQL 共用交易與驗證流程）。"""
+    existing = repo.get_domain(name)
+    if existing is None:
+        raise DomainNotFoundError(f"找不到領域：{name}")
+    if mode not in ("delete_terms", "migrate"):
+        raise ValueError(f"不支援的刪除模式：{mode!r}")
+
+    p = placeholder
+    if mode == "delete_terms":
+        try:
+            execute_fn(f"DELETE FROM glossary_terms WHERE domain_tag={p}", (name,))
+            execute_fn(f"DELETE FROM glossary_domains WHERE name={p}", (name,))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return {
+            "deleted_terms": existing.term_count,
+            "deleted_aliases": existing.alias_count,
+            "migrated_terms": 0,
+        }
+
+    if not target_domain or not str(target_domain).strip():
+        raise ValueError("migrate 模式須指定 target_domain")
+    target = validate_domain_name(target_domain)
+    if target == name:
+        raise ValueError("目標領域不可與來源領域相同")
+    if repo.get_domain(target) is None:
+        raise DomainNotFoundError(f"目標領域不存在：{target}")
+
+    try:
+        migrated_count = _migrate_domain_terms(repo, execute_fn, p, name, target)
+        execute_fn(f"DELETE FROM glossary_domains WHERE name={p}", (name,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {
+        "deleted_terms": 0,
+        "deleted_aliases": 0,
+        "migrated_terms": migrated_count,
+    }
 
 
 # ── GlossaryRepo 介面 ─────────────────────────────────────────────────────
@@ -399,43 +531,6 @@ class GlossaryRepo(ABC):
     # ── 生命週期 ──────────────────────────────────────────────────────
 
     @abstractmethod
-    def create_domain(
-        self,
-        name: str,
-        description: str = "",
-        created_by: str | None = None,
-    ) -> GlossaryDomain:
-        cleaned = validate_domain_name(name)
-        desc = description or ""
-        try:
-            self._conn.execute(
-                """
-                INSERT INTO glossary_domains (name, description, created_by)
-                VALUES (?, ?, ?)
-                """,
-                (cleaned, desc, created_by),
-            )
-            self._conn.commit()
-        except sqlite3.IntegrityError as exc:
-            self._conn.rollback()
-            raise DomainAlreadyExistsError(f"領域名稱已存在：{cleaned}") from exc
-        row = self._conn.execute(
-            "SELECT name, description, created_by, created_at, updated_at "
-            "FROM glossary_domains WHERE name=?",
-            (cleaned,),
-        ).fetchone()
-        return GlossaryDomain(
-            name=row["name"],
-            description=row["description"] or "",
-            term_count=0,
-            active_term_count=0,
-            alias_count=0,
-            verified_alias_count=0,
-            created_by=row["created_by"],
-            created_at=str(row["created_at"]),
-            updated_at=str(row["updated_at"]),
-        )
-
     def close(self) -> None:
         """關閉連線。"""
 
@@ -1274,106 +1369,15 @@ class _SqliteGlossaryRepo(GlossaryRepo):
         mode: str = "delete_terms",
         target_domain: str | None = None,
     ) -> dict[str, int]:
-        existing = self.get_domain(name)
-        if existing is None:
-            raise DomainNotFoundError(f"找不到領域：{name}")
-        if mode not in ("delete_terms", "migrate"):
-            raise ValueError(f"不支援的刪除模式：{mode!r}")
-
-        if mode == "delete_terms":
-            self._conn.execute(
-                "DELETE FROM glossary_terms WHERE domain_tag=?", (name,)
-            )
-            self._conn.execute(
-                "DELETE FROM glossary_domains WHERE name=?", (name,)
-            )
-            self._conn.commit()
-            return {
-                "deleted_terms": existing.term_count,
-                "deleted_aliases": existing.alias_count,
-                "migrated_terms": 0,
-            }
-
-        if not target_domain or not str(target_domain).strip():
-            raise ValueError("migrate 模式須指定 target_domain")
-        target = validate_domain_name(target_domain)
-        if target == name:
-            raise ValueError("目標領域不可與來源領域相同")
-        if self.get_domain(target) is None:
-            raise DomainNotFoundError(f"目標領域不存在：{target}")
-
-        src_terms = self.list_terms(domain_tag=name)
-        migrated_count = 0
-        for src in src_terms:
-            dst = self.get_term_by_canonical(src.canonical_term, target, src.language)
-            if dst is None:
-                self._conn.execute(
-                    "UPDATE glossary_terms "
-                    "SET domain_tag=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    (target, src.id),
-                )
-                migrated_count += 1
-                continue
-
-            merged_status = _pick_higher_ranked(dst.status, src.status, _STATUS_RANK)
-            merged_weight = max(dst.priority_weight, src.priority_weight)
-            merged_hits = dst.hit_count + src.hit_count
-            merged_desc = _merge_descriptions(dst.description, src.description)
-            merged_pinyin = dst.phonetic_pinyin or src.phonetic_pinyin
-            self._conn.execute(
-                """
-                UPDATE glossary_terms
-                SET status=?, priority_weight=?, hit_count=?, description=?,
-                    phonetic_pinyin=?, updated_at=CURRENT_TIMESTAMP
-                WHERE id=?
-                """,
-                (merged_status, merged_weight, merged_hits, merged_desc, merged_pinyin, dst.id),
-            )
-
-            src_aliases = self.list_aliases(src.id)
-            for sa in src_aliases:
-                da = self.get_alias(dst.id, sa.alias_text)
-                if da is None:
-                    self._conn.execute(
-                        "UPDATE glossary_aliases SET term_id=? WHERE id=?",
-                        (dst.id, sa.id),
-                    )
-                else:
-                    merged_verified = max(da.is_verified, sa.is_verified)
-                    merged_occ = da.occurrence_count + sa.occurrence_count
-                    merged_conf = max(da.confidence_score, sa.confidence_score)
-                    merged_source = _pick_higher_ranked(da.source, sa.source, _SOURCE_RANK)
-                    merged_alias_pinyin = da.alias_pinyin or sa.alias_pinyin
-                    self._conn.execute(
-                        """
-                        UPDATE glossary_aliases
-                        SET is_verified=?, occurrence_count=?, confidence_score=?,
-                            source=?, alias_pinyin=?, last_seen_at=CURRENT_TIMESTAMP
-                        WHERE id=?
-                        """,
-                        (
-                            merged_verified,
-                            merged_occ,
-                            merged_conf,
-                            merged_source,
-                            merged_alias_pinyin,
-                            da.id,
-                        ),
-                    )
-                    self._conn.execute(
-                        "DELETE FROM glossary_aliases WHERE id=?", (sa.id,)
-                    )
-
-            self._conn.execute("DELETE FROM glossary_terms WHERE id=?", (src.id,))
-            migrated_count += 1
-
-        self._conn.execute("DELETE FROM glossary_domains WHERE name=?", (name,))
-        self._conn.commit()
-        return {
-            "deleted_terms": 0,
-            "deleted_aliases": 0,
-            "migrated_terms": migrated_count,
-        }
+        return _delete_domain_impl(
+            self,
+            self._conn,
+            self._conn.execute,
+            "?",
+            name,
+            mode=mode,
+            target_domain=target_domain,
+        )
 
     def close(self) -> None:
         self._conn.close()
@@ -1881,101 +1885,16 @@ class _PgGlossaryRepo(GlossaryRepo):
         mode: str = "delete_terms",
         target_domain: str | None = None,
     ) -> dict[str, int]:
-        existing = self.get_domain(name)
-        if existing is None:
-            raise DomainNotFoundError(f"找不到領域：{name}")
-        if mode not in ("delete_terms", "migrate"):
-            raise ValueError(f"不支援的刪除模式：{mode!r}")
-
         cur = self._cur()
-        if mode == "delete_terms":
-            cur.execute("DELETE FROM glossary_terms WHERE domain_tag=%s", (name,))
-            cur.execute("DELETE FROM glossary_domains WHERE name=%s", (name,))
-            self._conn.commit()
-            return {
-                "deleted_terms": existing.term_count,
-                "deleted_aliases": existing.alias_count,
-                "migrated_terms": 0,
-            }
-
-        if not target_domain or not str(target_domain).strip():
-            raise ValueError("migrate 模式須指定 target_domain")
-        target = validate_domain_name(target_domain)
-        if target == name:
-            raise ValueError("目標領域不可與來源領域相同")
-        if self.get_domain(target) is None:
-            raise DomainNotFoundError(f"目標領域不存在：{target}")
-
-        src_terms = self.list_terms(domain_tag=name)
-        migrated_count = 0
-        for src in src_terms:
-            dst = self.get_term_by_canonical(src.canonical_term, target, src.language)
-            if dst is None:
-                cur.execute(
-                    "UPDATE glossary_terms "
-                    "SET domain_tag=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s",
-                    (target, src.id),
-                )
-                migrated_count += 1
-                continue
-
-            merged_status = _pick_higher_ranked(dst.status, src.status, _STATUS_RANK)
-            merged_weight = max(dst.priority_weight, src.priority_weight)
-            merged_hits = dst.hit_count + src.hit_count
-            merged_desc = _merge_descriptions(dst.description, src.description)
-            merged_pinyin = dst.phonetic_pinyin or src.phonetic_pinyin
-            cur.execute(
-                """
-                UPDATE glossary_terms
-                SET status=%s, priority_weight=%s, hit_count=%s, description=%s,
-                    phonetic_pinyin=%s, updated_at=CURRENT_TIMESTAMP
-                WHERE id=%s
-                """,
-                (merged_status, merged_weight, merged_hits, merged_desc, merged_pinyin, dst.id),
-            )
-
-            src_aliases = self.list_aliases(src.id)
-            for sa in src_aliases:
-                da = self.get_alias(dst.id, sa.alias_text)
-                if da is None:
-                    cur.execute(
-                        "UPDATE glossary_aliases SET term_id=%s WHERE id=%s",
-                        (dst.id, sa.id),
-                    )
-                else:
-                    merged_verified = max(da.is_verified, sa.is_verified)
-                    merged_occ = da.occurrence_count + sa.occurrence_count
-                    merged_conf = max(da.confidence_score, sa.confidence_score)
-                    merged_source = _pick_higher_ranked(da.source, sa.source, _SOURCE_RANK)
-                    merged_alias_pinyin = da.alias_pinyin or sa.alias_pinyin
-                    cur.execute(
-                        """
-                        UPDATE glossary_aliases
-                        SET is_verified=%s, occurrence_count=%s, confidence_score=%s,
-                            source=%s, alias_pinyin=%s, last_seen_at=CURRENT_TIMESTAMP
-                        WHERE id=%s
-                        """,
-                        (
-                            merged_verified,
-                            merged_occ,
-                            merged_conf,
-                            merged_source,
-                            merged_alias_pinyin,
-                            da.id,
-                        ),
-                    )
-                    cur.execute("DELETE FROM glossary_aliases WHERE id=%s", (sa.id,))
-
-            cur.execute("DELETE FROM glossary_terms WHERE id=%s", (src.id,))
-            migrated_count += 1
-
-        cur.execute("DELETE FROM glossary_domains WHERE name=%s", (name,))
-        self._conn.commit()
-        return {
-            "deleted_terms": 0,
-            "deleted_aliases": 0,
-            "migrated_terms": migrated_count,
-        }
+        return _delete_domain_impl(
+            self,
+            self._conn,
+            cur.execute,
+            "%s",
+            name,
+            mode=mode,
+            target_domain=target_domain,
+        )
 
     def close(self) -> None:
         self._conn.close()

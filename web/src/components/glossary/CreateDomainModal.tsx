@@ -139,7 +139,7 @@ function DomainFormModal({
             className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-base text-text-main placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-primary/30"
           />
           <span id={nameHelpId} className="text-ui-xs text-text-muted">
-            不可為空、上限 64 字元，禁止控制字元
+            不可為空、上限 64 字元，禁止控制字元與斜線（/ 或 \）
           </span>
           {activeError ? (
             <span id={nameErrorId} className="text-ui-xs text-danger" role="alert">

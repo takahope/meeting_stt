@@ -109,10 +109,10 @@ export function OneClickHomePage() {
       return;
     }
     const eff = pipelineQuery.data.effective_domain?.trim() ?? '';
-    if (eff && (!domainsQuery.isSuccess || domainNames.includes(eff))) {
+    if (eff) {
       setSelectedDomain(eff);
-    } else if (domainsQuery.isSuccess && domainNames.length > 0) {
-      setSelectedDomain(domainNames[0]);
+    } else if (domainsQuery.isSuccess) {
+      setSelectedDomain(domainNames[0] || '');
     }
   }, [domainTouched, pipelineQuery.data, hasZeroDomains, domainsQuery.isSuccess, domainNames]);
 

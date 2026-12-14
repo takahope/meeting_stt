@@ -6,6 +6,7 @@ import type { Schemas } from '../../../api/client';
 import {
   makeGlossaryDomain,
   makeGlossaryDomainsResponse,
+  makeGlossaryStats,
   makePipelineSettings,
   makeSettingsLlm,
   makeSystemStatus,
@@ -980,6 +981,45 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
         '半導體',
         '尚未建詞空領域',
       ]);
+    });
+
+    it('領域下拉選單聯集 stats.domains 遺留領域（即使尚未登記於 glossary_domains）與當前 form.domain', async () => {
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              domain: '設定檔既有領域',
+              effective_domain: '設定檔既有領域',
+            }),
+          ),
+        ),
+        http.get('/api/v1/glossary/domains', () =>
+          HttpResponse.json(
+            makeGlossaryDomainsResponse([makeGlossaryDomain({ name: '資安', is_default: false })]),
+          ),
+        ),
+        http.get('/api/v1/glossary/stats', () =>
+          HttpResponse.json(
+            makeGlossaryStats({
+              domains: ['資安', '遺留舊領域'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const domainSelect = (await screen.findByLabelText('領域（預設詞庫）')) as HTMLSelectElement;
+      await waitFor(() => {
+        expect(Array.from(domainSelect.options).map((o) => o.value)).toEqual([
+          '',
+          '資安',
+          '遺留舊領域',
+          '設定檔既有領域',
+        ]);
+      });
+      expect(domainSelect.value).toBe('設定檔既有領域');
     });
 
     it('啟用說話者辨識勾選框與後端選單（含 pyannote-community-1）、停用送 none、重勾恢復前次選項並保留自訂值', async () => {

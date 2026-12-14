@@ -16,6 +16,7 @@ import { CreateDomainModal } from '../../components/glossary/CreateDomainModal';
 import {
   CREATE_DOMAIN_OPTION_VALUE,
   useGlossaryDomainsQuery,
+  useGlossaryStatsQuery,
 } from '../../components/glossary/api';
 import { formatDuration, formatFileSize } from '../../components/jobs/jobFormatters';
 import { stripFileExtension } from '../../components/oneclick/formatters';
@@ -136,6 +137,7 @@ export function NewJobPage() {
   });
 
   const domainsQuery = useGlossaryDomainsQuery();
+  const statsQuery = useGlossaryStatsQuery();
 
   const isRed = statusQuery.data?.ready === 'red';
   const redReasons = statusQuery.data?.reasons ?? [];
@@ -265,10 +267,11 @@ export function NewJobPage() {
 
   const domainOptions = useMemo(() => {
     const names = (domainsQuery.data?.domains ?? []).map((d) => d.name);
-    const opts = new Set<string>(names);
+    const statsNames = statsQuery.data?.domains ?? [];
+    const opts = new Set<string>([...names, ...statsNames]);
     if (domain) opts.add(domain);
     return Array.from(opts);
-  }, [domainsQuery.data, domain]);
+  }, [domainsQuery.data, statsQuery.data, domain]);
 
   const diarizationBackendOptions = useMemo(() => {
     const opts: string[] = [...DIARIZATION_BACKEND_OPTIONS];

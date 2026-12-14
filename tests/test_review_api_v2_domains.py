@@ -76,8 +76,8 @@ class TestGlossaryDomainsListAndCreate:
         dup = client.post("/api/v1/glossary/domains", json={"name": "醫療"})
         assert dup.status_code == 409
 
-        # 非法名稱 → 422
-        for bad_name in ["", "   ", "a" * 65, "醫療\n", "醫療\x00"]:
+        # 非法名稱 → 422（含控制字元與斜線 / \）
+        for bad_name in ["", "   ", "a" * 65, "醫療\n", "醫療\x00", "醫療/臨床", "醫療\\臨床"]:
             bad = client.post("/api/v1/glossary/domains", json={"name": bad_name})
             assert bad.status_code in (400, 422), f"{bad_name!r} 回傳 {bad.status_code}"
 
@@ -125,12 +125,16 @@ class TestGlossaryDomainsPatch:
         j_repo.add_alias_observation("治安署", "資安署", "資安", "hash1", "cohere")
         j_repo.close()
 
-        # 不存在 → 404
+        # 不存在 → 404（含送出 new_name == name 且 description is None 時亦須優先回 404）
         assert client.patch("/api/v1/glossary/domains/未知", json={"description": "x"}).status_code == 404
+        assert client.patch("/api/v1/glossary/domains/未知", json={"new_name": "未知"}).status_code == 404
+        # 存在但未帶任何有效變更 → 400
+        assert client.patch("/api/v1/glossary/domains/資安", json={"new_name": "資安"}).status_code == 400
         # 撞名 → 409
         assert client.patch("/api/v1/glossary/domains/資安", json={"new_name": "醫療"}).status_code == 409
         # 非法新名稱 → 400/422
-        assert client.patch("/api/v1/glossary/domains/資安", json={"new_name": "bad\nname"}).status_code in (400, 422)
+        for bad_new in ["bad\nname", "資安/雲端", "資安\\雲端"]:
+            assert client.patch("/api/v1/glossary/domains/資安", json={"new_name": bad_new}).status_code in (400, 422)
         # 空變更 → 400/422
         assert client.patch("/api/v1/glossary/domains/資安", json={}).status_code in (400, 422)
 
@@ -218,8 +222,11 @@ class TestGlossaryDomainsDelete:
         j_repo.add_alias_observation("靈信任", "零信任", "舊領域", "h1", "cohere")
         j_repo.close()
 
-        # migrate 缺 target_domain → 400
+        # migrate 缺 target_domain 或非法 target_domain → 400
         assert client.delete("/api/v1/glossary/domains/舊領域", params={"mode": "migrate"}).status_code == 400
+        assert client.delete("/api/v1/glossary/domains/舊領域", params={"mode": "migrate", "target_domain": "bad/slash"}).status_code == 400
+        # migrate 目標與來源相同 → 400
+        assert client.delete("/api/v1/glossary/domains/舊領域", params={"mode": "migrate", "target_domain": "舊領域"}).status_code == 400
         # migrate 目標不存在 → 404
         assert (
             client.delete(
