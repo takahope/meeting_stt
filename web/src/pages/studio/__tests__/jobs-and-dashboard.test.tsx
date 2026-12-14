@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_STORAGE_KEY, type Schemas } from '../../../api/client';
 import { getDraftStorageKey } from '../../../components/review/reviewUtils';
 import {
@@ -93,6 +93,24 @@ function makeJobListResponse(
     ...overrides,
   };
 }
+
+beforeEach(() => {
+  server.use(
+    http.get('/api/v1/jobs/:jobId/speakers/voiceprints', ({ params }) =>
+      HttpResponse.json({
+        job_id: String(params.jobId),
+        diarization_enabled: true,
+        speakers: [],
+      } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
+    ),
+    http.get('/api/v1/voiceprints/profiles', () =>
+      HttpResponse.json({
+        profiles: [],
+        total: 0,
+      } satisfies Schemas['VoiceprintProfilesResponse']),
+    ),
+  );
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -3404,6 +3422,658 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await waitFor(() => {
         expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('新版會議總結 v2');
       });
+    });
+  });
+
+  describe('7. Ticket 64：任務詳情頁「說話者與聲紋確認」面板', () => {
+    it('顯示每位說話者之乾淨片段 <audio>（或無預覽提示）、比對分數／模型／未知原因標籤，且停用說話者辨識時不顯示', async () => {
+      const profiles: Schemas['VoiceprintProfileOut'][] = [
+        {
+          profile_id: 'prof-wang',
+          display_name: '王經理',
+          notes: '資安部',
+          sample_count: 2,
+          prototype_models: ['pyannote', 'campplus'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+        {
+          profile_id: 'prof-lin',
+          display_name: '林工程師',
+          notes: '',
+          sample_count: 1,
+          prototype_models: ['campplus'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ];
+
+      server.use(
+        http.get('/api/v1/voiceprints/profiles', () =>
+          HttpResponse.json({
+            profiles,
+            total: profiles.length,
+          } satisfies Schemas['VoiceprintProfilesResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-1', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-1',
+              title: '聲紋狀態展示會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt', 'transcript'],
+              request_params: { language: 'zh' },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-1/segments', () =>
+          HttpResponse.json({ job_id: 'job-vp-1', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-1/files/:kind', () => HttpResponse.text('測試逐字稿')),
+        http.get('/api/v1/jobs/job-vp-1/speakers/voiceprints', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-1',
+            diarization_enabled: true,
+            speakers: [
+              {
+                speaker_label: 'SPEAKER_00',
+                display_name: '王經理',
+                status: 'auto_matched',
+                matched_profile_id: 'prof-wang',
+                matched_display_name: '王經理',
+                score: 0.882,
+                margin: 0.194,
+                embedding_model: 'pyannote-community-1',
+                reason: '高信心自動識別',
+                candidates: [
+                  {
+                    profile_id: 'prof-wang',
+                    display_name: '王經理',
+                    score: 0.882,
+                    embedding_model: 'pyannote-community-1',
+                  },
+                ],
+                has_preview_clip: true,
+                confirmed_to_voiceprint: false,
+              },
+              {
+                speaker_label: 'SPEAKER_01',
+                display_name: null,
+                status: 'unknown_japanese_unverified',
+                matched_profile_id: null,
+                matched_display_name: null,
+                score: 0.81,
+                margin: 0.12,
+                embedding_model: 'campplus_zh_en_advanced',
+                reason: '日文聲紋尚未通過驗證',
+                candidates: [
+                  {
+                    profile_id: 'prof-lin',
+                    display_name: '林工程師',
+                    score: 0.81,
+                    embedding_model: 'campplus_zh_en_advanced',
+                  },
+                ],
+                has_preview_clip: false,
+                confirmed_to_voiceprint: false,
+              },
+              {
+                speaker_label: 'SPEAKER_02',
+                display_name: null,
+                status: 'unknown_ambiguous_margin',
+                matched_profile_id: null,
+                matched_display_name: null,
+                score: 0.69,
+                margin: 0.03,
+                embedding_model: 'campplus_zh_en_advanced',
+                reason: '候選差距過小',
+                candidates: [],
+                has_preview_clip: true,
+                confirmed_to_voiceprint: false,
+              },
+            ],
+          } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
+        ),
+      );
+
+      const view1 = renderAppAt(['/studio/jobs/job-vp-1']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+
+      // 確認位於「產物預覽與下載」上方
+      const artifactSection = screen.getByRole('region', { name: '產物預覽與下載' });
+      expect(
+        vpSection.compareDocumentPosition(artifactSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // SPEAKER_00：高信心自動識別、pyannote 原生、分數與差距、audio controls
+      expect(within(vpSection).getByText('SPEAKER_00')).toBeInTheDocument();
+      expect(within(vpSection).getByText('高信心自動識別')).toBeInTheDocument();
+      expect(within(vpSection).getByText(/pyannote 原生/)).toBeInTheDocument();
+      expect(within(vpSection).getByText(/Top-1 分數：0\.882/)).toBeInTheDocument();
+      expect(within(vpSection).getByText(/候選差距：0\.194/)).toBeInTheDocument();
+      const audio0 = within(vpSection).getByLabelText('SPEAKER_00 乾淨語音預覽') as HTMLAudioElement;
+      expect(audio0).toHaveAttribute('controls');
+      expect(audio0).toHaveAttribute('src', '/api/v1/jobs/job-vp-1/speakers/SPEAKER_00/audio');
+
+      // SPEAKER_01：日文尚未驗證保留未知、CAM++ 共用、無預覽提示
+      expect(within(vpSection).getByText('SPEAKER_01')).toBeInTheDocument();
+      expect(within(vpSection).getByText('日文尚未驗證保留未知')).toBeInTheDocument();
+      expect(within(vpSection).getAllByText(/CAM\+\+ 共用/).length).toBeGreaterThanOrEqual(1);
+      expect(within(vpSection).getByText('無可用預覽片段')).toBeInTheDocument();
+      expect(within(vpSection).queryByLabelText('SPEAKER_01 乾淨語音預覽')).not.toBeInTheDocument();
+
+      // SPEAKER_02：候選分數過近
+      expect(within(vpSection).getByText('SPEAKER_02')).toBeInTheDocument();
+      expect(within(vpSection).getByText('候選分數過近')).toBeInTheDocument();
+
+      view1.unmount();
+
+      // 停用說話者辨識時不顯示「說話者與聲紋確認」
+      server.use(
+        http.get('/api/v1/jobs/job-vp-nodiar', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-nodiar',
+              title: '無說話者辨識任務',
+              job_status: 'llm_done',
+              diarization_enabled: false,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-nodiar/segments', () =>
+          HttpResponse.json({ job_id: 'job-vp-nodiar', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-nodiar/files/:kind', () => HttpResponse.text('1\n00:00:00,000 --> 00:00:01,000\n測試')),
+      );
+
+      renderAppAt(['/studio/jobs/job-vp-nodiar']);
+      expect(await screen.findByRole('heading', { name: '無說話者辨識任務' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+    });
+
+    it('支援四種操作、候選一鍵帶入、入庫勾選條件與提示原因，以及語言預設與切換', async () => {
+      const user = userEvent.setup();
+      const profiles: Schemas['VoiceprintProfileOut'][] = [
+        {
+          profile_id: 'prof-wang',
+          display_name: '王經理',
+          notes: '',
+          sample_count: 2,
+          prototype_models: ['campplus'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+        {
+          profile_id: 'prof-lin',
+          display_name: '林工程師',
+          notes: '',
+          sample_count: 1,
+          prototype_models: ['campplus'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ];
+
+      server.use(
+        http.get('/api/v1/voiceprints/profiles', () =>
+          HttpResponse.json({
+            profiles,
+            total: profiles.length,
+          } satisfies Schemas['VoiceprintProfilesResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-ops', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-ops',
+              title: '多操作聲紋會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt', 'transcript'],
+              request_params: { language: 'auto' },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-ops/segments', () =>
+          HttpResponse.json({ job_id: 'job-vp-ops', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-ops/files/:kind', () => HttpResponse.text('測試')),
+        http.get('/api/v1/jobs/job-vp-ops/speakers/voiceprints', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-ops',
+            diarization_enabled: true,
+            speakers: [
+              {
+                speaker_label: 'SPEAKER_00',
+                display_name: null,
+                status: 'unknown_low_confidence',
+                matched_profile_id: null,
+                matched_display_name: null,
+                score: 0.58,
+                margin: 0.11,
+                embedding_model: 'campplus_zh_en_advanced',
+                reason: '相似度低於門檻',
+                candidates: [
+                  {
+                    profile_id: 'prof-wang',
+                    display_name: '王經理',
+                    score: 0.58,
+                    embedding_model: 'campplus_zh_en_advanced',
+                  },
+                ],
+                has_preview_clip: true,
+                confirmed_to_voiceprint: false,
+              },
+              {
+                speaker_label: 'SPEAKER_01',
+                display_name: '陳顧問',
+                status: 'human_confirmed',
+                matched_profile_id: null,
+                matched_display_name: null,
+                score: null,
+                margin: null,
+                embedding_model: null,
+                reason: '人工已確認',
+                candidates: [],
+                has_preview_clip: false,
+                confirmed_to_voiceprint: false,
+              },
+              {
+                speaker_label: 'SPEAKER_02',
+                display_name: null,
+                status: 'unknown_no_profiles',
+                matched_profile_id: null,
+                matched_display_name: null,
+                score: null,
+                margin: null,
+                embedding_model: null,
+                reason: '尚無聲紋人物',
+                candidates: [],
+                has_preview_clip: true,
+                confirmed_to_voiceprint: false,
+              },
+            ],
+          } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-vp-ops']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+
+      // 確認未知／人工確認標籤顯示
+      expect(within(vpSection).getByText('相似度低於門檻')).toBeInTheDocument();
+      expect(within(vpSection).getByText('已人工確認')).toBeInTheDocument();
+      expect(within(vpSection).getByText('尚無聲紋人物')).toBeInTheDocument();
+
+      // SPEAKER_00：初始為保留未知，因此「加入／更新聲紋」勾選停用且提示未綁定／新建人物
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      const select0 = within(row0).getByLabelText('SPEAKER_00 目標人物') as HTMLSelectElement;
+      const enrollCb0 = within(row0).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/) as HTMLInputElement;
+      const lang0 = within(row0).getByLabelText('SPEAKER_00 聲紋語音語言') as HTMLSelectElement;
+
+      expect(select0.value).toBe('__unknown__');
+      expect(enrollCb0).toBeDisabled();
+      expect(within(row0).getByText(/請先綁定既有聲紋人物或輸入新人物名稱/)).toBeInTheDocument();
+      // 任務 language='auto' 時預設帶入 'zh'
+      expect(lang0.value).toBe('zh');
+
+      // 點擊高分候選一鍵帶入「王經理」→ 自動切為綁定 prof-wang，勾選框啟用，可切換語言為 en
+      await user.click(within(row0).getByRole('button', { name: /王經理.*0\.580/ }));
+      expect(select0.value).toBe('prof-wang');
+      expect(enrollCb0).toBeEnabled();
+      await user.click(enrollCb0);
+      expect(enrollCb0.checked).toBe(true);
+      await user.selectOptions(lang0, 'en');
+      expect(lang0.value).toBe('en');
+
+      // 若改為單次顯示名稱，勾選框自動停用並取消勾選
+      await user.selectOptions(select0, '__single__');
+      const singleInput0 = within(row0).getByLabelText('SPEAKER_00 單次顯示名稱') as HTMLInputElement;
+      await user.type(singleInput0, '臨時來賓');
+      expect(enrollCb0).toBeDisabled();
+      expect(enrollCb0.checked).toBe(false);
+
+      // SPEAKER_01：無乾淨片段 (has_preview_clip=false)，即使綁定既有 profile 仍停用勾選並提示無可用片段
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      const select1 = within(row1).getByLabelText('SPEAKER_01 目標人物') as HTMLSelectElement;
+      const enrollCb1 = within(row1).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/) as HTMLInputElement;
+      expect(select1.value).toBe('__single__');
+      expect((within(row1).getByLabelText('SPEAKER_01 單次顯示名稱') as HTMLInputElement).value).toBe('陳顧問');
+      await user.selectOptions(select1, 'prof-lin');
+      expect(enrollCb1).toBeDisabled();
+      expect(within(row1).getByText(/無可用乾淨預覽片段，無法加入聲紋庫/)).toBeInTheDocument();
+
+      // SPEAKER_02：選「＋ 新增人物（就地建立）」但尚未填寫名稱時仍停用勾選；填入名稱後才啟用
+      const row2 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_02');
+      const select2 = within(row2).getByLabelText('SPEAKER_02 目標人物') as HTMLSelectElement;
+      const enrollCb2 = within(row2).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/) as HTMLInputElement;
+      await user.selectOptions(select2, '__new__');
+      const newInput2 = within(row2).getByLabelText('SPEAKER_02 新人物名稱') as HTMLInputElement;
+      expect(enrollCb2).toBeDisabled();
+      await user.type(newInput2, '張處長');
+      expect(enrollCb2).toBeEnabled();
+    });
+
+    it('點擊「套用顯示名稱並更新」先驗證欄位，送出 POST /speakers/confirm 顯示執行摘要並立即刷新逐字稿／SRT 預覽與名冊', async () => {
+      const user = userEvent.setup();
+      let confirmed = false;
+      let capturedConfirmBody: Schemas['ConfirmJobSpeakersRequest'] | null = null;
+      let profilesFetchCount = 0;
+
+      const baseProfiles: Schemas['VoiceprintProfileOut'][] = [
+        {
+          profile_id: 'prof-wang',
+          display_name: '王經理',
+          notes: '',
+          sample_count: 1,
+          prototype_models: ['campplus'],
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ];
+      const newProfile: Schemas['VoiceprintProfileOut'] = {
+        profile_id: 'prof-chen',
+        display_name: '陳副總',
+        notes: '',
+        sample_count: 1,
+        prototype_models: ['campplus'],
+        created_at: '2026-12-14T00:00:00Z',
+        updated_at: '2026-12-14T00:00:00Z',
+      };
+
+      const buildVoiceprints = (): Schemas['JobSpeakerVoiceprintOut'][] => [
+        {
+          speaker_label: 'SPEAKER_00',
+          display_name: confirmed ? '王經理' : null,
+          status: confirmed ? 'human_confirmed' : 'unknown_low_confidence',
+          matched_profile_id: confirmed ? 'prof-wang' : null,
+          matched_display_name: confirmed ? '王經理' : null,
+          score: 0.61,
+          margin: 0.09,
+          embedding_model: 'campplus_zh_en_advanced',
+          reason: confirmed ? '人工已確認' : '相似度低於門檻',
+          candidates: [
+            {
+              profile_id: 'prof-wang',
+              display_name: '王經理',
+              score: 0.61,
+              embedding_model: 'campplus_zh_en_advanced',
+            },
+          ],
+          has_preview_clip: true,
+          confirmed_to_voiceprint: confirmed,
+        },
+        {
+          speaker_label: 'SPEAKER_01',
+          display_name: confirmed ? '陳副總' : null,
+          status: confirmed ? 'human_confirmed' : 'unknown_no_profiles',
+          matched_profile_id: confirmed ? 'prof-chen' : null,
+          matched_display_name: confirmed ? '陳副總' : null,
+          score: null,
+          margin: null,
+          embedding_model: null,
+          reason: confirmed ? '人工已確認' : '尚無聲紋人物',
+          candidates: [],
+          has_preview_clip: true,
+          confirmed_to_voiceprint: confirmed,
+        },
+        {
+          speaker_label: 'SPEAKER_02',
+          display_name: confirmed ? '臨時來賓' : '舊名稱',
+          status: confirmed ? 'human_confirmed' : 'unprocessed',
+          matched_profile_id: null,
+          matched_display_name: null,
+          score: null,
+          margin: null,
+          embedding_model: null,
+          reason: confirmed ? '人工已確認' : '尚未執行聲紋比對',
+          candidates: [],
+          has_preview_clip: true,
+          confirmed_to_voiceprint: false,
+        },
+        {
+          speaker_label: 'SPEAKER_03',
+          display_name: confirmed ? null : '誤標名稱',
+          status: confirmed ? 'human_confirmed' : 'unprocessed',
+          matched_profile_id: null,
+          matched_display_name: null,
+          score: null,
+          margin: null,
+          embedding_model: null,
+          reason: confirmed ? '人工已確認' : '尚未執行聲紋比對',
+          candidates: [],
+          has_preview_clip: false,
+          confirmed_to_voiceprint: false,
+        },
+      ];
+
+      server.use(
+        http.get('/api/v1/voiceprints/profiles', () => {
+          profilesFetchCount += 1;
+          const list = confirmed ? [...baseProfiles, newProfile] : baseProfiles;
+          return HttpResponse.json({
+            profiles: list,
+            total: list.length,
+          } satisfies Schemas['VoiceprintProfilesResponse']);
+        }),
+        http.get('/api/v1/jobs/job-vp-confirm', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-confirm',
+              title: '聲紋確認重匯出會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt', 'transcript', 'transcript_docx'],
+              request_params: {
+                language: 'ja',
+                speakers: confirmed
+                  ? 'SPEAKER_00=王經理,SPEAKER_01=陳副總,SPEAKER_02=臨時來賓'
+                  : 'SPEAKER_02=舊名稱,SPEAKER_03=誤標名稱',
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-confirm/segments', () =>
+          HttpResponse.json({ job_id: 'job-vp-confirm', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-confirm/files/:kind', ({ params }) => {
+          if (params.kind === 'srt') {
+            return HttpResponse.text(
+              confirmed
+                ? '1\n00:00:01,000 --> 00:00:05,000\n[王經理] 開始討論。\n\n2\n00:00:06,000 --> 00:00:10,000\n[陳副總] 同意。'
+                : '1\n00:00:01,000 --> 00:00:05,000\n[SPEAKER_00] 開始討論。\n\n2\n00:00:06,000 --> 00:00:10,000\n[SPEAKER_01] 同意。',
+            );
+          }
+          return HttpResponse.text(
+            confirmed
+              ? '**[00:00:01,000 - 00:00:05,000] [王經理]**\n開始討論。'
+              : '**[00:00:01,000 - 00:00:05,000] [SPEAKER_00]**\n開始討論。',
+          );
+        }),
+        http.get('/api/v1/jobs/job-vp-confirm/speakers/voiceprints', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-confirm',
+            diarization_enabled: true,
+            speakers: buildVoiceprints(),
+          } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
+        ),
+        http.post('/api/v1/jobs/job-vp-confirm/speakers/confirm', async ({ request }) => {
+          capturedConfirmBody = (await request.json()) as Schemas['ConfirmJobSpeakersRequest'];
+          confirmed = true;
+          return HttpResponse.json({
+            job_id: 'job-vp-confirm',
+            speakers: {
+              SPEAKER_00: '王經理',
+              SPEAKER_01: '陳副總',
+              SPEAKER_02: '臨時來賓',
+            },
+            re_exported_kinds: ['transcript', 'srt', 'transcript_docx'],
+            enrolled_sample_ids: ['smp-1', 'smp-2'],
+            created_profiles: [newProfile],
+            voiceprints: buildVoiceprints(),
+            warnings: [],
+          } satisfies Schemas['ConfirmJobSpeakersResponse']);
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-vp-confirm']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('[SPEAKER_00] 開始討論。');
+
+      // 語言應預設帶入任務 language='ja'
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      const row2 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_02');
+      const row3 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_03');
+      expect((within(row0).getByLabelText('SPEAKER_00 聲紋語音語言') as HTMLSelectElement).value).toBe('ja');
+
+      // SPEAKER_01 選就地新建但先不填名稱直接點送出 → 顯示驗證錯誤並阻擋送出
+      await user.selectOptions(within(row1).getByLabelText('SPEAKER_01 目標人物'), '__new__');
+      await user.click(within(vpSection).getByRole('button', { name: '套用顯示名稱並更新' }));
+      expect(await within(vpSection).findByRole('alert')).toHaveTextContent(/SPEAKER_01/);
+      expect(capturedConfirmBody).toBeNull();
+
+      // 填妥各說話者：
+      // SPEAKER_00：綁定 prof-wang ＋ 勾選加入聲紋（保留預設 ja）
+      await user.selectOptions(within(row0).getByLabelText('SPEAKER_00 目標人物'), 'prof-wang');
+      await user.click(within(row0).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/));
+
+      // SPEAKER_01：就地新建「陳副總」＋ 勾選加入聲紋（切換語言為 zh）
+      await user.type(within(row1).getByLabelText('SPEAKER_01 新人物名稱'), '陳副總');
+      await user.click(within(row1).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/));
+      await user.selectOptions(within(row1).getByLabelText('SPEAKER_01 聲紋語音語言'), 'zh');
+
+      // SPEAKER_02：修改單次顯示名稱為「臨時來賓」
+      const singleInput2 = within(row2).getByLabelText('SPEAKER_02 單次顯示名稱');
+      await user.clear(singleInput2);
+      await user.type(singleInput2, '臨時來賓');
+
+      // SPEAKER_03：改回保留未知
+      await user.selectOptions(within(row3).getByLabelText('SPEAKER_03 目標人物'), '__unknown__');
+
+      const profilesCountBefore = profilesFetchCount;
+      await user.click(within(vpSection).getByRole('button', { name: '套用顯示名稱並更新' }));
+
+      await waitFor(() => {
+        expect(capturedConfirmBody).not.toBeNull();
+      });
+
+      expect(capturedConfirmBody!.speakers).toEqual([
+        {
+          speaker_label: 'SPEAKER_00',
+          display_name: '王經理',
+          profile_id: 'prof-wang',
+          new_profile_name: null,
+          new_profile_notes: '',
+          add_to_voiceprint: true,
+          language: 'ja',
+        },
+        {
+          speaker_label: 'SPEAKER_01',
+          display_name: null,
+          profile_id: null,
+          new_profile_name: '陳副總',
+          new_profile_notes: '',
+          add_to_voiceprint: true,
+          language: 'zh',
+        },
+        {
+          speaker_label: 'SPEAKER_02',
+          display_name: '臨時來賓',
+          profile_id: null,
+          new_profile_name: null,
+          new_profile_notes: '',
+          add_to_voiceprint: false,
+          language: null,
+        },
+        {
+          speaker_label: 'SPEAKER_03',
+          display_name: '',
+          profile_id: null,
+          new_profile_name: null,
+          new_profile_notes: '',
+          add_to_voiceprint: false,
+          language: null,
+        },
+      ]);
+
+      // 執行摘要顯示已更新顯示名稱、重匯出產物清單與入庫筆數
+      const summaryStatus = await within(vpSection).findByRole('status');
+      expect(summaryStatus).toHaveTextContent(/已套用顯示名稱並更新/);
+      expect(summaryStatus).toHaveTextContent(/transcript/);
+      expect(summaryStatus).toHaveTextContent(/srt/);
+      expect(summaryStatus).toHaveTextContent(/已入庫／更新聲紋 2 筆/);
+      expect(summaryStatus).toHaveTextContent(/陳副總/);
+
+      // 右側／下方 SRT 與逐字稿預覽立刻刷新顯示最新名稱
+      await waitFor(() => {
+        expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('[王經理] 開始討論。');
+        expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('[陳副總] 同意。');
+      });
+
+      await user.click(screen.getByRole('tab', { name: '逐字稿 (.md)' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('王經理');
+      });
+
+      // 驗證 ['voiceprints'] 失效刷新重新載入名冊
+      await waitFor(() => {
+        expect(profilesFetchCount).toBeGreaterThan(profilesCountBefore);
+      });
+    });
+
+    it('POST /speakers/confirm 回傳 400 時在面板內顯示錯誤訊息而不崩潰', async () => {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/v1/jobs/job-vp-err', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-err',
+              title: '聲紋錯誤測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-err/segments', () =>
+          HttpResponse.json({ job_id: 'job-vp-err', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-err/files/:kind', () => HttpResponse.text('1\n00:00:00,000 --> 00:00:01,000\n測試')),
+        http.get('/api/v1/jobs/job-vp-err/speakers/voiceprints', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-err',
+            diarization_enabled: true,
+            speakers: [
+              {
+                speaker_label: 'SPEAKER_00',
+                display_name: null,
+                status: 'unknown_no_profiles',
+                reason: '尚無聲紋人物',
+                candidates: [],
+                has_preview_clip: true,
+                confirmed_to_voiceprint: false,
+              },
+            ],
+          } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
+        ),
+        http.post('/api/v1/jobs/job-vp-err/speakers/confirm', () =>
+          HttpResponse.json({ detail: '說話者 SPEAKER_00 語音過短，無法寫入聲紋' }, { status: 400 }),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-vp-err']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      await user.selectOptions(within(row0).getByLabelText('SPEAKER_00 目標人物'), '__new__');
+      await user.type(within(row0).getByLabelText('SPEAKER_00 新人物名稱'), '新人物');
+      await user.click(within(row0).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/));
+      await user.click(within(vpSection).getByRole('button', { name: '套用顯示名稱並更新' }));
+
+      expect(await within(vpSection).findByRole('alert')).toHaveTextContent(
+        '說話者 SPEAKER_00 語音過短，無法寫入聲紋',
+      );
     });
   });
 });
