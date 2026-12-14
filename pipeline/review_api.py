@@ -144,6 +144,7 @@ def create_app(
     _queued_job_ids: list[str] = []              # 佇列中等待的任務 ID（依 FIFO 順序）
     _summary_tasks: dict[str, _SummaryTaskState] = {}  # 單獨補產會議總結執行期狀態（以 job_id 為鍵）
     _queue_lock = threading.Lock()
+    _config_lock = threading.Lock()
 
     def _make_tracked_task(job_id_str: str, inner: Callable[[], None]) -> Callable[[], None]:
         """包裝任務以追蹤執行中的 job_id 與排隊順位。"""
@@ -382,6 +383,70 @@ def create_app(
         total_aliases: int
         verified_aliases: int
         domains: list[str]
+
+    class GlossaryDomainOut(BaseModel):
+        """領域詳情與詞庫統計回應模型。"""
+
+        name: str
+        description: str
+        term_count: int
+        active_term_count: int
+        alias_count: int
+        verified_alias_count: int
+        created_at: str
+        updated_at: str
+        is_default: bool
+
+    class GlossaryDomainsResponse(BaseModel):
+        """領域清單回應模型。"""
+
+        domains: list[GlossaryDomainOut]
+        default_domain: str
+        total: int
+
+    class CreateGlossaryDomainRequest(BaseModel):
+        """建立領域請求模型。"""
+
+        name: str = Field(..., min_length=1, description="領域名稱")
+        description: str = Field("", description="領域用途說明")
+
+        @field_validator("name")
+        @classmethod
+        def _validate_name(cls, v: str) -> str:
+            from pipeline.glossary.repo import validate_domain_name  # noqa: PLC0415
+
+            return validate_domain_name(v)
+
+    class UpdateGlossaryDomainRequest(BaseModel):
+        """編輯領域（改名與／或修改說明）請求模型。"""
+
+        new_name: str | None = Field(None, description="新領域名稱（選填）")
+        description: str | None = Field(None, description="新領域用途說明（選填）")
+
+        @field_validator("new_name")
+        @classmethod
+        def _validate_new_name(cls, v: str | None) -> str | None:
+            if v is None:
+                return None
+            from pipeline.glossary.repo import validate_domain_name  # noqa: PLC0415
+
+            return validate_domain_name(v)
+
+        @model_validator(mode="after")
+        def _require_any_field(self) -> Any:
+            if self.new_name is None and self.description is None:
+                raise ValueError("請至少提供 new_name 或 description")
+            return self
+
+    class DeleteGlossaryDomainResponse(BaseModel):
+        """刪除領域回應模型。"""
+
+        deleted: bool = True
+        name: str
+        mode: Literal["delete_terms", "migrate"]
+        target_domain: str | None = None
+        affected_terms: int = 0
+        affected_aliases: int = 0
 
     class CreateGlossaryTermRequest(BaseModel):
         """手動新增標準詞請求模型。"""
@@ -748,7 +813,11 @@ def create_app(
         return jobs_base_dir or _default_jobs_base()
 
     def _effective_domain(cfg: Any) -> str:
-        return domain or getattr(cfg, "domain", None) or "資安"
+        pl = getattr(cfg, "pipeline", None)
+        pl_dom = (getattr(pl, "domain", None) or "").strip() if pl is not None else ""
+        app_dom = (domain or "").strip()
+        top_dom = (getattr(cfg, "domain", None) or "").strip()
+        return pl_dom or app_dom or top_dom or "資安"
 
     def _open_repos(cfg: Any) -> tuple[Any, Any]:
         """開啟詞庫與任務 Repository；詞庫開啟失敗時返回 None。"""
@@ -782,6 +851,19 @@ def create_app(
                 status_code=error_status_code,
                 detail=f"詞庫 Repository 開啟失敗：{exc}",
             ) from exc
+
+    def _domain_to_out(dom: Any, default_domain: str) -> GlossaryDomainOut:
+        return GlossaryDomainOut(
+            name=dom.name,
+            description=dom.description or "",
+            term_count=dom.term_count,
+            active_term_count=dom.active_term_count,
+            alias_count=dom.alias_count,
+            verified_alias_count=dom.verified_alias_count,
+            created_at="" if dom.created_at is None else str(_utc_iso(dom.created_at)),
+            updated_at="" if dom.updated_at is None else str(_utc_iso(dom.updated_at)),
+            is_default=(dom.name == default_domain),
+        )
 
     def _alias_to_out(a: Any) -> GlossaryAliasOut:
         return GlossaryAliasOut(
@@ -872,8 +954,7 @@ def create_app(
         )
 
         # 解析 domain（表單 → [pipeline] → 頂層 config → 內建預設）
-        pipeline_domain = _pl.domain if _pl else None
-        dom = domain_override or pipeline_domain or _effective_domain(cfg)
+        dom = (domain_override or "").strip() or _effective_domain(cfg)
         created_by: str = _resolve_actor(x_meeting_user, cfg)
 
         # 繼承設定檔預設 Provider（顯式關閉時不繼承；優先序：表單 → [pipeline] → 頂層 config）
@@ -1672,8 +1753,7 @@ def create_app(
             dict(_pl.engine_languages) if _pl and _pl.engine_languages else None
         )
 
-        pipeline_domain = _pl.domain if _pl else None
-        dom = domain_override or pipeline_domain or _effective_domain(cfg)
+        dom = (domain_override or "").strip() or _effective_domain(cfg)
         created_by: str = _resolve_actor(x_meeting_user, cfg)
 
         correction_input = (correction_llm.strip() or None) if correction_llm is not None else None
@@ -2678,7 +2758,15 @@ def create_app(
         from pipeline.glossary.phonetic import to_pinyin  # noqa: PLC0415
 
         cfg = _resolve_config()
-        dom = (body.domain or "").strip() or _effective_domain(cfg)
+        if body.domain is not None and body.domain.strip():
+            from pipeline.glossary.repo import validate_domain_name  # noqa: PLC0415
+
+            try:
+                dom = validate_domain_name(body.domain)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            dom = _effective_domain(cfg)
         created_by = _resolve_actor(x_meeting_user, cfg)
         g_repo = _open_glossary_repo_or_error(cfg)
         try:
@@ -3010,6 +3098,204 @@ def create_app(
             )
         finally:
             _close_quietly(g_repo)
+
+    # ── GET /api/v1/glossary/domains ──────────────────────────────────────
+
+    @app.get("/api/v1/glossary/domains", response_model=GlossaryDomainsResponse)
+    def list_glossary_domains(
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryDomainsResponse:
+        """查詢所有已登記領域與詞庫規模統計。"""
+        cfg = _resolve_config()
+        default_dom = _effective_domain(cfg)
+        if not _effective_glossary_url(cfg):
+            return GlossaryDomainsResponse(domains=[], default_domain=default_dom, total=0)
+
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            items = [_domain_to_out(d, default_dom) for d in g_repo.list_domains()]
+        finally:
+            _close_quietly(g_repo)
+        return GlossaryDomainsResponse(
+            domains=items,
+            default_domain=default_dom,
+            total=len(items),
+        )
+
+    # ── POST /api/v1/glossary/domains ─────────────────────────────────────
+
+    @app.post(
+        "/api/v1/glossary/domains",
+        response_model=GlossaryDomainOut,
+        status_code=status.HTTP_201_CREATED,
+        responses={409: {"description": "同名領域已存在"}},
+    )
+    def create_glossary_domain(
+        body: CreateGlossaryDomainRequest,
+        x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryDomainOut:
+        """建立新領域（支援無標準詞的空領域持久化）。"""
+        from pipeline.glossary.repo import DomainAlreadyExistsError  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        default_dom = _effective_domain(cfg)
+        created_by = _resolve_actor(x_meeting_user, cfg)
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            created = g_repo.create_domain(
+                body.name,
+                description=body.description,
+                created_by=created_by,
+            )
+            _sys_status_cache[0] = None
+            return _domain_to_out(created, default_dom)
+        except DomainAlreadyExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            _close_quietly(g_repo)
+
+    # ── PATCH /api/v1/glossary/domains/{name} ─────────────────────────────
+
+    @app.patch(
+        "/api/v1/glossary/domains/{name}",
+        response_model=GlossaryDomainOut,
+        responses={
+            404: {"description": "來源領域不存在"},
+            409: {"description": "新領域名稱與既有領域撞名"},
+        },
+    )
+    def update_glossary_domain(
+        name: str,
+        body: UpdateGlossaryDomainRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> GlossaryDomainOut:
+        """更新領域說明或改名；改名時同步更新詞庫、本機任務／觀察記錄與設定檔。"""
+        from pipeline.glossary.repo import (  # noqa: PLC0415
+            DomainAlreadyExistsError,
+            DomainNotFoundError,
+            open_job_repo,
+        )
+
+        if body.new_name is not None and body.new_name == name and body.description is None:
+            raise HTTPException(
+                status_code=400,
+                detail="新領域名稱與原名稱相同，請至少提供一項有效變更",
+            )
+
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        try:
+            updated = g_repo.update_domain(
+                name,
+                new_name=body.new_name,
+                description=body.description,
+            )
+        except DomainNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DomainAlreadyExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            _close_quietly(g_repo)
+
+        if updated.name != name:
+            j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+            try:
+                j_repo.rename_domain_references(name, updated.name)
+            finally:
+                _close_quietly(j_repo)
+            _sync_domain_in_config(name, updated.name)
+            cfg = _resolve_config()
+
+        _sys_status_cache[0] = None
+        return _domain_to_out(updated, _effective_domain(cfg))
+
+    # ── DELETE /api/v1/glossary/domains/{name} ────────────────────────────
+
+    @app.delete(
+        "/api/v1/glossary/domains/{name}",
+        response_model=DeleteGlossaryDomainResponse,
+        responses={
+            404: {"description": "來源或目標領域不存在"},
+            409: {"description": "該領域仍有進行中任務，無法刪除"},
+        },
+    )
+    def delete_glossary_domain(
+        name: str,
+        mode: Literal["delete_terms", "migrate"] = Query("delete_terms", description="刪除模式：delete_terms 或 migrate"),
+        target_domain: str | None = Query(None, description="mode=migrate 時的目標領域名稱"),
+        _auth: None = Depends(_check_auth),
+    ) -> DeleteGlossaryDomainResponse:
+        """刪除領域：進行中任務阻擋 409，支援 delete_terms 與 migrate（同名合併）。"""
+        from pipeline.glossary.repo import (  # noqa: PLC0415
+            DomainNotFoundError,
+            open_job_repo,
+            validate_domain_name,
+        )
+
+        cfg = _resolve_config()
+        g_repo = _open_glossary_repo_or_error(cfg)
+        j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+        try:
+            existing = g_repo.get_domain(name)
+            if existing is None:
+                raise HTTPException(status_code=404, detail=f"找不到領域：{name}")
+
+            active_count = j_repo.count_active_jobs_for_domain(name)
+            if active_count > 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"領域「{name}」尚有 {active_count} 筆進行中任務，請待任務完成後再刪除",
+                )
+
+            cleaned_target: str | None = None
+            if mode == "migrate":
+                if not target_domain or not target_domain.strip():
+                    raise HTTPException(
+                        status_code=400,
+                        detail="migrate 模式須指定目標領域 target_domain",
+                    )
+                try:
+                    cleaned_target = validate_domain_name(target_domain)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if cleaned_target == name:
+                    raise HTTPException(status_code=400, detail="目標領域不可與來源領域相同")
+                if g_repo.get_domain(cleaned_target) is None:
+                    raise HTTPException(
+                        status_code=404, detail=f"目標領域不存在：{cleaned_target}"
+                    )
+
+            try:
+                g_repo.delete_domain(name, mode=mode, target_domain=cleaned_target)
+            except DomainNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            if mode == "migrate":
+                assert cleaned_target is not None
+                j_repo.rename_domain_references(name, cleaned_target)
+                _sync_domain_in_config(name, cleaned_target)
+            else:
+                j_repo.clear_domain_observations(name)
+                _sync_domain_in_config(name, None)
+
+            _sys_status_cache[0] = None
+            return DeleteGlossaryDomainResponse(
+                deleted=True,
+                name=name,
+                mode=mode,
+                target_domain=cleaned_target,
+                affected_terms=existing.term_count,
+                affected_aliases=existing.alias_count,
+            )
+        finally:
+            _close_quietly(g_repo, j_repo)
 
     def _load_raw_asr_from_record(job_id: str, record: dict[str, Any]) -> tuple[Path, Any]:
         """從任務紀錄讀取並驗證 raw_asr.json，缺失或無效時拋出 HTTP 400。"""
@@ -3366,30 +3652,8 @@ def create_app(
 
     # ── 設定檔原子寫入共用 helper ─────────────────────────────────────────────────
 
-    def _atomic_config_write(
-        update_fn: "Callable[[dict[str, Any]], dict[str, Any]]",
-    ) -> None:
-        """原子讀合並寫設定檔；現有設定無法解析時拋出 HTTPException 409。
-
-        :param update_fn: 接受現有資料 dict，回傳合並後的新 dict。
-        """
-        import tomllib as _tomllib  # noqa: PLC0415
-
+    def _write_toml_atomic(write_path: Path, new_data: dict[str, Any]) -> None:
         from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
-
-        write_path = _effective_config_write_path()
-        existing_data: dict[str, Any] = {}
-        if write_path.is_file():
-            try:
-                with open(write_path, "rb") as f:
-                    existing_data = _tomllib.load(f)
-            except (OSError, ValueError) as exc:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
-                ) from exc
-
-        new_data = update_fn(existing_data)
 
         write_path.parent.mkdir(parents=True, exist_ok=True)
         toml_str = serialize_toml(new_data)
@@ -3400,6 +3664,75 @@ def create_app(
         except Exception as exc:
             tmp_p.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"設定檔寫入失敗：{exc}") from exc
+
+    def _sync_domain_in_config(old_name: str, new_name: str | None) -> bool:
+        """在設定鎖保護下，同步更新或清除 config.toml 頂層 domain 與 [pipeline].domain。"""
+        import tomllib as _tomllib  # noqa: PLC0415
+
+        write_path = _effective_config_write_path()
+        with _config_lock:
+            if not write_path.is_file():
+                return False
+            try:
+                with open(write_path, "rb") as f:
+                    existing_data = _tomllib.load(f)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
+                ) from exc
+
+            changed = False
+            if existing_data.get("domain") == old_name:
+                if new_name is None:
+                    existing_data.pop("domain", None)
+                else:
+                    existing_data["domain"] = new_name
+                changed = True
+
+            pipeline_sec = existing_data.get("pipeline")
+            if isinstance(pipeline_sec, dict) and pipeline_sec.get("domain") == old_name:
+                pipeline_copy = dict(pipeline_sec)
+                if new_name is None:
+                    pipeline_copy.pop("domain", None)
+                else:
+                    pipeline_copy["domain"] = new_name
+                if pipeline_copy:
+                    existing_data["pipeline"] = pipeline_copy
+                else:
+                    existing_data.pop("pipeline", None)
+                changed = True
+
+            if not changed:
+                return False
+
+            _write_toml_atomic(write_path, existing_data)
+            return True
+
+    def _atomic_config_write(
+        update_fn: "Callable[[dict[str, Any]], dict[str, Any]]",
+    ) -> None:
+        """原子讀合並寫設定檔；現有設定無法解析時拋出 HTTPException 409。
+
+        :param update_fn: 接受現有資料 dict，回傳合並後的新 dict。
+        """
+        import tomllib as _tomllib  # noqa: PLC0415
+
+        write_path = _effective_config_write_path()
+        with _config_lock:
+            existing_data: dict[str, Any] = {}
+            if write_path.is_file():
+                try:
+                    with open(write_path, "rb") as f:
+                        existing_data = _tomllib.load(f)
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"現有設定檔無法解析，已拒絕寫入以免覆蓋：{write_path}（{exc}）",
+                    ) from exc
+
+            new_data = update_fn(existing_data)
+            _write_toml_atomic(write_path, new_data)
 
     # ── Pipeline 設定 Pydantic 模型 ───────────────────────────────────────────
 
@@ -3424,6 +3757,7 @@ def create_app(
         effective_diarization: str = "nemotron3"
         effective_engine_concurrency: int = 3
         effective_language: str = "zh"
+        effective_domain: str = "資安"
         effective_no_summary: bool = True  # API 內建預設：不產總結
         effective_no_correction: bool = False
         effective_docx: bool = False
@@ -3487,6 +3821,7 @@ def create_app(
             effective_diarization=pl.diarization or "nemotron3",
             effective_engine_concurrency=pl.engine_concurrency or 3,
             effective_language=effective_lang,
+            effective_domain=_effective_domain(cfg),
             effective_no_summary=bool(pl.no_summary) if pl.no_summary is not None else True,
             effective_no_correction=bool(pl.no_correction) if pl.no_correction is not None else False,
             effective_docx=bool(pl.docx) if pl.docx is not None else False,
@@ -3564,6 +3899,16 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        # 2c. 驗證 domain（空字串視為清除，非空時套用領域名稱規範）
+        cleaned_domain: str | None = None
+        if body.domain is not None:
+            if body.domain.strip():
+                from pipeline.glossary.repo import validate_domain_name  # noqa: PLC0415
+                try:
+                    cleaned_domain = validate_domain_name(body.domain)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         # 3. 原子寫入
         def _update(existing: dict[str, Any]) -> dict[str, Any]:
             pipeline_data: dict[str, Any] = dict(existing.get("pipeline") or {})
@@ -3574,7 +3919,7 @@ def create_app(
                 "diarization": cleaned_diarization,
                 "engine_concurrency": body.engine_concurrency,
                 "language": body.language,
-                "domain": body.domain,
+                "domain": cleaned_domain,
                 "correction_llm": body.correction_llm,
                 "summary_llm": body.summary_llm,
                 "no_summary": body.no_summary,

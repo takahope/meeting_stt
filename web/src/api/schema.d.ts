@@ -24,6 +24,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/glossary/domains": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Glossary Domains
+         * @description 查詢所有已登記領域與詞庫規模統計。
+         */
+        get: operations["list_glossary_domains_api_v1_glossary_domains_get"];
+        put?: never;
+        /**
+         * Create Glossary Domain
+         * @description 建立新領域（支援無標準詞的空領域持久化）。
+         */
+        post: operations["create_glossary_domain_api_v1_glossary_domains_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/glossary/domains/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Glossary Domain
+         * @description 刪除領域：進行中任務阻擋 409，支援 delete_terms 與 migrate（同名合併）。
+         */
+        delete: operations["delete_glossary_domain_api_v1_glossary_domains__name__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Glossary Domain
+         * @description 更新領域說明或改名；改名時同步更新詞庫、本機任務／觀察記錄與設定檔。
+         */
+        patch: operations["update_glossary_domain_api_v1_glossary_domains__name__patch"];
+        trace?: never;
+    };
     "/api/v1/glossary/revoke": {
         parameters: {
             query?: never;
@@ -807,6 +855,23 @@ export interface components {
             term_id: number;
         };
         /**
+         * CreateGlossaryDomainRequest
+         * @description 建立領域請求模型。
+         */
+        CreateGlossaryDomainRequest: {
+            /**
+             * Description
+             * @description 領域用途說明
+             * @default
+             */
+            description: string;
+            /**
+             * Name
+             * @description 領域名稱
+             */
+            name: string;
+        };
+        /**
          * CreateGlossaryTermRequest
          * @description 手動新增標準詞請求模型。
          */
@@ -878,6 +943,36 @@ export interface components {
             deleted: boolean;
             /** Term Id */
             term_id: number;
+        };
+        /**
+         * DeleteGlossaryDomainResponse
+         * @description 刪除領域回應模型。
+         */
+        DeleteGlossaryDomainResponse: {
+            /**
+             * Affected Aliases
+             * @default 0
+             */
+            affected_aliases: number;
+            /**
+             * Affected Terms
+             * @default 0
+             */
+            affected_terms: number;
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "delete_terms" | "migrate";
+            /** Name */
+            name: string;
+            /** Target Domain */
+            target_domain?: string | null;
         };
         /**
          * DeleteJobResponse
@@ -965,6 +1060,42 @@ export interface components {
             occurrence_count: number;
             /** Source */
             source: string;
+        };
+        /**
+         * GlossaryDomainOut
+         * @description 領域詳情與詞庫統計回應模型。
+         */
+        GlossaryDomainOut: {
+            /** Active Term Count */
+            active_term_count: number;
+            /** Alias Count */
+            alias_count: number;
+            /** Created At */
+            created_at: string;
+            /** Description */
+            description: string;
+            /** Is Default */
+            is_default: boolean;
+            /** Name */
+            name: string;
+            /** Term Count */
+            term_count: number;
+            /** Updated At */
+            updated_at: string;
+            /** Verified Alias Count */
+            verified_alias_count: number;
+        };
+        /**
+         * GlossaryDomainsResponse
+         * @description 領域清單回應模型。
+         */
+        GlossaryDomainsResponse: {
+            /** Default Domain */
+            default_domain: string;
+            /** Domains */
+            domains: components["schemas"]["GlossaryDomainOut"][];
+            /** Total */
+            total: number;
         };
         /**
          * GlossaryStatsResponse
@@ -1394,6 +1525,11 @@ export interface components {
              * @default false
              */
             effective_docx: boolean;
+            /**
+             * Effective Domain
+             * @default 資安
+             */
+            effective_domain: string;
             /**
              * Effective Engine Concurrency
              * @default 3
@@ -1889,6 +2025,22 @@ export interface components {
             ok: boolean;
         };
         /**
+         * UpdateGlossaryDomainRequest
+         * @description 編輯領域（改名與／或修改說明）請求模型。
+         */
+        UpdateGlossaryDomainRequest: {
+            /**
+             * Description
+             * @description 新領域用途說明（選填）
+             */
+            description?: string | null;
+            /**
+             * New Name
+             * @description 新領域名稱（選填）
+             */
+            new_name?: string | null;
+        };
+        /**
          * UpdateTermStatusRequest
          * @description 變更標準詞狀態請求模型。
          */
@@ -1984,6 +2136,167 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DeleteAliasResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_glossary_domains_api_v1_glossary_domains_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryDomainsResponse"];
+                };
+            };
+        };
+    };
+    create_glossary_domain_api_v1_glossary_domains_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Meeting-User"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGlossaryDomainRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryDomainOut"];
+                };
+            };
+            /** @description 同名領域已存在 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_glossary_domain_api_v1_glossary_domains__name__delete: {
+        parameters: {
+            query?: {
+                /** @description 刪除模式：delete_terms 或 migrate */
+                mode?: "delete_terms" | "migrate";
+                /** @description mode=migrate 時的目標領域名稱 */
+                target_domain?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteGlossaryDomainResponse"];
+                };
+            };
+            /** @description 來源或目標領域不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 該領域仍有進行中任務，無法刪除 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_glossary_domain_api_v1_glossary_domains__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGlossaryDomainRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryDomainOut"];
+                };
+            };
+            /** @description 來源領域不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 新領域名稱與既有領域撞名 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

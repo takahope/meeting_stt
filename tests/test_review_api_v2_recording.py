@@ -691,3 +691,59 @@ qwen3 = "ja"
     assert len(seen_calls) == 2
     assert seen_calls[1]["language"] == "en"
     assert seen_calls[1]["engine_languages"] == {"breeze": "auto", "qwen3": "ja"}
+
+
+def test_post_recordings_with_newly_created_empty_domain(
+    tmp_path: Path, _db_urls, _empty_config, _minimal_raw_asr_json
+) -> None:
+    """以 POST /api/v1/glossary/domains 新建空領域後，POST /api/v1/recordings 可單次覆寫並落庫該領域。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    seen_domains: list[str] = []
+
+    def _capturing_transcribe(**kwargs: Any) -> Path:
+        seen_domains.append(kwargs.get("domain", ""))
+        out_dir = Path(kwargs["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "raw_asr.json"
+        out.write_bytes(_minimal_raw_asr_json)
+        return out
+
+    g_url, j_url = _db_urls
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=_empty_config,
+            jobs_base_dir=tmp_path / "jobs",
+            job_executor=lambda task: task(),
+            transcribe_fn=_capturing_transcribe,
+            mac_env_check_fn=_mac_env_ok,
+            ffprobe_fn=_fake_ffprobe,
+        )
+    )
+
+    dom_resp = client.post(
+        "/api/v1/glossary/domains",
+        json={"name": "新創專案", "description": "尚未建立詞條"},
+    )
+    assert dom_resp.status_code == 201, dom_resp.text
+
+    rec_resp = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("meet.m4a", b"FAKE", "audio/mp4")},
+        data={"domain": "新創專案"},
+    )
+    assert rec_resp.status_code == 202, rec_resp.text
+    job_id = rec_resp.json()["job_id"]
+
+    assert seen_domains == ["新創專案"]
+    j_repo = open_job_repo(j_url)
+    record = j_repo.get_job(job_id)
+    j_repo.close()
+    assert record is not None
+    assert record["domain_tag"] == "新創專案"
+    # 全域設定未被改動
+    assert client.get("/api/v1/settings/pipeline").json()["effective_domain"] == "資安"

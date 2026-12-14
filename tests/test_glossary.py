@@ -804,3 +804,296 @@ class TestRetrievalPg:
         assert c is not None
         assert c.match_type == "alias_exact"
         assert c.score == 1.0
+
+
+# ── Ticket 57：領域資料表遷移、自動回填與統計 ─────────────────────────────────
+
+
+class TestDomainMigrationAndBackfill:
+    def test_002_domains_migration_backfills_legacy_terms_and_is_idempotent(self, tmp_path: Path):
+        """僅含 001_glossary.sql 的舊庫升級後自動回填 glossary_domains，且可冪等重入。"""
+        import sqlite3
+        from pipeline.glossary.repo import _MIGRATIONS_DIR, _split_sql, open_glossary_repo
+
+        db = tmp_path / "legacy_glossary.db"
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations "
+            "(version TEXT PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+        )
+        sql_001 = (_MIGRATIONS_DIR / "shared" / "001_glossary.sql").read_text(encoding="utf-8")
+        for stmt in _split_sql(sql_001):
+            conn.execute(stmt)
+        conn.execute("INSERT INTO schema_migrations (version) VALUES ('001_glossary.sql')")
+        conn.execute(
+            "INSERT INTO glossary_terms (canonical_term, domain_tag, language) VALUES (?, ?, ?)",
+            ("資安署", "資安", "zh"),
+        )
+        conn.execute(
+            "INSERT INTO glossary_terms (canonical_term, domain_tag, language) VALUES (?, ?, ?)",
+            ("電子病歷", "醫療", "zh"),
+        )
+        conn.execute(
+            "INSERT INTO glossary_terms (canonical_term, domain_tag, language) VALUES (?, ?, ?)",
+            ("滲透測試", "資安", "zh"),
+        )
+        conn.commit()
+        conn.close()
+
+        # 開啟 Repo 觸發 002_domains.sql 遷移
+        repo = open_glossary_repo(f"sqlite:///{db}")
+        try:
+            s = repo.stats()
+            assert s.domains == ["資安", "醫療"]
+        finally:
+            repo.close()
+
+        # 再次直接執行 002_domains.sql 應具冪等性不報錯
+        sql_002 = (_MIGRATIONS_DIR / "shared" / "002_domains.sql").read_text(encoding="utf-8")
+        conn2 = sqlite3.connect(str(db))
+        try:
+            for stmt in _split_sql(sql_002):
+                conn2.execute(stmt)
+            rows = conn2.execute("SELECT name FROM glossary_domains ORDER BY name").fetchall()
+            assert [r[0] for r in rows] == ["資安", "醫療"]
+        finally:
+            conn2.close()
+
+    def test_002_domains_sql_is_pg_compatible_without_insert_or_ignore(self):
+        """002_domains.sql 不可使用 INSERT OR IGNORE，且經 _adapt_sql_for_pg 轉譯後含 ON CONFLICT。"""
+        from pipeline.glossary.repo import _MIGRATIONS_DIR, _adapt_sql_for_pg
+
+        sql_path = _MIGRATIONS_DIR / "shared" / "002_domains.sql"
+        assert sql_path.is_file()
+        raw_sql = sql_path.read_text(encoding="utf-8")
+        assert "INSERT OR IGNORE" not in raw_sql.upper()
+        adapted = _adapt_sql_for_pg(raw_sql)
+        assert "CREATE TABLE IF NOT EXISTS glossary_domains" in adapted
+        assert "ON CONFLICT (name) DO NOTHING" in adapted
+
+    def test_add_term_ensures_domain_registered_and_stats_includes_empty_domains(
+        self, sqlite_glossary_repo
+    ):
+        """add_term 應自動確保領域存在於 glossary_domains，且 stats().domains 包含空領域。"""
+        sqlite_glossary_repo.add_term("零信任", "新創領域", "zh")
+        sqlite_glossary_repo.create_domain("空領域", description="尚無標準詞")
+        s = sqlite_glossary_repo.stats()
+        assert s.domains == ["新創領域", "空領域"]
+
+
+class TestDomainNameValidationAndRepoCrud:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("  資安  ", "資安"),
+            ("AI Ops 2026-v1_test", "AI Ops 2026-v1_test"),
+            ("a" * 64, "a" * 64),
+        ],
+    )
+    def test_validate_domain_name_accepts_valid_names(self, raw: str, expected: str):
+        from pipeline.glossary.repo import validate_domain_name
+
+        assert validate_domain_name(raw) == expected
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "",
+            "   ",
+            "a" * 65,
+            "資安\n測試",
+            "資安\n",
+            "\t資安",
+            "資安\t測試",
+            "資安\x00",
+            "資安\x7f",
+        ],
+    )
+    def test_validate_domain_name_rejects_invalid_names(self, bad: str):
+        from pipeline.glossary.repo import validate_domain_name
+
+        with pytest.raises(ValueError):
+            validate_domain_name(bad)
+
+    def test_create_get_list_domains_counts_without_join_multiplication(self, sqlite_glossary_repo):
+        """list_domains 與 get_domain 應正確統計標準詞、啟用數與別名數（無多表 JOIN 膨脹）。"""
+        from pipeline.glossary.repo import DomainAlreadyExistsError
+
+        d_empty = sqlite_glossary_repo.create_domain("空領域", description="尚未匯入", created_by="alice")
+        assert d_empty.name == "空領域"
+        assert d_empty.description == "尚未匯入"
+        assert d_empty.created_by == "alice"
+        assert d_empty.term_count == 0
+
+        with pytest.raises(DomainAlreadyExistsError):
+            sqlite_glossary_repo.create_domain("  空領域  ")
+
+        sqlite_glossary_repo.create_domain("資安", description="資安會議", created_by="bob")
+        t1 = sqlite_glossary_repo.add_term("資安署", "資安", "zh", status="active")
+        sqlite_glossary_repo.upsert_alias(t1, "治安署", "manual_seed", is_verified=1)
+        sqlite_glossary_repo.upsert_alias(t1, "子安署", "llm_auto", is_verified=0)
+        t2 = sqlite_glossary_repo.add_term("零信任", "資安", "zh", status="candidate")
+        sqlite_glossary_repo.upsert_alias(t2, "靈信任", "human_diff", is_verified=1)
+
+        domains = {d.name: d for d in sqlite_glossary_repo.list_domains()}
+        assert list(domains.keys()) == ["空領域", "資安"]
+        sec = domains["資安"]
+        assert sec.term_count == 2
+        assert sec.active_term_count == 1
+        assert sec.alias_count == 3
+        assert sec.verified_alias_count == 2
+
+        fetched = sqlite_glossary_repo.get_domain("資安")
+        assert fetched is not None
+        assert fetched.term_count == 2
+        assert fetched.verified_alias_count == 2
+        assert sqlite_glossary_repo.get_domain("不存在") is None
+
+    def test_update_domain_rename_cascades_and_blocks_collision(self, sqlite_glossary_repo):
+        """update_domain 改名須同步更新 glossary_terms.domain_tag，撞名須回 DomainAlreadyExistsError。"""
+        from pipeline.glossary.repo import DomainAlreadyExistsError, DomainNotFoundError
+
+        sqlite_glossary_repo.create_domain("資安", description="舊說明")
+        sqlite_glossary_repo.create_domain("醫療", description="醫療")
+        tid = sqlite_glossary_repo.add_term("資安署", "資安", "zh")
+
+        # 僅改說明
+        updated_desc = sqlite_glossary_repo.update_domain("資安", description="新說明")
+        assert updated_desc.name == "資安"
+        assert updated_desc.description == "新說明"
+
+        # 撞名阻擋
+        with pytest.raises(DomainAlreadyExistsError):
+            sqlite_glossary_repo.update_domain("資安", new_name="醫療")
+        assert sqlite_glossary_repo.get_term(tid).domain_tag == "資安"
+
+        # 改名級聯
+        renamed = sqlite_glossary_repo.update_domain("資安", new_name="國防資安", description="更新後")
+        assert renamed.name == "國防資安"
+        assert renamed.description == "更新後"
+        assert renamed.term_count == 1
+        assert sqlite_glossary_repo.get_domain("資安") is None
+        assert sqlite_glossary_repo.get_term(tid).domain_tag == "國防資安"
+
+        with pytest.raises(DomainNotFoundError):
+            sqlite_glossary_repo.update_domain("不存在", description="x")
+
+    def test_delete_domain_delete_terms_and_migrate_merges_collisions(self, sqlite_glossary_repo):
+        """delete_domain 支援 delete_terms 級聯清除與 migrate 同名標準詞/別名合併。"""
+        from pipeline.glossary.repo import DomainNotFoundError
+
+        sqlite_glossary_repo.create_domain("來源")
+        sqlite_glossary_repo.create_domain("目標")
+        sqlite_glossary_repo.create_domain("待清")
+
+        # 待清領域（delete_terms）
+        t_del = sqlite_glossary_repo.add_term("一次性詞", "待清", "zh")
+        sqlite_glossary_repo.upsert_alias(t_del, "一次詞", "manual_seed", is_verified=1)
+        sqlite_glossary_repo.delete_domain("待清", mode="delete_terms")
+        assert sqlite_glossary_repo.get_domain("待清") is None
+        assert sqlite_glossary_repo.get_term(t_del) is None
+
+        # migrate：目標已有同名標準詞「零信任」與部分重複別名
+        t_dst = sqlite_glossary_repo.add_term(
+            "零信任", "目標", "zh",
+            status="candidate", priority_weight=1.0, description="目標說明",
+        )
+        sqlite_glossary_repo.increment_hit_count(t_dst)  # hit_count = 1
+        sqlite_glossary_repo.upsert_alias(t_dst, "靈信任", "llm_auto", is_verified=0, confidence_score=0.6)
+
+        t_src_dup = sqlite_glossary_repo.add_term(
+            "零信任", "來源", "zh",
+            status="active", priority_weight=3.0, description="來源補充",
+        )
+        sqlite_glossary_repo.increment_hit_count(t_src_dup)
+        sqlite_glossary_repo.increment_hit_count(t_src_dup)  # hit_count = 2
+        sqlite_glossary_repo.upsert_alias(t_src_dup, "靈信任", "human_diff", is_verified=1, confidence_score=0.95)
+        sqlite_glossary_repo.upsert_alias(t_src_dup, "零信韌", "manual_seed", is_verified=1)
+
+        # 不衝突的詞條直接搬遷
+        t_src_unique = sqlite_glossary_repo.add_term("微分段", "來源", "zh")
+        sqlite_glossary_repo.upsert_alias(t_src_unique, "微分斷", "manual_seed", is_verified=1)
+
+        with pytest.raises(ValueError):
+            sqlite_glossary_repo.delete_domain("來源", mode="migrate", target_domain="來源")
+        with pytest.raises(DomainNotFoundError):
+            sqlite_glossary_repo.delete_domain("來源", mode="migrate", target_domain="不存在")
+
+        sqlite_glossary_repo.delete_domain("來源", mode="migrate", target_domain="目標")
+
+        assert sqlite_glossary_repo.get_domain("來源") is None
+        assert sqlite_glossary_repo.get_term(t_src_dup) is None
+
+        merged = sqlite_glossary_repo.get_term_by_canonical("零信任", "目標", "zh")
+        assert merged is not None
+        assert merged.status == "active"
+        assert merged.priority_weight == pytest.approx(3.0)
+        assert merged.hit_count == 3
+        assert "目標說明" in merged.description and "來源補充" in merged.description
+
+        aliases = {a.alias_text: a for a in sqlite_glossary_repo.list_aliases(merged.id)}
+        assert set(aliases.keys()) == {"靈信任", "零信韌"}
+        assert aliases["靈信任"].is_verified == 1
+        assert aliases["靈信任"].occurrence_count == 2
+        assert aliases["靈信任"].confidence_score == pytest.approx(0.95)
+        assert aliases["靈信任"].source == "human_diff"
+
+        moved = sqlite_glossary_repo.get_term_by_canonical("微分段", "目標", "zh")
+        assert moved is not None
+        assert moved.id == t_src_unique
+        assert [a.alias_text for a in sqlite_glossary_repo.list_aliases(moved.id)] == ["微分斷"]
+
+
+class TestJobRepoDomainMethods:
+    def test_count_active_jobs_for_domain(self, sqlite_job_repo):
+        """僅統計 queued/running/transcribing/processing 進行中任務。"""
+        for idx, status in enumerate(
+            ["queued", "running", "transcribing", "processing", "pending", "llm_done", "failed", "human_reviewed"]
+        ):
+            sqlite_job_repo.create_job(f"job-sec-{idx}", f"a{idx}.m4a", "資安", job_status=status)
+        sqlite_job_repo.create_job("job-other-0", "other.m4a", "醫療", job_status="queued")
+
+        assert sqlite_job_repo.count_active_jobs_for_domain("資安") == 4
+        assert sqlite_job_repo.count_active_jobs_for_domain("醫療") == 1
+        assert sqlite_job_repo.count_active_jobs_for_domain("空領域") == 0
+
+    def test_rename_domain_references_updates_jobs_and_observations_without_collision_error(
+        self, sqlite_job_repo
+    ):
+        """rename_domain_references 應更新任務與觀察記錄，遇觀察唯一鍵衝突不報錯。"""
+        sqlite_job_repo.create_job(
+            "j1", "a.m4a", "舊領域",
+            job_status="llm_done",
+            request_params=json.dumps({"domain": "舊領域", "language": "zh"}, ensure_ascii=False),
+        )
+        sqlite_job_repo.create_job("j2", "b.m4a", "其他", job_status="llm_done")
+
+        sqlite_job_repo.add_alias_observation("治安署", "資安署", "舊領域", "h1", "cohere")
+        sqlite_job_repo.add_alias_observation("子安署", "資安署", "舊領域", "h2", "breeze")
+        # 目標領域已存在相同觀察鍵，模擬 migrate 情境
+        sqlite_job_repo.add_alias_observation("治安署", "資安署", "新領域", "h1", "cohere")
+
+        sqlite_job_repo.rename_domain_references("舊領域", "新領域")
+
+        j1 = sqlite_job_repo.get_job("j1")
+        assert j1["domain_tag"] == "新領域"
+        assert json.loads(j1["request_params"])["domain"] == "新領域"
+        assert sqlite_job_repo.get_job("j2")["domain_tag"] == "其他"
+
+        assert sqlite_job_repo.count_alias_observations("治安署", "資安署", "舊領域") == (0, 0)
+        assert sqlite_job_repo.count_alias_observations("治安署", "資安署", "新領域") == (1, 1)
+        assert sqlite_job_repo.count_alias_observations("子安署", "資安署", "新領域") == (1, 1)
+
+    def test_clear_domain_observations_keeps_historical_jobs(self, sqlite_job_repo):
+        """clear_domain_observations 僅清觀察記錄，保留已完成與失敗任務的原始領域標籤。"""
+        sqlite_job_repo.create_job("j-done", "a.m4a", "廢棄領域", job_status="llm_done")
+        sqlite_job_repo.create_job("j-fail", "b.m4a", "廢棄領域", job_status="failed")
+        sqlite_job_repo.add_alias_observation("誤聽", "標準", "廢棄領域", "h1", "cohere")
+        sqlite_job_repo.add_alias_observation("誤聽", "標準", "保留領域", "h2", "cohere")
+
+        deleted = sqlite_job_repo.clear_domain_observations("廢棄領域")
+        assert deleted == 1
+        assert sqlite_job_repo.count_alias_observations("誤聽", "標準", "廢棄領域") == (0, 0)
+        assert sqlite_job_repo.count_alias_observations("誤聽", "標準", "保留領域") == (1, 1)
+        assert sqlite_job_repo.get_job("j-done")["domain_tag"] == "廢棄領域"
+        assert sqlite_job_repo.get_job("j-fail")["domain_tag"] == "廢棄領域"
