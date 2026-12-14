@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 61
 
@@ -43,3 +43,4 @@
 - `pipeline/voiceprint/repo.py` 補齊 `list_all_samples()`（供一鍵重算）與 `delete_job_speaker_voiceprints()`（供任務刪除清理）。
 - `pipeline/review_api.py` 支援注入 `voiceprints_db_url`、`voiceprints_clips_dir`、`voiceprint_extractor`；整合錄音與 `from_audio` 重跑自動預填與預覽音訊抽取、雙向同步 `[voiceprint].enabled` 與 `/api/v1/settings/pipeline`、實作 16 個聲紋／確認端點（共用 `_apply_job_speakers_update` 與 `_safe_wav_stream_response`），並於 `DELETE /api/v1/jobs/{job_id}` 清理任務映射而不觸及已入庫樣本。
 - 同步更新 `docs/api/openapi.json`、`web/src/api/schema.d.ts` 與 `web/src/test/factories.ts`，並通過後端 243 項非 loopback 測試與前端 `schema-sync.test.ts`、`tsc --noEmit`。
+- 雙軸 Code Review 後補齊 `pyannote_community_1` 原生向量入庫與次場原生優先端到端驗證、`project_and_export_cues` 修復多標籤合併同名後單獨改名誤替換、公開 `read_raw_config_toml` 與 `validate_safe_identifier` 去重；整合後全量 `.venv/bin/pytest -m "not mac" -q` → **1279 passed, 17 skipped, 6 deselected**。

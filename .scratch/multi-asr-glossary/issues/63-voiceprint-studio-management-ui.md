@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 62
 
@@ -33,3 +33,4 @@
 - `FormData` 上傳（樣本上傳與單檔快速比對）皆直接交由 `apiRequest` 傳遞 `FormData` 至 `fetch`，不強制設定 `Content-Type: application/json`。
 - 所有表單使用 `noValidate` 搭配繁體中文即時驗證；人物永久刪除對話框明確警示將刪除音訊檔、向量、原型與任務映射且不動既往逐字稿、字幕與總結。
 - 已執行 `npm --prefix web test`（10 檔 125 項測試全過，含 `schema-sync.test.ts`）與 `npm --prefix web run build`（`tsc --noEmit && vite build` 通過）。
+- 雙軸 Code Review 後於 `AuthorizedAudio.tsx` 補上 `URL.revokeObjectURL` 防護、`useConfirmJobSpeakersMutation` 補齊 `['job-segments', jobId]` 失效及 `pyannote_community_1` 標籤相容，並於 `VoiceprintSettingsTab.tsx` 補充單檔測試僅評估 CAM++ 說明；整合後 `npm --prefix web test` → **10 files / 131 tests passed**、`npm --prefix web run build` 通過。

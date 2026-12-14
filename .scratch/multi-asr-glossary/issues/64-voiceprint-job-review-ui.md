@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 62（與工單 63 互相獨立，可並行實作，共用工單 62 產出之 `schema.d.ts`）
 
@@ -33,3 +33,4 @@
 - 每位說話者支援四種身分操作（保留未知、單次顯示名稱、下拉綁定既有 `profile_id`、就地新建人物 `new_profile_name`）與候選一鍵帶入；「確認後將此乾淨片段加入／更新聲紋」僅於 `has_preview_clip === true` 且已綁定既有或填入新人物名稱時啟用，停用時顯示具體原因；語言預設帶入任務 `request_params.language`（`auto` 或未指定時預設 `zh`）並支援 `zh`/`en`/`ja` 切換。
 - 於 `web/src/pages/studio/JobDetailPage.tsx` 在非進行中且 `diarization_enabled !== false` 時將面板置於「產物預覽與下載」上方；`POST /speakers/confirm` 成功後使 `['job', id]`、`['job-file', id]`、`['job-speakers-voiceprints', id]`、`['voiceprints']` 與 `['job-segments', id]` 失效刷新。
 - 確認 `web/src/components/oneclick/ResultView.tsx` 已支援自動預填顯示名稱與極簡單次改名，無須修改程式碼；於 `OneClick.test.tsx` 補齊自動預填與極簡邊界驗證測試，並於 `jobs-and-dashboard.test.tsx` 補齊 4 支面板測試與 local MSW 預設 handler。
+- 雙軸 Code Review 後重構 `JobSpeakersVoiceprintPanel.tsx` 統一改用 `AuthorizedAudio`（補齊 `SERVICE_API_KEY` Bearer 音訊串流）與共用 `web/src/components/voiceprints/api.ts` hooks／工具；整合後 `npm --prefix web test` → **10 files / 131 tests passed**、`npm --prefix web run build` 通過。

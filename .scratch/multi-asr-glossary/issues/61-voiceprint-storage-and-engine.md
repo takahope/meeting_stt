@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** —
 
@@ -38,3 +38,4 @@
 - `CampplusOnnxExtractor` 延遲匯入 `huggingface_hub`、`kaldi_native_fbank`、`onnxruntime` 與 `numpy`，固定 `CPUExecutionProvider`，輸入設定 `samp_freq=16000`、`dither=0.0`、`snip_edges=True`、`num_bins=80` 與逐句 CMVN。
 - `pipeline/diarization_backends.py` 新增 `_ensure_torchaudio_compat()` 修補 `torchaudio.list_audio_backends` 缺失對殘留 `speechbrain` 的衝擊，並提供 `diarize_with_embeddings` 與 `run_diarization_with_embeddings` 相容 `DiarizeOutput` 與舊式 `Annotation`，保留原 `diarize()` 介面完全相容。
 - 本機 `.venv` 未安裝 `onnxruntime` 與 `kaldi-native-fbank`，故 `@pytest.mark.mac` 實機推論冒煙測試已標記並以 `importorskip` 防護，其餘單元與整合測試（104 passed）均已驗證通過。
+- 雙軸 Code Review 後補齊 `002_native_embedding.sql`（保存 `job_speaker_voiceprints.native_model` / `native_dim` / `native_vector`）、共用 `extractor.l2_normalize` 與 `validate_safe_identifier` 去重；整合後全量 `.venv/bin/pytest -m "not mac" -q` → **1279 passed, 17 skipped, 6 deselected**。
