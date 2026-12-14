@@ -1909,6 +1909,13 @@
             "title": "Effective Engine Concurrency",
             "type": "integer"
           },
+          "effective_engine_languages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Effective Engine Languages",
+            "type": "object"
+          },
           "effective_engines": {
             "items": {
               "type": "string"
@@ -1946,6 +1953,20 @@
               }
             ],
             "title": "Engine Concurrency"
+          },
+          "engine_languages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Languages"
           },
           "engines": {
             "anyOf": [
@@ -2338,6 +2359,27 @@
               }
             ],
             "title": "Engine Concurrency"
+          },
+          "engine_languages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Languages"
           },
           "engines": {
             "anyOf": [

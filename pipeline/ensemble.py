@@ -19,7 +19,7 @@ M0 實測三引擎並行節省約 37%（8.22 s → 5.28 s）。
 
 每個 ``EngineResult`` 在回傳前套用：
 1. 幻覺過濾：``hallucination.is_hallucination(text)`` 為 True → text 設為 ``None``。
-2. OpenCC 繁體化：``language == "zh"`` 時，對 text 與每個 word 套用 ``text.to_traditional``。
+2. OpenCC 繁體化：有效語言為 ``"zh"``、``"auto"`` 或 ``None`` 時，對 text 與每個 word 套用 ``text.to_traditional``；明確指定 ``"en"``、``"ja"`` 等其他語言時跳過。
 """
 
 from __future__ import annotations
@@ -28,10 +28,11 @@ import json
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from pipeline.config import resolve_engine_language
 from pipeline.engines.base import AsrEngine, EnginePrompt, EngineResult, SegmentAudio
 from pipeline.hallucination import is_hallucination
 from pipeline.models import WordToken
@@ -46,6 +47,7 @@ def run_ensemble(
     engine_concurrency: int = 1,
     executor: Callable[[list[AsrEngine], Any], Any] | None = None,
     timings: dict[str, float] | None = None,
+    engine_languages: Mapping[str, str] | None = None,
 ) -> dict[str, list[EngineResult]]:
     """以引擎組合對所有 Segment 進行轉錄，回傳各引擎的結果清單。
 
@@ -53,27 +55,37 @@ def run_ensemble(
         segments:           所有待轉錄的 SegmentAudio 清單。
         engines:            引擎組合（AsrEngine 實例清單）。
         prompts:            依引擎 name 鍵入的提示詞；不在表中或值為 None 均不注入。
-        language:           語言代碼（``"zh"``、``"en"``、``"ja"`` 或 None）。
+        language:           全域語言代碼（``"zh"``、``"en"``、``"ja"``、``"auto"`` 或 None）。
         engine_concurrency: 並行子程序數（> 1 → Mac 子程序並行；= 1 → 依序執行）。
         executor:           預留插拔點，目前忽略。
         timings:            若提供，填入各引擎 load→transcribe→release 的耗時（秒）。
+        engine_languages:   各引擎個別語言覆寫映射（優先於 ``language``）。
 
     Returns:
         ``{engine_name: [EngineResult, ...]}`` 字典；
         所有引擎都有條目，失敗引擎的結果以 ``error`` 記錄。
     """
     if engine_concurrency > 1 and len(engines) > 1:
-        return _run_parallel(segments, engines, prompts, language, engine_concurrency, timings)
+        return _run_parallel(
+            segments,
+            engines,
+            prompts,
+            language,
+            engine_concurrency,
+            timings,
+            engine_languages=engine_languages,
+        )
 
     # 依序執行（engine_concurrency == 1 或只有單一引擎）
     results: dict[str, list[EngineResult]] = {}
     for engine in engines:
         t0 = time.monotonic()
+        effective_lang = resolve_engine_language(engine.name, language, engine_languages)
         results[engine.name] = _run_one_engine(
             engine,
             segments,
             prompts.get(engine.name),
-            language,
+            effective_lang,
         )
         if timings is not None:
             timings[engine.name] = time.monotonic() - t0
@@ -87,6 +99,7 @@ def _run_parallel(
     language: str | None,
     max_workers: int,
     timings: dict[str, float] | None = None,
+    engine_languages: Mapping[str, str] | None = None,
 ) -> dict[str, list[EngineResult]]:
     """以子程序並行執行引擎（Mac 多子程序路徑，M0 §3）。
 
@@ -130,12 +143,13 @@ def _run_parallel(
             """啟動單一引擎子程序。"""
             engine_cls = type(engine).__module__ + "." + type(engine).__name__
             engine_model_id = getattr(engine, "_model_id", None)
+            effective_lang = resolve_engine_language(engine.name, language, engine_languages)
             task_data = {
                 "engine_cls": engine_cls,
                 "engine_model_id": engine_model_id,
                 "segments": segs_data,
                 "prompt_text": prompts_data.get(engine.name),
-                "language": language,
+                "language": effective_lang,
                 "out_path": str(out_path),
             }
             task_json = tmp / f"{engine.name}_task.json"
@@ -202,7 +216,8 @@ def _run_parallel(
                 ]
 
             # 後處理（幻覺過濾 + OpenCC）
-            results[engine.name] = [_postprocess(r, language) for r in results[engine.name]]
+            effective_lang = resolve_engine_language(engine.name, language, engine_languages)
+            results[engine.name] = [_postprocess(r, effective_lang) for r in results[engine.name]]
 
             # 補充下一個任務
             if pending:
@@ -287,8 +302,14 @@ def _postprocess(result: EngineResult, language: str | None) -> EngineResult:
         text = None
         words = None
 
-    # OpenCC 繁體化
-    if language == "zh":
+    # OpenCC 繁體化：有效語言為 zh / auto / None 時套用，明確指定 en / ja 等時跳過
+    normalized_lang = language.strip().lower() if isinstance(language, str) else None
+    should_to_traditional = (
+        normalized_lang in (None, "", "zh", "auto")
+        or normalized_lang.startswith("zh-")
+        or normalized_lang.startswith("zh_")
+    )
+    if should_to_traditional:
         if text is not None:
             text = to_traditional(text)
         if words is not None:

@@ -1361,6 +1361,7 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             asr_prompts_path=asr_prompts_path,
             engine_concurrency=args.engine_concurrency,
             runtime_label="mlx (mac)",
+            engine_languages=_pipeline.engine_languages,
         )
     finally:
         if auto_prompts_tmp is not None:

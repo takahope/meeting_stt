@@ -89,7 +89,8 @@ class BreezeMacEngine:
         else:
             initial_prompt = "繁體中文逐字稿。"
 
-        lang = language if language and language != "auto" else "zh"
+        cleaned = language.strip() if isinstance(language, str) else ""
+        lang: str | None = None if (not cleaned or cleaned.lower() == "auto") else cleaned
 
         results: list[EngineResult] = []
         for seg in segments:

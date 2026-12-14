@@ -9,6 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 # ── 登錄表測試 ─────────────────────────────────────────────────────────────────
 
@@ -127,6 +129,29 @@ class TestCohereMacEngine:
             engine.release()
         assert engine._model is None
 
+    @pytest.mark.parametrize("lang_in,expected", [
+        ("zh", "zh"),
+        ("en", "en"),
+        ("ja", "ja"),
+        ("auto", "zh"),
+        ("AUTO", "zh"),
+        (None, "zh"),
+        ("", "zh"),
+    ])
+    def test_transcribe_language_handling_and_auto_fallback(self, tmp_path: Path, lang_in: str | None, expected: str):
+        """Cohere 明確語言直傳；auto/None/空字串安全退回 'zh'。"""
+        from pipeline.engines.base import SegmentAudio
+        from pipeline.engines.mac.cohere import CohereMacEngine
+
+        engine = CohereMacEngine()
+        engine._model = MagicMock()
+        engine._model.generate.return_value = self._make_fake_result()
+        seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
+
+        engine.transcribe([seg], None, lang_in)
+        _, kwargs = engine._model.generate.call_args
+        assert kwargs.get("language") == expected
+
 
 # ── BreezeMacEngine ────────────────────────────────────────────────────────────
 
@@ -177,6 +202,30 @@ class TestBreezeMacEngine:
             results = engine.transcribe([seg], None, "zh")
 
         assert results[0].error == "模型失敗"
+
+    @pytest.mark.parametrize("lang_in,expected", [
+        ("zh", "zh"),
+        ("en", "en"),
+        ("ja", "ja"),
+        ("auto", None),
+        ("AUTO", None),
+        (None, None),
+        ("", None),
+    ])
+    def test_transcribe_language_handling(self, tmp_path: Path, lang_in: str | None, expected: str | None):
+        """Breeze 明確語言直傳；auto/None/空字串傳 language=None 啟用自動偵測。"""
+        from pipeline.engines.base import SegmentAudio
+        from pipeline.engines.mac.breeze import BreezeMacEngine
+
+        engine = BreezeMacEngine()
+        seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
+
+        with patch("mlx_whisper.transcribe", return_value={"segments": []}) as mock_t:
+            engine.transcribe([seg], None, lang_in)
+
+        _, kwargs = mock_t.call_args
+        assert "language" in kwargs
+        assert kwargs["language"] == expected
 
 
 # ── Qwen3MacEngine ─────────────────────────────────────────────────────────────
@@ -235,6 +284,30 @@ class TestQwen3MacEngine:
         with patch("gc.collect"):
             engine.release()
         assert engine._model is None
+
+    @pytest.mark.parametrize("lang_in,expected", [
+        ("zh", "zh"),
+        ("en", "en"),
+        ("ja", "ja"),
+        ("auto", None),
+        ("AUTO", None),
+        (None, None),
+        ("", None),
+    ])
+    def test_transcribe_language_handling(self, tmp_path: Path, lang_in: str | None, expected: str | None):
+        """Qwen3 明確語言直傳；auto/None/空字串傳 language=None 啟用自動偵測。"""
+        from pipeline.engines.base import SegmentAudio
+        from pipeline.engines.mac.qwen3 import Qwen3MacEngine
+
+        engine = Qwen3MacEngine()
+        engine._model = MagicMock()
+        engine._model.transcribe.return_value = MagicMock(text="ok")
+        seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
+
+        engine.transcribe([seg], None, lang_in)
+        _, kwargs = engine._model.transcribe.call_args
+        assert "language" in kwargs
+        assert kwargs["language"] == expected
 
 
 # ── WhisperMacEngine ───────────────────────────────────────────────────────────
@@ -319,3 +392,91 @@ class TestEnsembleConcurrency:
         # 單引擎 → 不走並行（即使 concurrency=3）
         results = run_ensemble([seg], [fake_engine], {}, "zh", engine_concurrency=3)
         assert "fake" in results
+
+    def test_resolve_engine_language_prefers_override_then_global(self):
+        from pipeline.ensemble import resolve_engine_language
+
+        assert resolve_engine_language("breeze", "en", {"breeze": "auto", "qwen3": "ja"}) == "auto"
+        assert resolve_engine_language("cohere", "en", {"breeze": "auto"}) == "en"
+        assert resolve_engine_language("cohere", None, None) is None
+        assert resolve_engine_language("cohere", "zh", {"cohere": ""}) == "zh"
+
+    def test_sequential_passes_per_engine_languages(self, tmp_path: Path):
+        """依序執行時，每個引擎收到各自解析後的有效語言。"""
+        from pipeline.engines.base import EngineResult, SegmentAudio
+        from pipeline.ensemble import run_ensemble
+
+        seen_langs: dict[str, str | None] = {}
+
+        def _make_eng(name: str):
+            eng = MagicMock()
+            eng.name = name
+
+            def _transcribe(segs, prompt, lang):
+                seen_langs[name] = lang
+                return [EngineResult(segment_id=1, text="ok", words=None, error=None)]
+
+            eng.transcribe.side_effect = _transcribe
+            return eng
+
+        cohere, breeze, qwen3 = _make_eng("cohere"), _make_eng("breeze"), _make_eng("qwen3")
+        seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
+        run_ensemble(
+            [seg],
+            [cohere, breeze, qwen3],
+            {},
+            language="en",
+            engine_concurrency=1,
+            engine_languages={"breeze": "auto", "qwen3": "zh"},
+        )
+        assert seen_langs == {"cohere": "en", "breeze": "auto", "qwen3": "zh"}
+
+    def test_parallel_writes_per_engine_language_to_task_json_and_postprocesses(self, tmp_path: Path):
+        """並行子程序路徑應將各引擎各自解析的 language 寫入 task.json，並依該語言後處理。"""
+        import json as _json
+        import subprocess
+        from pipeline.engines.base import SegmentAudio
+        from pipeline.ensemble import run_ensemble
+
+        recorded_tasks: dict[str, dict] = {}
+
+        def _fake_popen(cmd, **kwargs):
+            task_path = Path(cmd[2])
+            task = _json.loads(task_path.read_text(encoding="utf-8"))
+            engine_name = task["engine_cls"].split(".")[-1].replace("MacEngine", "").lower()
+            recorded_tasks[engine_name] = task
+            # 寫出簡體文字，測試依各引擎語言後處理
+            out_path = Path(task["out_path"])
+            text_val = "天気软件" if engine_name == "breeze" else "我们的系统"
+            out_path.write_text(
+                _json.dumps([{"segment_id": 1, "text": text_val, "words": None, "error": None}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            proc = MagicMock()
+            proc.returncode = 0
+            proc.wait.return_value = 0
+            return proc
+
+        from pipeline.engines.mac.breeze import BreezeMacEngine
+        from pipeline.engines.mac.cohere import CohereMacEngine
+        from pipeline.engines.mac.qwen3 import Qwen3MacEngine
+
+        seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
+        with patch.object(subprocess, "Popen", side_effect=_fake_popen):
+            results = run_ensemble(
+                [seg],
+                [CohereMacEngine(), BreezeMacEngine(), Qwen3MacEngine()],
+                {},
+                language="zh",
+                engine_concurrency=3,
+                engine_languages={"breeze": "ja", "qwen3": "auto"},
+            )
+
+        assert recorded_tasks["cohere"]["language"] == "zh"
+        assert recorded_tasks["breeze"]["language"] == "ja"
+        assert recorded_tasks["qwen3"]["language"] == "auto"
+
+        # 後處理：cohere(zh) 與 qwen3(auto) 轉繁，breeze(ja) 跳過 OpenCC
+        assert results["cohere"][0].text == "我們的系統"
+        assert results["qwen3"][0].text == "我們的系統"
+        assert results["breeze"][0].text == "天気软件"

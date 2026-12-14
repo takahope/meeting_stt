@@ -13,11 +13,15 @@ import { Spinner } from '../../components/ui/Spinner';
 import { useToast } from '../../context/ToastContext';
 
 const KNOWN_ENGINES = ['cohere', 'breeze', 'qwen3'] as const;
+type EngineLanguageKey = (typeof KNOWN_ENGINES)[number];
 const KNOWN_DIARIZATIONS = ['nemotron3', 'pyannote-community-1'] as const;
-const LANGUAGE_OPTIONS = [
+const COHERE_LANGUAGE_OPTIONS = [
   { value: 'zh', label: '繁體中文 (zh)' },
   { value: 'en', label: 'English (en)' },
   { value: 'ja', label: '日本語 (ja)' },
+] as const;
+const LANGUAGE_OPTIONS = [
+  ...COHERE_LANGUAGE_OPTIONS,
   { value: 'auto', label: '自動偵測 (auto)' },
 ] as const;
 
@@ -27,6 +31,7 @@ interface PipelineFormState {
   diarization: string;
   engine_concurrency: string;
   language: string;
+  engine_languages: Record<EngineLanguageKey, string>;
   domain: string;
   correction_llm: string;
   summary_llm: string;
@@ -35,7 +40,7 @@ interface PipelineFormState {
   no_summary: boolean;
 }
 
-type PipelineFieldKey = keyof PipelineFormState;
+type PipelineFieldKey = Exclude<keyof PipelineFormState, 'engine_languages'>;
 
 function buildInitialForm(data: Schemas['PipelineSettingsOut']): PipelineFormState {
   return {
@@ -44,6 +49,11 @@ function buildInitialForm(data: Schemas['PipelineSettingsOut']): PipelineFormSta
     diarization: data.diarization ?? data.effective_diarization,
     engine_concurrency: String(data.engine_concurrency ?? data.effective_engine_concurrency),
     language: data.language ?? data.effective_language,
+    engine_languages: {
+      cohere: data.engine_languages?.cohere ?? '',
+      breeze: data.engine_languages?.breeze ?? '',
+      qwen3: data.engine_languages?.qwen3 ?? '',
+    },
     domain: data.domain ?? '',
     correction_llm: data.correction_llm ?? '',
     summary_llm: data.summary_llm ?? '',
@@ -72,6 +82,9 @@ export function PipelineSettingsPage() {
   const [form, setForm] = useState<PipelineFormState | null>(null);
   const [lastActiveDiarization, setLastActiveDiarization] = useState<string>('nemotron3');
   const [dirtyFields, setDirtyFields] = useState<Set<PipelineFieldKey>>(() => new Set());
+  const [dirtyEngineLangs, setDirtyEngineLangs] = useState<Set<EngineLanguageKey>>(
+    () => new Set(),
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
 
@@ -83,6 +96,7 @@ export function PipelineSettingsPage() {
       setLastActiveDiarization(initial.diarization);
     }
     setDirtyFields(new Set());
+    setDirtyEngineLangs(new Set());
     setValidationError(null);
   }, [pipelineQuery.data]);
 
@@ -99,6 +113,7 @@ export function PipelineSettingsPage() {
       queryClient.setQueryData(['settings', 'pipeline'], updated);
       setForm(buildInitialForm(updated));
       setDirtyFields(new Set());
+      setDirtyEngineLangs(new Set());
       pushToast({ variant: 'success', title: '流程設定已儲存' });
     },
     onError: (err) => {
@@ -113,6 +128,25 @@ export function PipelineSettingsPage() {
     setDirtyFields((prev) => {
       const next = new Set(prev);
       next.add(key);
+      return next;
+    });
+  };
+
+  const updateEngineLanguage = (eng: EngineLanguageKey, value: string) => {
+    setForm((prev) =>
+      prev
+        ? {
+            ...prev,
+            engine_languages: {
+              ...prev.engine_languages,
+              [eng]: value,
+            },
+          }
+        : prev,
+    );
+    setDirtyEngineLangs((prev) => {
+      const next = new Set(prev);
+      next.add(eng);
       return next;
     });
   };
@@ -134,6 +168,7 @@ export function PipelineSettingsPage() {
       setLastActiveDiarization(initial.diarization);
     }
     setDirtyFields(new Set());
+    setDirtyEngineLangs(new Set());
     setValidationError(null);
   };
 
@@ -144,9 +179,11 @@ export function PipelineSettingsPage() {
     void llmSettingsQuery.refetch();
   };
 
+  const isDirty = dirtyFields.size > 0 || dirtyEngineLangs.size > 0;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form || dirtyFields.size === 0) return;
+    if (!form || !isDirty) return;
     setValidationError(null);
 
     if (dirtyFields.has('engines') && form.engines.length === 0) {
@@ -160,6 +197,14 @@ export function PipelineSettingsPage() {
         setValidationError('並行數須為大於 0 的整數');
         return;
       }
+    }
+
+    if (
+      dirtyEngineLangs.has('cohere') &&
+      form.engine_languages.cohere.trim().toLowerCase() === 'auto'
+    ) {
+      setValidationError('Cohere 不支援自動偵測，請改選特定語言或跟隨全域');
+      return;
     }
 
     // 只送出使用者實際改過的欄位（PATCH 語意）
@@ -177,6 +222,13 @@ export function PipelineSettingsPage() {
     if (dirtyFields.has('no_summary')) payload.no_summary = form.no_summary;
     if (dirtyFields.has('no_correction')) payload.no_correction = form.no_correction;
     if (dirtyFields.has('docx')) payload.docx = form.docx;
+    if (dirtyEngineLangs.size > 0) {
+      const elPayload: Record<string, string | null> = {};
+      for (const eng of dirtyEngineLangs) {
+        elPayload[eng] = form.engine_languages[eng].trim() || null;
+      }
+      payload.engine_languages = elPayload;
+    }
 
     void saveMutation.mutate(payload);
   };
@@ -261,7 +313,7 @@ export function PipelineSettingsPage() {
             </Badge>
           </Link>
 
-          {dirtyFields.size > 0 ? (
+          {isDirty ? (
             <Button
               variant="secondary"
               size="md"
@@ -277,7 +329,7 @@ export function PipelineSettingsPage() {
             type="submit"
             variant="primary"
             size="md"
-            disabled={dirtyFields.size === 0 || saveMutation.isPending}
+            disabled={!isDirty || saveMutation.isPending}
           >
             <Save className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{saveMutation.isPending ? '儲存中…' : '儲存'}</span>
@@ -470,6 +522,60 @@ export function PipelineSettingsPage() {
                   <p className="text-ui-xs text-text-muted">預設：不指定領域</p>
                 ) : null}
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-border flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  各引擎語言覆寫（選填）
+                </span>
+                <span className="text-ui-xs text-text-muted">
+                  未指定時跟隨上方全域設定
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {KNOWN_ENGINES.map((eng) => {
+                  const currentVal = form.engine_languages[eng];
+                  const options =
+                    eng === 'cohere' ? COHERE_LANGUAGE_OPTIONS : LANGUAGE_OPTIONS;
+                  const hasCustom =
+                    Boolean(currentVal) &&
+                    !options.some((opt) => opt.value === currentVal);
+                  const globalPreview = form.language || data.effective_language || 'zh';
+                  const followLabel =
+                    eng === 'cohere' && globalPreview === 'auto'
+                      ? '跟隨全域（將退回 zh）'
+                      : `跟隨全域（目前：${globalPreview}）`;
+
+                  return (
+                    <label key={eng} className="flex flex-col gap-1">
+                      <span className="text-ui-xs font-medium text-text-muted font-mono">
+                        {eng} 覆寫
+                      </span>
+                      <select
+                        value={currentVal}
+                        onChange={(e) => updateEngineLanguage(eng, e.target.value)}
+                        className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                      >
+                        <option value="">{followLabel}</option>
+                        {options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                        {hasCustom ? (
+                          <option value={currentVal}>{currentVal}</option>
+                        ) : null}
+                      </select>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <p className="text-ui-xs text-text-muted">
+                Cohere 不支援自動偵測，全域為 auto 時將退回繁中 (zh)。
+              </p>
             </div>
           </section>
 

@@ -734,6 +734,101 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       await user.click(screen.getByRole('button', { name: '儲存' }));
       await waitFor(() => expect(capturedPut).toEqual({ diarization: 'nemotron3' }));
     });
+
+    it('各引擎語言覆寫選單：Cohere 不含 auto 並顯示不支援說明、跟隨全域預覽退回 zh、PATCH 送出與清除為 null', async () => {
+      const user = userEvent.setup();
+      const putPayloads: Record<string, unknown>[] = [];
+      let currentEngineLanguages: Record<string, string> | null = { breeze: 'auto' };
+      let currentLanguage = 'auto';
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              language: currentLanguage,
+              effective_language: currentLanguage,
+              engine_languages: currentEngineLanguages,
+              effective_engine_languages: {
+                cohere: currentEngineLanguages?.cohere ?? (currentLanguage === 'auto' ? 'zh' : currentLanguage),
+                breeze: currentEngineLanguages?.breeze ?? currentLanguage,
+                qwen3: currentEngineLanguages?.qwen3 ?? currentLanguage,
+              },
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          putPayloads.push(body);
+          if (typeof body.language === 'string') {
+            currentLanguage = body.language;
+          }
+          if ('engine_languages' in body) {
+            if (body.engine_languages === null) {
+              currentEngineLanguages = null;
+            } else {
+              const next: Record<string, string> = { ...(currentEngineLanguages ?? {}) };
+              for (const [k, v] of Object.entries(body.engine_languages as Record<string, string | null>)) {
+                if (v === null || v === '') {
+                  delete next[k];
+                } else {
+                  next[k] = v;
+                }
+              }
+              currentEngineLanguages = Object.keys(next).length > 0 ? next : null;
+            }
+          }
+          return HttpResponse.json(
+            makePipelineSettings({
+              language: currentLanguage,
+              effective_language: currentLanguage,
+              engine_languages: currentEngineLanguages,
+              effective_engine_languages: {
+                cohere: currentEngineLanguages?.cohere ?? (currentLanguage === 'auto' ? 'zh' : currentLanguage),
+                breeze: currentEngineLanguages?.breeze ?? currentLanguage,
+                qwen3: currentEngineLanguages?.qwen3 ?? currentLanguage,
+              },
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const cohereSelect = (await screen.findByLabelText('cohere 覆寫')) as HTMLSelectElement;
+      const breezeSelect = screen.getByLabelText('breeze 覆寫') as HTMLSelectElement;
+      const qwen3Select = screen.getByLabelText('qwen3 覆寫') as HTMLSelectElement;
+
+      // 初始值：breeze=auto，cohere/qwen3 跟隨全域（''）
+      expect(cohereSelect.value).toBe('');
+      expect(breezeSelect.value).toBe('auto');
+      expect(qwen3Select.value).toBe('');
+
+      // Cohere 不提供 auto 選項且顯示提示，跟隨全域於全域為 auto 時顯示退回 zh
+      const cohereOpts = Array.from(cohereSelect.options).map((o) => o.value);
+      expect(cohereOpts).toEqual(['', 'zh', 'en', 'ja']);
+      expect(cohereSelect.options[0].textContent).toContain('zh');
+      expect(screen.getByText(/Cohere 不支援自動偵測/)).toBeInTheDocument();
+
+      // Breeze 與 Qwen3 提供 auto 選項，跟隨全域顯示目前全域值 auto
+      const breezeOpts = Array.from(breezeSelect.options).map((o) => o.value);
+      const qwen3Opts = Array.from(qwen3Select.options).map((o) => o.value);
+      expect(breezeOpts).toEqual(['', 'zh', 'en', 'ja', 'auto']);
+      expect(qwen3Opts).toEqual(['', 'zh', 'en', 'ja', 'auto']);
+      expect(qwen3Select.options[0].textContent).toContain('auto');
+
+      // 1. 只修改 qwen3 為 ja → PATCH 僅送出 { engine_languages: { qwen3: 'ja' } }
+      await user.selectOptions(qwen3Select, 'ja');
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(1));
+      expect(putPayloads[0]).toEqual({ engine_languages: { qwen3: 'ja' } });
+
+      // 2. 將 breeze 改回跟隨全域（''）→ PATCH 送出 { engine_languages: { breeze: null } }
+      await user.selectOptions(breezeSelect, '');
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(putPayloads).toHaveLength(2));
+      expect(putPayloads[1]).toEqual({ engine_languages: { breeze: null } });
+    });
   });
 
   describe('系統狀態頁 (/studio/system)', () => {

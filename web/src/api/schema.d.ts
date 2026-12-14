@@ -1399,6 +1399,10 @@ export interface components {
              * @default 3
              */
             effective_engine_concurrency: number;
+            /** Effective Engine Languages */
+            effective_engine_languages?: {
+                [key: string]: string;
+            };
             /** Effective Engines */
             effective_engines?: string[];
             /**
@@ -1423,6 +1427,10 @@ export interface components {
             effective_timing_engine: string;
             /** Engine Concurrency */
             engine_concurrency?: number | null;
+            /** Engine Languages */
+            engine_languages?: {
+                [key: string]: string;
+            } | null;
             /** Engines */
             engines?: string[] | null;
             /** Language */
@@ -1546,6 +1554,10 @@ export interface components {
             domain?: string | null;
             /** Engine Concurrency */
             engine_concurrency?: number | null;
+            /** Engine Languages */
+            engine_languages?: {
+                [key: string]: string | null;
+            } | null;
             /** Engines */
             engines?: string[] | null;
             /** Language */
