@@ -743,6 +743,9 @@ def create_app(
             url = f"sqlite:///{default}"
         return url
 
+    def _effective_jobs_base() -> Path:
+        return jobs_base_dir or _default_jobs_base()
+
     def _effective_domain(cfg: Any) -> str:
         return domain or getattr(cfg, "domain", None) or "資安"
 
@@ -929,7 +932,7 @@ def create_app(
         effective_speakers: str | None = None if raw_diarization == "none" else speakers
 
         job_id = str(_uuid_module.uuid4())
-        base_dir = (jobs_base_dir or _default_jobs_base()) / job_id
+        base_dir = _effective_jobs_base() / job_id
         base_dir.mkdir(parents=True, exist_ok=True)
 
         # 儲存上傳的 raw_asr.json
@@ -1025,7 +1028,11 @@ def create_app(
         import time  # noqa: PLC0415
 
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
-        from pipeline.import_service import run_import_raw  # noqa: PLC0415
+        from pipeline.import_service import (  # noqa: PLC0415
+            ALL_SEGMENTS_FAILED_MESSAGE,
+            EXIT_CODE_ALL_SEGMENTS_FAILED,
+            run_import_raw,
+        )
 
         # ── 節流 DB 寫入（至多每 0.5 s 更新一次 stage）─────────────────────
         _last_stage_write: list[float] = [0.0]  # 用 list 以便閉包修改
@@ -1088,11 +1095,11 @@ def create_app(
             except Exception as exc:
                 error_msg = str(exc)
 
-        if error_msg is None and result is not None and result.exit_code == 3:
+        if error_msg is None and result is not None and result.exit_code == EXIT_CODE_ALL_SEGMENTS_FAILED:
             error_msg = (
                 result.warnings[-1]
                 if result.warnings
-                else "所有 Segment 均無可用文字，無法產生輸出（結束碼 3）"
+                else ALL_SEGMENTS_FAILED_MESSAGE
             )
 
         # running → llm_done | failed
@@ -1188,7 +1195,7 @@ def create_app(
 
         # 建立新任務目錄
         new_job_id = str(_uuid_module.uuid4())
-        new_base_dir = (jobs_base_dir or _default_jobs_base()) / new_job_id
+        new_base_dir = _effective_jobs_base() / new_job_id
         new_base_dir.mkdir(parents=True, exist_ok=True)
 
         if orig_kind == "recording":
@@ -1700,7 +1707,7 @@ def create_app(
                     )
 
         # ── 磁碟空間檢查（同步 507）───────────────────────────────────────
-        base_jobs_dir = jobs_base_dir or _default_jobs_base()
+        base_jobs_dir = _effective_jobs_base()
         base_jobs_dir.mkdir(parents=True, exist_ok=True)
         content_length: int | None = None
         try:
@@ -1974,7 +1981,7 @@ def create_app(
             _close_quietly(j_repo)
 
         # 安全清理 <jobs_base_dir>/<job_id>/（絕不刪除 symlink 或外部目錄）
-        effective_base = (jobs_base_dir or _default_jobs_base()).resolve()
+        effective_base = _effective_jobs_base().resolve()
         candidate = effective_base / job_id
         if (
             not candidate.is_symlink()
@@ -2088,7 +2095,7 @@ def create_app(
         if not transcript_path.is_file():
             return False, "找不到逐字稿檔案，無法產生會議總結", None
 
-        effective_base = (jobs_base_dir or _default_jobs_base()).resolve()
+        effective_base = _effective_jobs_base().resolve()
         try:
             is_rel = transcript_path.resolve().is_relative_to(effective_base)
         except Exception:  # noqa: BLE001
@@ -2489,7 +2496,7 @@ def create_app(
             transcript_raw = latest_record.get("transcript_path") if latest_record else None
             if transcript_raw:
                 t_path = Path(transcript_raw)
-                effective_base = (jobs_base_dir or _default_jobs_base()).resolve()
+                effective_base = _effective_jobs_base().resolve()
                 if not t_path.resolve().is_relative_to(effective_base):
                     re_export_warnings.append(
                         "任務檔案位於 jobs_base_dir 以外（CLI 輸出），僅學習詞庫未寫檔"
@@ -3216,7 +3223,9 @@ def create_app(
 
     def _effective_config_write_path() -> Path:
         """回傳設定檔寫入目標路徑（未顯式指定時於執行期動態依當前 HOME 解析）。"""
-        return config_path or (Path.home() / ".config" / "meeting-stt" / "config.toml")
+        from pipeline.config import default_user_config_path  # noqa: PLC0415
+
+        return config_path or default_user_config_path()
 
     def _get_provider_key(profile_name: str) -> str | None:
         """依優先序取得 Provider 的 API 金鑰（環境變數 → secrets 檔）。"""
@@ -3862,7 +3871,7 @@ def create_app(
         安全性：先 resolve() 再驗證路徑在 jobs_base_dir 底下；
         不在目錄內時拋出 HTTPException 500。
         """
-        effective_base = (jobs_base_dir or _default_jobs_base()).resolve()
+        effective_base = _effective_jobs_base().resolve()
         try:
             resolved = target_path.resolve()
             if not resolved.is_relative_to(effective_base):
@@ -4399,7 +4408,7 @@ def create_app(
             queue_running = _running_job_id[0]
 
         # ── 磁碟 ──────────────────────────────────────────────────────────
-        base_jobs = (jobs_base_dir or _default_jobs_base())
+        base_jobs = _effective_jobs_base()
         try:
             base_jobs.mkdir(parents=True, exist_ok=True)
             free_bytes = _shutil.disk_usage(base_jobs).free

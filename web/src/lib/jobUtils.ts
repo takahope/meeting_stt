@@ -19,6 +19,12 @@ export function parseSrtBlocks(srt: string): SrtBlock[] {
   });
 }
 
+export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running']);
+
+export function isJobActive(status: string | undefined): boolean {
+  return status !== undefined && ACTIVE_JOB_STATUSES.has(status);
+}
+
 export const STAGE_LABELS: Record<string, string> = {
   diarizing: '說話者辨識',
   transcribing: '多引擎轉錄',

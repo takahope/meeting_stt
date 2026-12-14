@@ -290,8 +290,13 @@ def _convert_to_docx(
 def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """import-raw 子指令的執行邏輯。回傳結束碼。"""
     from pipeline.aligner import chunk_subtitles
-    from pipeline.config import load_config
+    from pipeline.config import default_user_config_path, load_config
     from pipeline.exporters import export_srt, export_transcript_md
+    from pipeline.import_service import (
+        ALL_SEGMENTS_FAILED_MESSAGE,
+        EXIT_CODE_ALL_SEGMENTS_FAILED,
+        mark_job_failed_quietly,
+    )
     from pipeline.llm.registry import parse_provider
     from pipeline.outputs import allocate_output_set, summary_path_for
     from pipeline.raw_asr import RawAsrValidationError, read_raw_asr
@@ -382,7 +387,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
             for cfg_path in [
                 Path("meeting_stt.toml"),
-                Path.home() / ".config" / "meeting-stt" / "config.toml",
+                default_user_config_path(),
             ]:
                 if cfg_path.is_file():
                     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -450,18 +455,6 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             _log(w)
         job_repo = None
         job_id = None
-
-    def _mark_job_failed(error_message: str, warn_list: list[str] | None = None) -> None:
-        if job_repo is not None and job_id is not None:
-            try:
-                job_repo.update_job_finished(
-                    job_id,
-                    "failed",
-                    warnings=warn_list if warn_list is not None else warnings,
-                    error_message=error_message,
-                )
-            except Exception:
-                pass
 
     job_finalized = False
     try:
@@ -579,9 +572,9 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
 
         # ── 全部 Segment 失敗 → exit 3 ───────────────────────────────────────────
         if segments_used == 0:
-            msg = "所有 Segment 均無可用文字，無法產生輸出（結束碼 3）"
+            msg = ALL_SEGMENTS_FAILED_MESSAGE
             all_warnings = warnings + [msg]
-            _mark_job_failed(msg, all_warnings)
+            mark_job_failed_quietly(job_repo, job_id, msg, all_warnings)
             job_finalized = True
             if json_output:
                 _emit_json(
@@ -600,7 +593,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
                 )
             else:
                 _log(msg)
-            return 3
+            return EXIT_CODE_ALL_SEGMENTS_FAILED
 
         # ── 建立輸出目錄 & 配置輸出路徑 ─────────────────────────────────────────
         output_dir = args.output_dir or raw_asr_path.parent
@@ -745,7 +738,7 @@ def _run_import_raw(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         job_finalized = True
     except Exception as exc:
         if not job_finalized:
-            _mark_job_failed(str(exc) or type(exc).__name__)
+            mark_job_failed_quietly(job_repo, job_id, str(exc) or type(exc).__name__, warnings)
         raise
     finally:
         # ── 清理 Repository ───────────────────────────────────────────────────────

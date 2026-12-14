@@ -1,9 +1,11 @@
 import type { Schemas } from '../../api/client';
 import {
+  ACTIVE_JOB_STATUSES,
   STAGE_LABELS,
   downloadJobFile,
   formatDuration,
   formatFileSize,
+  isJobActive,
   parseSrtBlocks,
   parseStageProgress,
   type SrtBlock,
@@ -11,10 +13,12 @@ import {
 } from '../../lib/jobUtils';
 
 export {
+  ACTIVE_JOB_STATUSES,
   STAGE_LABELS,
   downloadJobFile,
   formatDuration,
   formatFileSize,
+  isJobActive,
   parseSrtBlocks,
   parseStageProgress,
   type SrtBlock,
@@ -22,12 +26,6 @@ export {
 };
 
 export type JobOut = Schemas['JobOut'];
-
-export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running']);
-
-export function isJobActive(status: string): boolean {
-  return ACTIVE_JOB_STATUSES.has(status);
-}
 
 export function isSummaryActive(summaryStatus?: string | null): boolean {
   return summaryStatus === 'queued' || summaryStatus === 'running';

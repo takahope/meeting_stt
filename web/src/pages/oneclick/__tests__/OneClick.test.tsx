@@ -1431,15 +1431,26 @@ describe('Ticket 51 一鍵層說話者辨識開關與無說話者呈現', () => 
     expect(listFetches).toBe(1);
     homeView.unmount();
 
-    renderAppAt(['/m/job-oc-pending']);
+    const meetingView = renderAppAt(['/m/job-oc-pending']);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(detailFetches).toBe(1);
+    expect(screen.getAllByText('待處理').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('處理中')).not.toBeInTheDocument();
+    expect(screen.queryByText('正在處理會議錄音')).not.toBeInTheDocument();
+    expect(screen.queryByText(/排隊中/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/準備開始處理/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(document.title).toBe('殘留待處理錄音');
+    expect(document.title).not.toContain('⏳');
+    const studioJobLink = screen.getByRole('link', { name: '前往工作台檢視' });
+    expect(studioJobLink).toHaveAttribute('href', '/studio/jobs/job-oc-pending');
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6000);
     });
     expect(detailFetches).toBe(1);
+    meetingView.unmount();
   });
 });

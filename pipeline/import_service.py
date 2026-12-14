@@ -28,6 +28,32 @@ if TYPE_CHECKING:
     pass
 
 
+# ── 常數與共用失敗收斂 ────────────────────────────────────────────────────
+
+EXIT_CODE_ALL_SEGMENTS_FAILED = 3
+ALL_SEGMENTS_FAILED_MESSAGE = "所有 Segment 均無可用文字，無法產生輸出（結束碼 3）"
+
+
+def mark_job_failed_quietly(
+    job_repo: Any,
+    job_id: str | None,
+    error_message: str,
+    warnings: list[str] | None = None,
+) -> None:
+    """靜默將任務標為 failed，不讓收尾寫入失敗掩蓋原始結果或例外。"""
+    if job_repo is None or job_id is None:
+        return
+    try:
+        job_repo.update_job_finished(
+            job_id,
+            "failed",
+            warnings=warnings,
+            error_message=error_message,
+        )
+    except Exception:
+        pass
+
+
 # ── 請求／結果資料結構 ────────────────────────────────────────────────────
 
 
@@ -250,18 +276,6 @@ def run_import_raw(
         _log(w)
         job_repo = None
 
-    def _mark_job_failed(error_message: str, warn_list: list[str] | None = None) -> None:
-        if created_job and job_repo is not None:
-            try:
-                job_repo.update_job_finished(
-                    job_id,
-                    "failed",
-                    warnings=warn_list if warn_list is not None else warnings,
-                    error_message=error_message,
-                )
-            except Exception:
-                pass
-
     job_finalized = False
     try:
         # ── 規則式別名替換 ────────────────────────────────────────────────────
@@ -376,9 +390,10 @@ def run_import_raw(
 
         # ── 全部 Segment 失敗 → exit 3 ───────────────────────────────────────
         if segments_used == 0:
-            msg = "所有 Segment 均無可用文字，無法產生輸出（結束碼 3）"
+            msg = ALL_SEGMENTS_FAILED_MESSAGE
             all_warnings = warnings + [msg]
-            _mark_job_failed(msg, all_warnings)
+            if created_job:
+                mark_job_failed_quietly(job_repo, job_id, msg, all_warnings)
             job_finalized = True
             return ImportRawResult(
                 job_id=job_id,
@@ -389,7 +404,7 @@ def run_import_raw(
                 fusion={"enabled": can_do_fusion, "fallbacks": 0},
                 summary="skipped",
                 warnings=all_warnings,
-                exit_code=3,
+                exit_code=EXIT_CODE_ALL_SEGMENTS_FAILED,
             )
 
         # ── 建立輸出目錄 ──────────────────────────────────────────────────────
@@ -535,8 +550,8 @@ def run_import_raw(
                 pass
         job_finalized = True
     except Exception as exc:
-        if not job_finalized:
-            _mark_job_failed(str(exc) or type(exc).__name__)
+        if not job_finalized and created_job:
+            mark_job_failed_quietly(job_repo, job_id, str(exc) or type(exc).__name__, warnings)
         raise
     finally:
         _cleanup(glossary_repo, job_repo)

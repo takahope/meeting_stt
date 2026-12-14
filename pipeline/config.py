@@ -16,6 +16,19 @@ from typing import Literal
 # 測試 monkeypatch 覆寫用；未覆寫（None）時由 load_config() 依當前 HOME 動態組裝搜尋清單
 _CONFIG_SEARCH_PATHS: list[Path] | None = None
 
+
+def default_user_config_path() -> Path:
+    """回傳使用者預設設定檔路徑（於執行期動態依當前 HOME 解析）。"""
+    return Path.home() / ".config" / "meeting-stt" / "config.toml"
+
+
+def _default_config_search_paths() -> list[Path]:
+    """回傳預設設定檔搜尋清單（工作目錄優先，其次使用者家目錄設定檔）。"""
+    return [
+        Path("meeting_stt.toml"),
+        default_user_config_path(),
+    ]
+
 # Provider 名稱合法格式：小寫英數字、連字號與底線，長度 1–32
 _PROVIDER_NAME_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
 
@@ -298,10 +311,7 @@ def load_config(config_path: Path | None = None) -> Config:
     elif _CONFIG_SEARCH_PATHS is not None:
         paths = list(_CONFIG_SEARCH_PATHS)
     else:
-        paths = [
-            Path("meeting_stt.toml"),
-            Path.home() / ".config" / "meeting-stt" / "config.toml",
-        ]
+        paths = list(_default_config_search_paths())
 
     for path in paths:
         if path is None:

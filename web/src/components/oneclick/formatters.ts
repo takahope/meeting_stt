@@ -4,6 +4,7 @@ import {
   downloadJobFile,
   formatDuration,
   formatFileSize,
+  isJobActive,
   parseStageProgress,
 } from '../../lib/jobUtils';
 
@@ -151,7 +152,7 @@ export function formatJobListStatus(job: JobOut): string {
 }
 
 export function isJobInProgress(status: string | undefined): boolean {
-  return status === 'queued' || status === 'running';
+  return isJobActive(status);
 }
 
 export function parseSpeakersFromParams(raw: unknown): Record<string, string> {

@@ -1,5 +1,6 @@
-import { AlertCircle, Bell, Check, Hourglass, RotateCcw } from 'lucide-react';
+import { AlertCircle, Bell, Check, Hourglass, Info, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Button } from '../ui/Button';
 import { StatusBadge } from '../ui/StatusBadge';
 import {
@@ -56,7 +57,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
   const stages = getStageSequenceForJob(job);
   const activeStageIndex = job.stage ? stages.findIndex((s) => s.key === job.stage) : -1;
   const isFailed = job.job_status === 'failed';
-  const isQueued = job.job_status === 'queued' || job.job_status === 'pending';
+  const isQueued = job.job_status === 'queued';
 
   return (
     /* flex-1 so the flex-col main can fill its height; items-center+justify-center for vertical centring */
@@ -65,12 +66,12 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
         {/* 眉標與標題 */}
         <div className="flex items-end justify-between">
           <div className="flex flex-col gap-1">
-            {!isFailed ? (
+            {inProgress ? (
               <span className="text-ui-sm text-text-muted">正在處理會議錄音</span>
             ) : null}
             <div className="flex items-center gap-3 flex-wrap">
               <h1 className="font-headline text-page-title text-text-main">{titleName}</h1>
-              {isFailed ? <StatusBadge status={job.job_status} /> : null}
+              {!inProgress ? <StatusBadge status={job.job_status} /> : null}
             </div>
           </div>
 
@@ -99,7 +100,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
                   if (idx < activeStageIndex) stepState = 'done';
                   else if (idx === activeStageIndex) stepState = 'failed';
                 }
-              } else if (!isQueued && activeStageIndex >= 0) {
+              } else if (inProgress && !isQueued && activeStageIndex >= 0) {
                 if (idx < activeStageIndex) stepState = 'done';
                 else if (idx === activeStageIndex) stepState = 'active';
               }
@@ -114,7 +115,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
                     if (nextIdx === activeStageIndex) return 'failed' as const;
                   }
                   return 'pending' as const;
-                } else if (!isQueued && activeStageIndex >= 0) {
+                } else if (inProgress && !isQueued && activeStageIndex >= 0) {
                   if (nextIdx < activeStageIndex) return 'done' as const;
                   if (nextIdx === activeStageIndex) return 'active' as const;
                 }
@@ -224,7 +225,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
           ) : null}
 
           {/* 進度條與階段摘要 */}
-          {!isFailed ? (
+          {inProgress ? (
             <div className="flex flex-col gap-2 pt-2 border-t border-border">
               <div className="flex items-center justify-between text-ui-sm tabular-nums gap-4">
                 <span className="text-text-main font-medium">
@@ -250,6 +251,29 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
+            </div>
+          ) : null}
+
+          {/* 非進行中且非失敗（如 pending）：中性說明區塊 */}
+          {!inProgress && !isFailed ? (
+            <div
+              role="status"
+              className="rounded-md bg-canvas border border-border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Info className="w-5 h-5 text-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-ui-sm font-medium text-text-main">
+                    此任務尚未完成或已中斷，可前往工作台檢視或刪除
+                  </p>
+                </div>
+              </div>
+              <Link
+                to={`/studio/jobs/${encodeURIComponent(job.job_id)}`}
+                className="h-9 px-3.5 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
+              >
+                <span>前往工作台檢視</span>
+              </Link>
             </div>
           ) : null}
 

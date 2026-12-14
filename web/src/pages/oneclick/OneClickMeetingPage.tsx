@@ -14,6 +14,7 @@ import { ResultView } from '../../components/oneclick/ResultView';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
+import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 import { useOneClickHeaderCtx } from '../../layouts/OneClickLayout';
@@ -45,11 +46,13 @@ function ProcessingPageHeader({ job }: { job: Schemas['JobOut'] | null }) {
               <span className="w-2 h-2 rounded-full bg-danger" aria-hidden="true" />
               <span>處理失敗</span>
             </span>
-          ) : (
+          ) : isJobInProgress(job.job_status) ? (
             <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-primary-soft border border-primary/30 text-ui-sm text-primary-accent">
               <span className="w-2 h-2 rounded-full bg-primary-accent animate-pulse" aria-hidden="true" />
               <span>處理中</span>
             </span>
+          ) : (
+            <StatusBadge status={job.job_status} />
           )
         ) : null}
         <Link
@@ -256,9 +259,11 @@ export function OneClickMeetingPage() {
       document.title = `✅ ${titleName}`;
     } else if (currentJob.job_status === 'failed') {
       document.title = `❌ ${titleName}`;
-    } else {
+    } else if (isJobInProgress(currentJob.job_status)) {
       const pct = computeJobProgressPercent(currentJob);
       document.title = `⏳ ${pct}% ${titleName}`;
+    } else {
+      document.title = titleName;
     }
 
     if (isJobInProgress(currentJob.job_status)) {
