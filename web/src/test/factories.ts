@@ -247,3 +247,115 @@ export function makePipelineSettings(
     ...overrides,
   };
 }
+
+export function makeVoiceprintSample(
+  overrides: Partial<Schemas['VoiceprintSampleOut']> = {},
+): Schemas['VoiceprintSampleOut'] {
+  return {
+    sample_id: 'sample-001',
+    profile_id: 'vp-001',
+    source_type: 'enrollment_upload',
+    source_job_id: null,
+    source_speaker_label: null,
+    language: 'zh',
+    duration_sec: 8.5,
+    embedding_models: ['campplus_zh_en_advanced'],
+    created_at: '2026-12-12T10:30:00+08:00',
+    ...overrides,
+  };
+}
+
+export function makeVoiceprintProfile(
+  overrides: Partial<Schemas['VoiceprintProfileOut']> = {},
+): Schemas['VoiceprintProfileOut'] {
+  return {
+    profile_id: 'vp-001',
+    display_name: '王經理',
+    notes: '資安部門主管',
+    sample_count: 1,
+    prototype_models: ['campplus_zh_en_advanced'],
+    created_at: '2026-12-12T10:00:00+08:00',
+    updated_at: '2026-12-12T10:30:00+08:00',
+    ...overrides,
+  };
+}
+
+export function makeVoiceprintProfileDetail(
+  overrides: Partial<Schemas['VoiceprintProfileDetailOut']> = {},
+): Schemas['VoiceprintProfileDetailOut'] {
+  const sampleCount = overrides.sample_count ?? overrides.samples?.length ?? 1;
+  const protoModels = overrides.prototype_models ?? ['campplus_zh_en_advanced'];
+  return {
+    ...makeVoiceprintProfile({
+      sample_count: sampleCount,
+      prototype_models: protoModels,
+      ...overrides,
+    }),
+    samples: overrides.samples ?? [makeVoiceprintSample()],
+    prototypes:
+      overrides.prototypes ??
+      protoModels.map((model) => ({
+        embedding_model: model,
+        embedding_dim: model === 'pyannote_community_1' ? 256 : 192,
+        sample_count: sampleCount,
+        updated_at: '2026-12-12T10:30:00+08:00',
+      })),
+    ...overrides,
+  };
+}
+
+export function makeVoiceprintSettings(
+  overrides: Partial<Schemas['VoiceprintSettingsOut']> = {},
+): Schemas['VoiceprintSettingsOut'] {
+  return {
+    enabled: true,
+    campplus_threshold: 0.65,
+    campplus_margin: 0.08,
+    pyannote_threshold: 0.65,
+    pyannote_margin: 0.08,
+    ja_verified: false,
+    ...overrides,
+  };
+}
+
+export function makeJobSpeakerVoiceprint(
+  overrides: Partial<Schemas['JobSpeakerVoiceprintOut']> = {},
+): Schemas['JobSpeakerVoiceprintOut'] {
+  return {
+    speaker_label: 'SPEAKER_00',
+    display_name: null,
+    status: 'unknown_low_confidence',
+    matched_profile_id: null,
+    matched_display_name: null,
+    score: 0.52,
+    margin: 0.04,
+    embedding_model: 'campplus_zh_en_advanced',
+    reason: '相似度低於門檻',
+    candidates: [],
+    has_preview_clip: true,
+    confirmed_to_voiceprint: false,
+    ...overrides,
+  };
+}
+
+export function makeJobSpeakerVoiceprints(
+  overrides: Partial<Schemas['JobSpeakersVoiceprintsResponse']> = {},
+): Schemas['JobSpeakersVoiceprintsResponse'] {
+  return {
+    job_id: 'job-demo-001',
+    diarization_enabled: true,
+    speakers: [
+      makeJobSpeakerVoiceprint({
+        speaker_label: 'SPEAKER_00',
+        display_name: '王經理',
+        status: 'auto_matched',
+        matched_profile_id: 'vp-001',
+        matched_display_name: '王經理',
+        score: 0.84,
+        margin: 0.21,
+        reason: '高信心自動識別',
+      }),
+    ],
+    ...overrides,
+  };
+}

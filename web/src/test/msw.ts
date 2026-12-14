@@ -4,9 +4,12 @@ import {
   makeGlossaryDomainsResponse,
   makeGlossaryStats,
   makeJob,
+  makeJobSpeakerVoiceprints,
   makePipelineSettings,
   makeSettingsLlm,
   makeSystemStatus,
+  makeVoiceprintProfileDetail,
+  makeVoiceprintSettings,
 } from './factories';
 
 export const defaultHandlers = [
@@ -34,6 +37,22 @@ export const defaultHandlers = [
   ),
   http.get('/api/v1/glossary/stats', () => HttpResponse.json(makeGlossaryStats())),
   http.get('/api/v1/glossary/domains', () => HttpResponse.json(makeGlossaryDomainsResponse())),
+  http.get('/api/v1/voiceprints/profiles', () =>
+    HttpResponse.json({ profiles: [], total: 0 }),
+  ),
+  http.get('/api/v1/voiceprints/profiles/:profileId', ({ params }) =>
+    HttpResponse.json(
+      makeVoiceprintProfileDetail({ profile_id: String(params.profileId) }),
+    ),
+  ),
+  http.get('/api/v1/voiceprints/settings', () =>
+    HttpResponse.json(makeVoiceprintSettings()),
+  ),
+  http.get('/api/v1/jobs/:jobId/speakers/voiceprints', ({ params }) =>
+    HttpResponse.json(
+      makeJobSpeakerVoiceprints({ job_id: String(params.jobId) }),
+    ),
+  ),
 ];
 
 export const server = setupServer(...defaultHandlers);

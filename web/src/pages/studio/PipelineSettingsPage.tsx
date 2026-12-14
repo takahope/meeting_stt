@@ -7,6 +7,7 @@ import {
   useGlossaryDomainsQuery,
   useGlossaryStatsQuery,
 } from '../../components/glossary/api';
+import { voiceprintKeys } from '../../components/voiceprints/api';
 import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
 import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
 import { Badge } from '../../components/ui/Badge';
@@ -35,6 +36,7 @@ interface PipelineFormState {
   docx: boolean;
   no_correction: boolean;
   no_summary: boolean;
+  voiceprint_enabled: boolean;
 }
 
 type PipelineFieldKey = Exclude<keyof PipelineFormState, 'engine_languages'>;
@@ -57,6 +59,7 @@ function buildInitialForm(data: Schemas['PipelineSettingsOut']): PipelineFormSta
     docx: data.docx ?? data.effective_docx,
     no_correction: data.no_correction ?? data.effective_no_correction,
     no_summary: data.no_summary ?? data.effective_no_summary,
+    voiceprint_enabled: data.voiceprint_enabled ?? data.effective_voiceprint_enabled ?? true,
   };
 }
 
@@ -109,6 +112,7 @@ export function PipelineSettingsPage() {
       setConflictDetail(null);
       setValidationError(null);
       queryClient.setQueryData(['settings', 'pipeline'], updated);
+      void queryClient.invalidateQueries({ queryKey: voiceprintKeys.all });
       setForm(buildInitialForm(updated));
       setDirtyFields(new Set());
       setDirtyEngineLangs(new Set());
@@ -220,6 +224,9 @@ export function PipelineSettingsPage() {
     if (dirtyFields.has('no_summary')) payload.no_summary = form.no_summary;
     if (dirtyFields.has('no_correction')) payload.no_correction = form.no_correction;
     if (dirtyFields.has('docx')) payload.docx = form.docx;
+    if (dirtyFields.has('voiceprint_enabled')) {
+      payload.voiceprint_enabled = form.voiceprint_enabled;
+    }
     if (dirtyEngineLangs.size > 0) {
       const elPayload: Record<string, string | null> = {};
       for (const eng of dirtyEngineLangs) {
@@ -694,6 +701,33 @@ export function PipelineSettingsPage() {
                   className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
                 />
               </label>
+
+              <div className="pt-2 border-t border-border flex items-center justify-between gap-2 flex-wrap">
+                <label className="flex items-center gap-2.5 py-1 cursor-pointer flex-1">
+                  <input
+                    type="checkbox"
+                    checked={form.voiceprint_enabled}
+                    onChange={(e) => updateField('voiceprint_enabled', e.target.checked)}
+                    className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
+                  />
+                  <span
+                    className={`text-ui-sm ${form.voiceprint_enabled ? 'text-text-main' : 'text-text-muted'}`}
+                  >
+                    啟用自動聲紋辨識
+                    {data.voiceprint_enabled == null ? (
+                      <span className="text-ui-xs text-text-muted ml-2">
+                        · 預設：{data.effective_voiceprint_enabled ? '開啟' : '關閉'}
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
+                <Link
+                  to="/studio/voiceprints"
+                  className="text-ui-xs text-primary-accent hover:underline shrink-0"
+                >
+                  前往聲紋管理 →
+                </Link>
+              </div>
             </section>
           </div>
         </div>
