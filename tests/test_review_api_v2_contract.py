@@ -35,6 +35,10 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("POST", "/api/v1/glossary/terms"),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases"),
     ("GET", "/api/v1/glossary/stats"),
+    ("GET", "/api/v1/glossary/domains"),
+    ("POST", "/api/v1/glossary/domains"),
+    ("PATCH", "/api/v1/glossary/domains/{name}"),
+    ("DELETE", "/api/v1/glossary/domains/{name}"),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases/verify"),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases/unverify"),
     ("DELETE", "/api/v1/glossary/aliases/{alias_id}"),
@@ -155,6 +159,16 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     ps_put_props = schemas["PutPipelineSettingsRequest"]["properties"]
     assert "engine_languages" in ps_put_props
 
+    # 8. Ticket 57：領域生命週期模型與 PipelineSettingsOut.effective_domain
+    assert "effective_domain" in ps_out_props
+    assert {
+        "GlossaryDomainOut",
+        "GlossaryDomainsResponse",
+        "CreateGlossaryDomainRequest",
+        "UpdateGlossaryDomainRequest",
+        "DeleteGlossaryDomainResponse",
+    }.issubset(schemas.keys())
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""
@@ -170,7 +184,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 32 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 36 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -212,6 +226,10 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("POST", "/api/v1/glossary/terms", "/api/v1/glossary/terms", {"json": {"canonical_term": "零信任"}}),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases", "/api/v1/glossary/terms/1/aliases", {"json": {"alias_text": "靈信任"}}),
     ("GET", "/api/v1/glossary/stats", "/api/v1/glossary/stats", {}),
+    ("GET", "/api/v1/glossary/domains", "/api/v1/glossary/domains", {}),
+    ("POST", "/api/v1/glossary/domains", "/api/v1/glossary/domains", {"json": {"name": "資安"}}),
+    ("PATCH", "/api/v1/glossary/domains/{name}", "/api/v1/glossary/domains/資安", {"json": {"description": "說明"}}),
+    ("DELETE", "/api/v1/glossary/domains/{name}", "/api/v1/glossary/domains/資安", {}),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases/verify", "/api/v1/glossary/terms/1/aliases/verify", {"json": {"alias_text": "靈信任"}}),
     ("POST", "/api/v1/glossary/terms/{term_id}/aliases/unverify", "/api/v1/glossary/terms/1/aliases/unverify", {"json": {"alias_text": "靈信任"}}),
     ("DELETE", "/api/v1/glossary/aliases/{alias_id}", "/api/v1/glossary/aliases/1", {}),
@@ -234,7 +252,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 32 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 36 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -244,7 +262,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 32
+    assert len(tested_v1) == 36
 
 
 @pytest.mark.parametrize(

@@ -479,6 +479,28 @@
         "title": "CreateAliasResponse",
         "type": "object"
       },
+      "CreateGlossaryDomainRequest": {
+        "description": "建立領域請求模型。",
+        "properties": {
+          "description": {
+            "default": "",
+            "description": "領域用途說明",
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "description": "領域名稱",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateGlossaryDomainRequest",
+        "type": "object"
+      },
       "CreateGlossaryTermRequest": {
         "description": "手動新增標準詞請求模型。",
         "properties": {
@@ -591,6 +613,55 @@
           "alias_text"
         ],
         "title": "DeleteAliasResponse",
+        "type": "object"
+      },
+      "DeleteGlossaryDomainResponse": {
+        "description": "刪除領域回應模型。",
+        "properties": {
+          "affected_aliases": {
+            "default": 0,
+            "title": "Affected Aliases",
+            "type": "integer"
+          },
+          "affected_terms": {
+            "default": 0,
+            "title": "Affected Terms",
+            "type": "integer"
+          },
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "delete_terms",
+              "migrate"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "target_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Domain"
+          }
+        },
+        "required": [
+          "name",
+          "mode"
+        ],
+        "title": "DeleteGlossaryDomainResponse",
         "type": "object"
       },
       "DeleteJobResponse": {
@@ -771,6 +842,87 @@
           "last_seen_at"
         ],
         "title": "GlossaryAliasOut",
+        "type": "object"
+      },
+      "GlossaryDomainOut": {
+        "description": "領域詳情與詞庫統計回應模型。",
+        "properties": {
+          "active_term_count": {
+            "title": "Active Term Count",
+            "type": "integer"
+          },
+          "alias_count": {
+            "title": "Alias Count",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "is_default": {
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "term_count": {
+            "title": "Term Count",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "verified_alias_count": {
+            "title": "Verified Alias Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "term_count",
+          "active_term_count",
+          "alias_count",
+          "verified_alias_count",
+          "created_at",
+          "updated_at",
+          "is_default"
+        ],
+        "title": "GlossaryDomainOut",
+        "type": "object"
+      },
+      "GlossaryDomainsResponse": {
+        "description": "領域清單回應模型。",
+        "properties": {
+          "default_domain": {
+            "title": "Default Domain",
+            "type": "string"
+          },
+          "domains": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryDomainOut"
+            },
+            "title": "Domains",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domains",
+          "default_domain",
+          "total"
+        ],
+        "title": "GlossaryDomainsResponse",
         "type": "object"
       },
       "GlossaryStatsResponse": {
@@ -1903,6 +2055,11 @@
             "default": false,
             "title": "Effective Docx",
             "type": "boolean"
+          },
+          "effective_domain": {
+            "default": "資安",
+            "title": "Effective Domain",
+            "type": "string"
           },
           "effective_engine_concurrency": {
             "default": 3,
@@ -3309,6 +3466,37 @@
         "title": "TestConnectionResponse",
         "type": "object"
       },
+      "UpdateGlossaryDomainRequest": {
+        "description": "編輯領域（改名與／或修改說明）請求模型。",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "新領域用途說明（選填）",
+            "title": "Description"
+          },
+          "new_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "新領域名稱（選填）",
+            "title": "New Name"
+          }
+        },
+        "title": "UpdateGlossaryDomainRequest",
+        "type": "object"
+      },
       "UpdateTermStatusRequest": {
         "description": "變更標準詞狀態請求模型。",
         "properties": {
@@ -3510,6 +3698,237 @@
           }
         ],
         "summary": "Delete Glossary Alias"
+      }
+    },
+    "/api/v1/glossary/domains": {
+      "get": {
+        "description": "查詢所有已登記領域與詞庫規模統計。",
+        "operationId": "list_glossary_domains_api_v1_glossary_domains_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryDomainsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Glossary Domains"
+      },
+      "post": {
+        "description": "建立新領域（支援無標準詞的空領域持久化）。",
+        "operationId": "create_glossary_domain_api_v1_glossary_domains_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Meeting-User",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Meeting-User"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGlossaryDomainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryDomainOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "同名領域已存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Glossary Domain"
+      }
+    },
+    "/api/v1/glossary/domains/{name}": {
+      "delete": {
+        "description": "刪除領域：進行中任務阻擋 409，支援 delete_terms 與 migrate（同名合併）。",
+        "operationId": "delete_glossary_domain_api_v1_glossary_domains__name__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "刪除模式：delete_terms 或 migrate",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "delete_terms",
+              "description": "刪除模式：delete_terms 或 migrate",
+              "enum": [
+                "delete_terms",
+                "migrate"
+              ],
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mode=migrate 時的目標領域名稱",
+            "in": "query",
+            "name": "target_domain",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "mode=migrate 時的目標領域名稱",
+              "title": "Target Domain"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteGlossaryDomainResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "來源或目標領域不存在"
+          },
+          "409": {
+            "description": "該領域仍有進行中任務，無法刪除"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Glossary Domain"
+      },
+      "patch": {
+        "description": "更新領域說明或改名；改名時同步更新詞庫、本機任務／觀察記錄與設定檔。",
+        "operationId": "update_glossary_domain_api_v1_glossary_domains__name__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGlossaryDomainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryDomainOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "來源領域不存在"
+          },
+          "409": {
+            "description": "新領域名稱與既有領域撞名"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Glossary Domain"
       }
     },
     "/api/v1/glossary/revoke": {

@@ -477,3 +477,41 @@ def test_validate_engine_languages_shared_helper():
         validate_engine_languages({"cohere": "Auto"})
     with pytest.raises(ValueError, match="非空字串"):
         validate_engine_languages({"breeze": ""}, allow_none_values=False)
+
+
+def test_pipeline_settings_effective_domain_precedence_and_fallback(tmp_path: Path):
+    """effective_domain 依 [pipeline].domain → 頂層 domain → 預設 '資安' 展開，清除後正確回退。"""
+    # 1. 空設定檔 → effective_domain='資安'
+    sub1 = tmp_path / "c1"
+    sub1.mkdir()
+    c1, _ = _make_client(sub1)
+    d1 = c1.get("/api/v1/settings/pipeline").json()
+    assert d1["domain"] is None
+    assert d1["effective_domain"] == "資安"
+
+    # 2. 僅設定頂層 domain='醫療' → domain=None 但 effective_domain='醫療'
+    sub2 = tmp_path / "c2"
+    sub2.mkdir()
+    c2, cfg2 = _make_client(sub2, config_toml='domain = "醫療"\n')
+    d2 = c2.get("/api/v1/settings/pipeline").json()
+    assert d2["domain"] is None
+    assert d2["effective_domain"] == "醫療"
+
+    # 3. PUT 設定 [pipeline].domain='法務' → 覆寫為 '法務'
+    r3 = c2.put("/api/v1/settings/pipeline", json={"domain": "法務"})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["domain"] == "法務"
+    assert r3.json()["effective_domain"] == "法務"
+
+    # 4. 清除 [pipeline].domain → 退回頂層 '醫療'
+    r4 = c2.put("/api/v1/settings/pipeline", json={"domain": None})
+    assert r4.status_code == 200, r4.text
+    assert r4.json()["domain"] is None
+    assert r4.json()["effective_domain"] == "醫療"
+
+    # 5. 傳空字串也清除 [pipeline].domain
+    c2.put("/api/v1/settings/pipeline", json={"domain": "金融"})
+    r5 = c2.put("/api/v1/settings/pipeline", json={"domain": ""})
+    assert r5.status_code == 200, r5.text
+    assert r5.json()["domain"] is None
+    assert r5.json()["effective_domain"] == "醫療"
