@@ -1228,6 +1228,47 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       await waitFor(() => expect(putPayloads).toHaveLength(2));
       expect(putPayloads[1]).toEqual({ engine_languages: { breeze: null } });
     });
+
+    it('流程設定頁顯示「啟用自動聲紋辨識」開關與「前往聲紋管理 →」連結，切換後僅送出 voiceprint_enabled', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              voiceprint_enabled: null,
+              effective_voiceprint_enabled: true,
+            }),
+          ),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          capturedPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            makePipelineSettings({
+              voiceprint_enabled: Boolean(capturedPut.voiceprint_enabled),
+              effective_voiceprint_enabled: Boolean(capturedPut.voiceprint_enabled),
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const vpCheckbox = (await screen.findByLabelText(/啟用自動聲紋辨識/)) as HTMLInputElement;
+      expect(vpCheckbox.checked).toBe(true);
+      expect(screen.getByRole('link', { name: '前往聲紋管理 →' })).toHaveAttribute(
+        'href',
+        '/studio/voiceprints',
+      );
+
+      await user.click(vpCheckbox);
+      expect(vpCheckbox.checked).toBe(false);
+
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(capturedPut).toEqual({ voiceprint_enabled: false }));
+    });
   });
 
   describe('系統狀態頁 (/studio/system)', () => {

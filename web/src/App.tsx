@@ -20,6 +20,7 @@ import { NewJobPage } from './pages/studio/NewJobPage';
 import { PipelineSettingsPage } from './pages/studio/PipelineSettingsPage';
 import { SegmentReviewPage } from './pages/studio/SegmentReviewPage';
 import { SystemStatusPage } from './pages/studio/SystemStatusPage';
+import { VoiceprintsPage } from './pages/studio/VoiceprintsPage';
 
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
@@ -86,6 +87,7 @@ export function AppRoutes() {
         <Route path="jobs/:id/review" element={<SegmentReviewPage />} />
         <Route path="jobs/:id/eval" element={<EvalLearnPage />} />
         <Route path="glossary" element={<GlossaryPage />} />
+        <Route path="voiceprints" element={<VoiceprintsPage />} />
         <Route path="maintenance" element={<MaintenancePage />} />
         <Route path="settings/llm" element={<LlmSettingsPage />} />
         <Route path="settings/pipeline" element={<PipelineSettingsPage />} />

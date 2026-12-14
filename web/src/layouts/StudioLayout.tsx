@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  AudioLines,
   Home,
   BookOpen,
   ClipboardList,
@@ -28,6 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/studio', label: '儀表板', icon: LayoutDashboard, end: true },
   { to: '/studio/jobs', label: '任務', icon: ClipboardList },
   { to: '/studio/glossary', label: '詞庫', icon: BookOpen },
+  { to: '/studio/voiceprints', label: '聲紋管理', icon: AudioLines },
   { to: '/studio/maintenance', label: '維護', icon: Wrench },
   { to: '/studio/settings/pipeline', label: '流程設定', icon: Sliders },
   { to: '/studio/settings/llm', label: 'LLM 設定', icon: Cpu },
