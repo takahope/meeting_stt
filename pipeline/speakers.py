@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 
 def parse_display_names(raw: str | None) -> dict[str, str]:
@@ -15,6 +15,16 @@ def parse_display_names(raw: str | None) -> dict[str, str]:
             raise ValueError(f"Invalid speaker mapping: {item!r}（格式應為 SPEAKER_XX=名稱）")
         names[label] = name
     return names
+
+
+def format_display_names(names: Mapping[str, str]) -> str | None:
+    """將 ``{label: display_name}`` 映射格式化為 ``SPEAKER_XX=名稱,...`` 字串；全空時回傳 ``None``。"""
+    parts = [
+        f"{lbl.strip()}={name.strip()}"
+        for lbl, name in sorted(names.items())
+        if isinstance(lbl, str) and lbl.strip() and isinstance(name, str) and name.strip()
+    ]
+    return ",".join(parts) if parts else None
 
 
 def display_name(label: str, names: dict[str, str]) -> str:

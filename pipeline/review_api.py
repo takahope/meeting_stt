@@ -108,6 +108,9 @@ def create_app(
     mac_env_check_fn: Callable[[], "tuple[bool, list[str]]"] | None = None,
     ffprobe_fn: "Callable[[Path], float | None] | None" = None,
     status_clock: "Callable[[], float] | None" = None,
+    voiceprints_db_url: str | None = None,
+    voiceprints_clips_dir: Path | None = None,
+    voiceprint_extractor: Any | None = None,
 ) -> Any:
     """建立並回傳 FastAPI 審閱 API 應用實例。
 
@@ -209,6 +212,7 @@ def create_app(
         domain: str = "資安",
         progress: "Callable[..., None] | None" = None,
         engine_languages: "dict[str, str] | None" = None,
+        on_diarized: Any = None,
     ) -> Path:
         assert e2e_fake_raw_asr_path is not None
         if not e2e_fake_raw_asr_path.is_file():
@@ -229,6 +233,165 @@ def create_app(
         if e2e_fake_raw_asr_path is not None:
             return _e2e_fake_transcribe
         return _default_transcribe()
+
+    def _invoke_transcribe(fn: "Callable[..., Path]", **kwargs: Any) -> Path:
+        import inspect  # noqa: PLC0415
+
+        try:
+            sig = inspect.signature(fn)
+            accepts_on_diarized = "on_diarized" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_on_diarized = False
+        if not accepts_on_diarized:
+            kwargs.pop("on_diarized", None)
+        return fn(**kwargs)
+
+    def _make_voiceprint_on_diarized(
+        *,
+        job_id: str,
+        job_dir: Path,
+        diarization: str,
+        language: str,
+        import_request: Any,
+        jobs_db_url_local: str,
+        warnings_out: list[str],
+    ) -> "Callable[[Path, Any, Any], None]":
+        """建立供轉錄協調層呼叫的聲紋預覽抽取與自動比對回呼。"""
+
+        def _on_diarized(
+            wav_path: Path,
+            turns: Any,
+            native_embeddings: Any = None,
+        ) -> None:
+            if diarization == "none" or not turns:
+                return
+            try:
+                from pipeline.config import VoiceprintSettings as _VPS  # noqa: PLC0415
+                from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+                from pipeline.speakers import format_display_names, parse_display_names  # noqa: PLC0415
+                from pipeline.voiceprint.clips import (  # noqa: PLC0415
+                    InsufficientCleanSpeechError,
+                    extract_clean_clip_for_speaker,
+                )
+                from pipeline.voiceprint.matcher import match_speaker_voiceprint  # noqa: PLC0415
+
+                cfg_now = _resolve_config()
+                vp_cfg = getattr(cfg_now, "voiceprint", None) or _VPS()
+                manual_map = parse_display_names(getattr(import_request, "speakers", None))
+                labels = sorted({t.speaker for t in turns if getattr(t, "speaker", None)})
+                if not labels:
+                    return
+
+                clips_dir = job_dir / "speaker_clips"
+                native_map = dict(native_embeddings or {})
+
+                vp_repo = _open_voiceprint_repo()
+                try:
+                    prototypes = vp_repo.list_prototypes() if vp_cfg.enabled else []
+                    auto_filled: dict[str, str] = {}
+
+                    for label in labels:
+                        clip_out = clips_dir / f"{label}.wav"
+                        preview_clip: str | None = None
+                        try:
+                            extract_clean_clip_for_speaker(wav_path, label, turns, clip_out)
+                            preview_clip = str(clip_out)
+                        except InsufficientCleanSpeechError:
+                            preview_clip = None
+
+                        if not vp_cfg.enabled:
+                            vp_repo.upsert_job_speaker_voiceprint(
+                                job_id=job_id,
+                                speaker_label=label,
+                                status="disabled",
+                                preview_clip_path=preview_clip,
+                                confirmed_to_voiceprint=False,
+                            )
+                            continue
+
+                        if not prototypes:
+                            vp_repo.upsert_job_speaker_voiceprint(
+                                job_id=job_id,
+                                speaker_label=label,
+                                status="unknown_no_profiles",
+                                preview_clip_path=preview_clip,
+                                confirmed_to_voiceprint=False,
+                            )
+                            continue
+
+                        py_vec = native_map.get(label)
+                        cam_vec: list[float] | None = None
+                        if preview_clip is not None:
+                            try:
+                                cam_vec = _effective_voiceprint_extractor().extract(Path(preview_clip))
+                            except Exception as ext_exc:
+                                warnings_out.append(
+                                    f"警告：說話者 {label} 的聲紋向量抽取失敗（不影響轉錄）：{ext_exc}"
+                                )
+
+                        if cam_vec is None and py_vec is None:
+                            vp_repo.upsert_job_speaker_voiceprint(
+                                job_id=job_id,
+                                speaker_label=label,
+                                status="unknown_insufficient_speech",
+                                preview_clip_path=preview_clip,
+                                confirmed_to_voiceprint=False,
+                            )
+                            continue
+
+                        res = match_speaker_voiceprint(
+                            prototypes=prototypes,
+                            campplus_vector=cam_vec,
+                            pyannote_vector=py_vec,
+                            language=language,
+                            ja_verified=bool(vp_cfg.ja_verified),
+                            campplus_threshold=float(vp_cfg.campplus_threshold),
+                            campplus_margin=float(vp_cfg.campplus_margin),
+                            pyannote_threshold=float(vp_cfg.pyannote_threshold),
+                            pyannote_margin=float(vp_cfg.pyannote_margin),
+                        )
+                        vp_repo.upsert_job_speaker_voiceprint(
+                            job_id=job_id,
+                            speaker_label=label,
+                            status=res.status,
+                            matched_profile_id=res.matched_profile_id,
+                            score=res.score,
+                            margin=res.margin,
+                            embedding_model=res.embedding_model,
+                            candidates=[c.to_dict() for c in res.candidates],
+                            preview_clip_path=preview_clip,
+                            confirmed_to_voiceprint=False,
+                        )
+                        if (
+                            res.status == "auto_matched"
+                            and res.matched_display_name
+                            and label not in manual_map
+                        ):
+                            auto_filled[label] = res.matched_display_name
+
+                    if auto_filled:
+                        merged = {**auto_filled, **manual_map}
+                        merged_str = format_display_names(merged)
+                        import_request.speakers = merged_str
+                        jr_upd = open_job_repo(jobs_db_url_local)
+                        try:
+                            rec = jr_upd.get_job(job_id)
+                            if rec is not None:
+                                rp = _parse_json_dict(rec.get("request_params"))
+                                rp["speakers"] = merged_str
+                                jr_upd.update_request_params(
+                                    job_id, json.dumps(rp, ensure_ascii=False)
+                                )
+                        finally:
+                            _close_quietly(jr_upd)
+                finally:
+                    _close_quietly(vp_repo)
+            except Exception as exc:  # noqa: BLE001
+                warnings_out.append(f"警告：聲紋自動比對失敗（不影響轉錄）：{exc}")
+
+        return _on_diarized
 
     if job_executor is None:
         def _bg_worker() -> None:
@@ -838,6 +1001,25 @@ def create_app(
     def _effective_jobs_base() -> Path:
         return jobs_base_dir or _default_jobs_base()
 
+    _vp_extractor_lock = threading.Lock()
+    _vp_extractor_cache: list[Any] = [voiceprint_extractor]
+
+    def _effective_voiceprint_extractor() -> Any:
+        with _vp_extractor_lock:
+            if _vp_extractor_cache[0] is None:
+                from pipeline.voiceprint.extractor import CampplusOnnxExtractor  # noqa: PLC0415
+
+                _vp_extractor_cache[0] = CampplusOnnxExtractor()
+            return _vp_extractor_cache[0]
+
+    def _open_voiceprint_repo() -> Any:
+        from pipeline.voiceprint.repo import open_voiceprint_repo  # noqa: PLC0415
+
+        return open_voiceprint_repo(
+            voiceprints_db_url,
+            clips_dir=voiceprints_clips_dir,
+        )
+
     def _effective_domain(cfg: Any) -> str:
         pl = getattr(cfg, "pipeline", None)
         pl_dom = (getattr(pl, "domain", None) or "").strip() if pl is not None else ""
@@ -1112,6 +1294,7 @@ def create_app(
         jobs_db_url_local: str,
         *,
         pre_import_fn: "Callable[..., None] | None" = None,
+        pre_warnings: "list[str] | None" = None,
     ) -> None:
         """背景 worker：執行 import_raw（或先跑轉錄再 import_raw）並更新任務狀態。
 
@@ -1203,7 +1386,7 @@ def create_app(
         # running → llm_done | failed
         final_status = "failed" if error_msg is not None else "llm_done"
         result_summary: dict[str, Any] | None = None
-        final_warnings: list[str] = []
+        final_warnings: list[str] = list(pre_warnings) if pre_warnings else []
         if result is not None:
             result_summary = {
                 "engines": result.engines,
@@ -1214,7 +1397,7 @@ def create_app(
                 "outputs": result.outputs,
                 "exit_code": result.exit_code,
             }
-            final_warnings = result.warnings
+            final_warnings.extend(result.warnings)
         try:
             j_repo2 = open_job_repo(jobs_db_url_local)
             j_repo2.update_job_finished(
@@ -1667,6 +1850,7 @@ def create_app(
 
         # 僅 from_audio（recording）需要前置轉錄步驟；from_fusion 直接跳過 ASR
         rerun_pre_fn: "Callable[..., None] | None" = None
+        rerun_pre_warnings: list[str] = []
         if new_kind == "recording":
             assert new_audio_path is not None
             _rerun_audio = new_audio_path
@@ -1679,9 +1863,19 @@ def create_app(
             _rerun_glossary_url = _effective_glossary_url(cfg)
             _rerun_domain = dom
             _rerun_engine_languages = rerun_engine_languages
+            _rerun_on_diarized = _make_voiceprint_on_diarized(
+                job_id=new_job_id,
+                job_dir=new_base_dir,
+                diarization=_rerun_diarization,
+                language=_rerun_language,
+                import_request=_rerun_import_request,
+                jobs_db_url_local=j_url,
+                warnings_out=rerun_pre_warnings,
+            )
 
             def _rerun_pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
-                _rerun_import_request.raw_asr_path = _effective_transcribe()(
+                _rerun_import_request.raw_asr_path = _invoke_transcribe(
+                    _effective_transcribe(),
                     audio_path=_rerun_audio,
                     output_dir=new_base_dir,
                     engines=_rerun_engines,
@@ -1692,12 +1886,19 @@ def create_app(
                     domain=_rerun_domain,
                     progress=progress,
                     engine_languages=_rerun_engine_languages,
+                    on_diarized=_rerun_on_diarized,
                 )
 
             rerun_pre_fn = _rerun_pre_transcribe
 
         def _task() -> None:
-            _run_job_task(new_job_id, import_request, j_url, pre_import_fn=rerun_pre_fn)
+            _run_job_task(
+                new_job_id,
+                import_request,
+                j_url,
+                pre_import_fn=rerun_pre_fn,
+                pre_warnings=rerun_pre_warnings,
+            )
 
         _enqueue_job(new_job_id, _task)
 
@@ -2248,10 +2449,21 @@ def create_app(
 
         # ── 組裝轉錄前置函式 ─────────────────────────────────────────────
         _rec_glossary_url = _effective_glossary_url(cfg)
+        _rec_pre_warnings: list[str] = []
+        _rec_on_diarized = _make_voiceprint_on_diarized(
+            job_id=job_id,
+            job_dir=job_dir,
+            diarization=effective_diarization,
+            language=effective_language,
+            import_request=import_request,
+            jobs_db_url_local=j_url,
+            warnings_out=_rec_pre_warnings,
+        )
 
         def _pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
             """錄音 → raw_asr.json（與 CLI meeting transcribe 共用 transcribe_recording）。"""
-            import_request.raw_asr_path = _effective_transcribe()(
+            import_request.raw_asr_path = _invoke_transcribe(
+                _effective_transcribe(),
                 audio_path=audio_dest,
                 output_dir=job_dir,
                 engines=effective_engines,
@@ -2262,10 +2474,17 @@ def create_app(
                 domain=dom,
                 progress=progress,
                 engine_languages=effective_engine_languages,
+                on_diarized=_rec_on_diarized,
             )
 
         def _task() -> None:
-            _run_job_task(job_id, import_request, j_url, pre_import_fn=_pre_transcribe)
+            _run_job_task(
+                job_id,
+                import_request,
+                j_url,
+                pre_import_fn=_pre_transcribe,
+                pre_warnings=_rec_pre_warnings,
+            )
 
         _enqueue_job(job_id, _task)
 
@@ -2356,6 +2575,16 @@ def create_app(
                 _summary_tasks.pop(job_id, None)
         finally:
             _close_quietly(j_repo)
+
+        # 清理 voiceprints.db 中此任務的比對狀態紀錄（不動已確認人物與樣本）
+        try:
+            vp_repo = _open_voiceprint_repo()
+            try:
+                vp_repo.delete_job_speaker_voiceprints(job_id)
+            finally:
+                _close_quietly(vp_repo)
+        except Exception:
+            pass
 
         # 安全清理 <jobs_base_dir>/<job_id>/（絕不刪除 symlink 或外部目錄）
         effective_base = _effective_jobs_base().resolve()
@@ -4025,6 +4254,7 @@ def create_app(
         no_correction: bool | None = None
         docx: bool | None = None
         engine_languages: dict[str, str] | None = None
+        voiceprint_enabled: bool | None = None
         # 有效值（套用 [pipeline] 後的展開值，供前端顯示）
         effective_engines: list[str] = Field(default_factory=lambda: ["cohere", "breeze", "qwen3"])
         effective_timing_engine: str = "cohere"
@@ -4038,6 +4268,7 @@ def create_app(
         effective_engine_languages: dict[str, str] = Field(
             default_factory=lambda: {"cohere": "zh", "breeze": "zh", "qwen3": "zh"}
         )
+        effective_voiceprint_enabled: bool = True
 
     class PutPipelineSettingsRequest(BaseModel):
         """PUT /api/v1/settings/pipeline 請求模型。"""
@@ -4054,6 +4285,36 @@ def create_app(
         no_correction: bool | None = None
         docx: bool | None = None
         engine_languages: dict[str, str | None] | None = None
+        voiceprint_enabled: bool | None = None
+
+    def _read_raw_voiceprint_enabled() -> bool | None:
+        """從設定檔讀取顯式設定的 ``[voiceprint].enabled``，未設定時回傳 ``None``。"""
+        import tomllib as _tomllib  # noqa: PLC0415
+        from pipeline.config import (  # noqa: PLC0415
+            _CONFIG_SEARCH_PATHS,
+            _default_config_search_paths,
+        )
+
+        if config_path is not None:
+            candidates = [config_path]
+        elif _CONFIG_SEARCH_PATHS is not None:
+            candidates = list(_CONFIG_SEARCH_PATHS)
+        else:
+            candidates = list(_default_config_search_paths())
+
+        for cand in candidates:
+            if cand is None or not cand.is_file():
+                continue
+            try:
+                with open(cand, "rb") as fh:
+                    raw = _tomllib.load(fh)
+            except Exception:
+                continue
+            vp_sec = raw.get("voiceprint")
+            if isinstance(vp_sec, dict) and "enabled" in vp_sec and isinstance(vp_sec["enabled"], bool):
+                return vp_sec["enabled"]
+            return None
+        return None
 
     def _build_pipeline_settings_response() -> PipelineSettingsOut:
         """以當前設定檔建立 PipelineSettingsOut。"""
@@ -4062,11 +4323,15 @@ def create_app(
         from pipeline.config import (  # noqa: PLC0415
             KNOWN_ASR_ENGINES,
             PipelineSettings as _PS,
+            VoiceprintSettings as _VPS,
             resolve_engine_language,
         )
         from pipeline.engines.base import normalize_language_hint  # noqa: PLC0415
         if pl is None:
             pl = _PS()
+        vp = getattr(cfg, "voiceprint", None)
+        if vp is None:
+            vp = _VPS()
 
         effective_lang = pl.language or "zh"
         eff_engine_langs: dict[str, str] = {}
@@ -4075,6 +4340,8 @@ def create_app(
             if eng_name == "cohere":
                 resolved = normalize_language_hint(resolved) or "zh"
             eff_engine_langs[eng_name] = resolved
+
+        raw_vp_enabled = _read_raw_voiceprint_enabled()
 
         return PipelineSettingsOut(
             engines=pl.engines,
@@ -4089,6 +4356,7 @@ def create_app(
             no_correction=pl.no_correction,
             docx=pl.docx,
             engine_languages=pl.engine_languages,
+            voiceprint_enabled=raw_vp_enabled,
             # effective（套用 [pipeline] 後的展開值）
             effective_engines=pl.engines or ["cohere", "breeze", "qwen3"],
             effective_timing_engine=pl.timing_engine or "cohere",
@@ -4100,6 +4368,7 @@ def create_app(
             effective_no_correction=bool(pl.no_correction) if pl.no_correction is not None else False,
             effective_docx=bool(pl.docx) if pl.docx is not None else False,
             effective_engine_languages=eff_engine_langs,
+            effective_voiceprint_enabled=bool(vp.enabled),
         )
 
     # ── GET /api/v1/settings/pipeline ────────────────────────────────────────────
@@ -4225,11 +4494,915 @@ def create_app(
                 existing["pipeline"] = pipeline_data
             elif "pipeline" in existing:
                 del existing["pipeline"]
+
+            if "voiceprint_enabled" in body.model_fields_set:
+                vp_data: dict[str, Any] = dict(existing.get("voiceprint") or {})
+                if body.voiceprint_enabled is not None:
+                    vp_data["enabled"] = bool(body.voiceprint_enabled)
+                else:
+                    vp_data.pop("enabled", None)
+                if vp_data:
+                    existing["voiceprint"] = vp_data
+                else:
+                    existing.pop("voiceprint", None)
             return existing
 
         _atomic_config_write(_update)
         _sys_status_cache[0] = None
         return _build_pipeline_settings_response()
+
+    # ── 聲紋設定 Pydantic 模型與端點（Ticket 62）──────────────────────────
+
+    class VoiceprintSettingsOut(BaseModel):
+        """GET/PUT /api/v1/voiceprints/settings 回應模型。"""
+
+        enabled: bool = True
+        campplus_threshold: float = 0.65
+        campplus_margin: float = 0.08
+        pyannote_threshold: float = 0.65
+        pyannote_margin: float = 0.08
+        ja_verified: bool = False
+
+    class PutVoiceprintSettingsRequest(BaseModel):
+        """PUT /api/v1/voiceprints/settings 請求模型。"""
+
+        enabled: bool | None = None
+        campplus_threshold: float | None = None
+        campplus_margin: float | None = None
+        pyannote_threshold: float | None = None
+        pyannote_margin: float | None = None
+        ja_verified: bool | None = None
+
+        @field_validator(
+            "campplus_threshold",
+            "campplus_margin",
+            "pyannote_threshold",
+            "pyannote_margin",
+            mode="before",
+        )
+        @classmethod
+        def _reject_bool_for_floats(cls, v: Any) -> Any:
+            if isinstance(v, bool):
+                raise ValueError("聲紋門檻與 Margin 參數不可為布林值")
+            return v
+
+        @field_validator("enabled", "ja_verified", mode="before")
+        @classmethod
+        def _reject_non_bool_flags(cls, v: Any) -> Any:
+            if v is not None and not isinstance(v, bool):
+                raise ValueError("聲紋布林旗標須為布林值")
+            return v
+
+    def _build_voiceprint_settings_response() -> VoiceprintSettingsOut:
+        from pipeline.config import VoiceprintSettings as _VPS  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        vp = getattr(cfg, "voiceprint", None) or _VPS()
+        return VoiceprintSettingsOut(
+            enabled=bool(vp.enabled),
+            campplus_threshold=float(vp.campplus_threshold),
+            campplus_margin=float(vp.campplus_margin),
+            pyannote_threshold=float(vp.pyannote_threshold),
+            pyannote_margin=float(vp.pyannote_margin),
+            ja_verified=bool(vp.ja_verified),
+        )
+
+    @app.get(
+        "/api/v1/voiceprints/settings",
+        response_model=VoiceprintSettingsOut,
+    )
+    def get_voiceprints_settings(
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintSettingsOut:
+        """回傳目前的聲紋比對設定（``[voiceprint]`` 區段）。"""
+        return _build_voiceprint_settings_response()
+
+    @app.put(
+        "/api/v1/voiceprints/settings",
+        response_model=VoiceprintSettingsOut,
+        responses={400: {"description": "聲紋設定數值超出允許範圍"}},
+    )
+    def put_voiceprints_settings(
+        body: PutVoiceprintSettingsRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintSettingsOut:
+        """原子寫入 ``[voiceprint]`` 設定並與流程設定的 ``voiceprint_enabled`` 同步。"""
+        from pipeline.config import VoiceprintSettings as _VPS, validate_voiceprint_settings  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        cur = getattr(cfg, "voiceprint", None) or _VPS()
+        try:
+            validated = validate_voiceprint_settings(
+                enabled=body.enabled if body.enabled is not None else cur.enabled,
+                campplus_threshold=(
+                    body.campplus_threshold
+                    if body.campplus_threshold is not None
+                    else cur.campplus_threshold
+                ),
+                campplus_margin=(
+                    body.campplus_margin
+                    if body.campplus_margin is not None
+                    else cur.campplus_margin
+                ),
+                pyannote_threshold=(
+                    body.pyannote_threshold
+                    if body.pyannote_threshold is not None
+                    else cur.pyannote_threshold
+                ),
+                pyannote_margin=(
+                    body.pyannote_margin
+                    if body.pyannote_margin is not None
+                    else cur.pyannote_margin
+                ),
+                ja_verified=(
+                    body.ja_verified if body.ja_verified is not None else cur.ja_verified
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        def _update(existing: dict[str, Any]) -> dict[str, Any]:
+            existing["voiceprint"] = {
+                "enabled": validated.enabled,
+                "campplus_threshold": validated.campplus_threshold,
+                "campplus_margin": validated.campplus_margin,
+                "pyannote_threshold": validated.pyannote_threshold,
+                "pyannote_margin": validated.pyannote_margin,
+                "ja_verified": validated.ja_verified,
+            }
+            return existing
+
+        _atomic_config_write(_update)
+        return _build_voiceprint_settings_response()
+
+    # ── 聲紋名冊、樣本管理與音訊串流端點（Ticket 62）─────────────────────
+
+    _VOICEPRINT_AUDIO_EXTENSIONS = frozenset({
+        ".m4a", ".mp3", ".mp4", ".wav", ".aac", ".flac", ".ogg", ".mov", ".webm", ".mkv", ".m4v",
+    })
+
+    class VoiceprintProfileOut(BaseModel):
+        """人物聲紋名冊摘要模型。"""
+
+        profile_id: str
+        display_name: str
+        notes: str = ""
+        sample_count: int = 0
+        prototype_models: list[str] = Field(default_factory=list)
+        created_at: str
+        updated_at: str
+
+    class VoiceprintProfilesResponse(BaseModel):
+        """人物聲紋名冊列表回應模型。"""
+
+        profiles: list[VoiceprintProfileOut]
+        total: int
+
+    class VoiceprintSampleOut(BaseModel):
+        """單筆乾淨語音樣本模型。"""
+
+        sample_id: str
+        profile_id: str
+        source_type: str
+        source_job_id: str | None = None
+        source_speaker_label: str | None = None
+        language: str
+        duration_sec: float
+        embedding_models: list[str] = Field(default_factory=list)
+        created_at: str
+
+    class VoiceprintPrototypeSummaryOut(BaseModel):
+        """人物依模型分類之聲紋原型摘要模型。"""
+
+        embedding_model: str
+        embedding_dim: int
+        sample_count: int
+        updated_at: str
+
+    class VoiceprintProfileDetailOut(VoiceprintProfileOut):
+        """單一人物聲紋詳情回應模型（含樣本與原型摘要）。"""
+
+        samples: list[VoiceprintSampleOut] = Field(default_factory=list)
+        prototypes: list[VoiceprintPrototypeSummaryOut] = Field(default_factory=list)
+
+    class CreateVoiceprintProfileRequest(BaseModel):
+        """建立人物聲紋 Profile 請求模型。"""
+
+        display_name: str = Field(..., min_length=1, description="人物顯示名稱")
+        notes: str = Field("", description="備註")
+
+        @field_validator("display_name")
+        @classmethod
+        def _validate_name(cls, v: str) -> str:
+            from pipeline.voiceprint.repo import _validate_display_name  # noqa: PLC0415
+
+            return _validate_display_name(v)
+
+    class UpdateVoiceprintProfileRequest(BaseModel):
+        """更新人物聲紋 Profile 請求模型。"""
+
+        display_name: str | None = None
+        notes: str | None = None
+
+        @field_validator("display_name")
+        @classmethod
+        def _validate_name(cls, v: str | None) -> str | None:
+            if v is None:
+                return None
+            from pipeline.voiceprint.repo import _validate_display_name  # noqa: PLC0415
+
+            return _validate_display_name(v)
+
+        @model_validator(mode="after")
+        def _require_any_field(self) -> Any:
+            if self.display_name is None and self.notes is None:
+                raise ValueError("請至少提供 display_name 或 notes")
+            return self
+
+    class DeleteVoiceprintProfileResponse(BaseModel):
+        """永久刪除人物 Profile 回應模型。"""
+
+        deleted: bool = True
+        profile_id: str
+
+    class UploadVoiceprintSampleResponse(BaseModel):
+        """新增／匯入聲紋樣本回應模型。"""
+
+        sample: VoiceprintSampleOut
+        duration_sec: float
+        embedding_model: str
+        prototype_models: list[str]
+        profile_sample_count: int
+
+    class DeleteVoiceprintSampleResponse(BaseModel):
+        """刪除單筆聲紋樣本回應模型。"""
+
+        deleted: bool = True
+        sample_id: str
+        profile_id: str
+        prototype_models: list[str]
+
+    def _vp_profile_to_out(p: Any) -> VoiceprintProfileOut:
+        return VoiceprintProfileOut(
+            profile_id=p.profile_id,
+            display_name=p.display_name,
+            notes=p.notes,
+            sample_count=int(p.sample_count),
+            prototype_models=list(p.prototype_models),
+            created_at=str(p.created_at),
+            updated_at=str(p.updated_at),
+        )
+
+    def _vp_sample_to_out(s: Any) -> VoiceprintSampleOut:
+        return VoiceprintSampleOut(
+            sample_id=s.sample_id,
+            profile_id=s.profile_id,
+            source_type=s.source_type,
+            source_job_id=s.source_job_id,
+            source_speaker_label=s.source_speaker_label,
+            language=s.language,
+            duration_sec=float(s.duration_sec),
+            embedding_models=list(s.embedding_models),
+            created_at=str(s.created_at),
+        )
+
+    def _validate_vp_id_segment(value: str, label: str) -> str:
+        if not value or "/" in value or "\\" in value or ".." in value or value in (".", ""):
+            raise HTTPException(status_code=400, detail=f"非法的 {label}：{value!r}")
+        return value
+
+    def _stream_upload_to_temp_file(upload: UploadFile, suffix: str) -> Path:
+        fd, tmp_name = tempfile.mkstemp(prefix="vp-upload-", suffix=suffix)
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                while True:
+                    chunk = upload.file.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"音訊暫存失敗：{exc}") from exc
+        return tmp_path
+
+    def _safe_wav_stream_response(
+        target_path: Path,
+        managed_base_dir: Path,
+        *,
+        not_found_detail: str,
+    ) -> Any:
+        if target_path.is_symlink():
+            raise HTTPException(status_code=403, detail="不允許存取符號連結音訊檔")
+        base_resolved = managed_base_dir.resolve()
+        resolved = target_path.resolve()
+        if not resolved.is_relative_to(base_resolved):
+            raise HTTPException(status_code=403, detail="不允許存取受管理目錄以外的音訊路徑")
+        if resolved.suffix.lower() != ".wav":
+            raise HTTPException(status_code=403, detail="僅允許串流受管理的 .wav 音訊檔")
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail=not_found_detail)
+        headers = {"Content-Disposition": _content_disposition(resolved.name, download=False)}
+        return FileResponse(resolved, media_type="audio/wav", headers=headers)
+
+    @app.get(
+        "/api/v1/voiceprints/profiles",
+        response_model=VoiceprintProfilesResponse,
+    )
+    def list_voiceprint_profiles(
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintProfilesResponse:
+        """列出本機聲紋名冊中的所有人物。"""
+        vp_repo = _open_voiceprint_repo()
+        try:
+            profiles = vp_repo.list_profiles()
+        finally:
+            _close_quietly(vp_repo)
+        items = [_vp_profile_to_out(p) for p in profiles]
+        return VoiceprintProfilesResponse(profiles=items, total=len(items))
+
+    @app.get(
+        "/api/v1/voiceprints/profiles/{profile_id}",
+        response_model=VoiceprintProfileDetailOut,
+        responses={404: {"description": "人物 Profile 不存在"}},
+    )
+    def get_voiceprint_profile(
+        profile_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintProfileDetailOut:
+        """取得單一人物聲紋詳情（含樣本明細與依模型分類之原型摘要）。"""
+        _validate_vp_id_segment(profile_id, "profile_id")
+        vp_repo = _open_voiceprint_repo()
+        try:
+            prof = vp_repo.get_profile(profile_id)
+            if prof is None:
+                raise HTTPException(status_code=404, detail=f"找不到聲紋人物：{profile_id}")
+            samples = vp_repo.list_samples(profile_id)
+            protos = vp_repo.list_prototypes(profile_id=profile_id)
+        finally:
+            _close_quietly(vp_repo)
+        return VoiceprintProfileDetailOut(
+            **_vp_profile_to_out(prof).model_dump(),
+            samples=[_vp_sample_to_out(s) for s in samples],
+            prototypes=[
+                VoiceprintPrototypeSummaryOut(
+                    embedding_model=pt.embedding_model,
+                    embedding_dim=pt.embedding_dim,
+                    sample_count=pt.sample_count,
+                    updated_at=str(pt.updated_at),
+                )
+                for pt in protos
+            ],
+        )
+
+    @app.post(
+        "/api/v1/voiceprints/profiles",
+        response_model=VoiceprintProfileOut,
+        status_code=201,
+        responses={400: {"description": "人物名稱不合法"}},
+    )
+    def create_voiceprint_profile(
+        body: CreateVoiceprintProfileRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintProfileOut:
+        """建立本機人物聲紋 Profile。"""
+        vp_repo = _open_voiceprint_repo()
+        try:
+            created = vp_repo.create_profile(body.display_name, body.notes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            _close_quietly(vp_repo)
+        return _vp_profile_to_out(created)
+
+    @app.patch(
+        "/api/v1/voiceprints/profiles/{profile_id}",
+        response_model=VoiceprintProfileOut,
+        responses={
+            400: {"description": "更新參數不合法"},
+            404: {"description": "人物 Profile 不存在"},
+        },
+    )
+    def update_voiceprint_profile(
+        profile_id: str,
+        body: UpdateVoiceprintProfileRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintProfileOut:
+        """修改人物顯示名稱或備註。"""
+        _validate_vp_id_segment(profile_id, "profile_id")
+        vp_repo = _open_voiceprint_repo()
+        try:
+            updated = vp_repo.update_profile(
+                profile_id,
+                display_name=body.display_name,
+                notes=body.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            _close_quietly(vp_repo)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"找不到聲紋人物：{profile_id}")
+        return _vp_profile_to_out(updated)
+
+    @app.delete(
+        "/api/v1/voiceprints/profiles/{profile_id}",
+        response_model=DeleteVoiceprintProfileResponse,
+        responses={404: {"description": "人物 Profile 不存在"}},
+    )
+    def delete_voiceprint_profile(
+        profile_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> DeleteVoiceprintProfileResponse:
+        """永久刪除人物 Profile（含樣本、向量、原型、任務映射與磁碟音訊檔；不動舊逐字稿／總結）。"""
+        _validate_vp_id_segment(profile_id, "profile_id")
+        vp_repo = _open_voiceprint_repo()
+        try:
+            ok = vp_repo.delete_profile(profile_id)
+        finally:
+            _close_quietly(vp_repo)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"找不到聲紋人物：{profile_id}")
+        return DeleteVoiceprintProfileResponse(deleted=True, profile_id=profile_id)
+
+    @app.post(
+        "/api/v1/voiceprints/profiles/{profile_id}/samples",
+        response_model=UploadVoiceprintSampleResponse,
+        status_code=201,
+        responses={
+            400: {"description": "音訊格式不支援、語言不合法或有效語音不足 2 秒"},
+            404: {"description": "人物 Profile 不存在"},
+        },
+    )
+    def upload_voiceprint_sample(
+        profile_id: str,
+        audio: UploadFile = File(..., description="自然語音音訊／視訊檔"),
+        language: str = Form("unknown", description="語音語言標記（zh / en / ja / unknown）"),
+        _auth: None = Depends(_check_auth),
+    ) -> UploadVoiceprintSampleResponse:
+        """上傳自然語音檔，擷取 2–20 秒乾淨單人語音、計算聲紋向量並更新原型。"""
+        from pipeline.voiceprint.clips import (  # noqa: PLC0415
+            InsufficientCleanSpeechError,
+            extract_clean_clip_from_upload,
+        )
+        from pipeline.voiceprint.repo import VALID_SAMPLE_LANGUAGES  # noqa: PLC0415
+
+        _validate_vp_id_segment(profile_id, "profile_id")
+        lang = (language or "unknown").strip().lower()
+        if lang not in VALID_SAMPLE_LANGUAGES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的語言標記：{language!r}；可用：{', '.join(sorted(VALID_SAMPLE_LANGUAGES))}",
+            )
+
+        suffix = Path(audio.filename or "").suffix.lower()
+        if suffix not in _VOICEPRINT_AUDIO_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的音訊格式：{suffix!r}",
+            )
+
+        vp_repo = _open_voiceprint_repo()
+        tmp_upload: Path | None = None
+        target_clip: Path | None = None
+        try:
+            if vp_repo.get_profile(profile_id) is None:
+                raise HTTPException(status_code=404, detail=f"找不到聲紋人物：{profile_id}")
+
+            tmp_upload = _stream_upload_to_temp_file(audio, suffix)
+            sample_id = str(_uuid_module.uuid4())
+            target_clip = vp_repo.sample_clip_path(profile_id, sample_id)
+            try:
+                duration_sec = extract_clean_clip_from_upload(tmp_upload, target_clip)
+            except InsufficientCleanSpeechError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except (ValueError, RuntimeError, FileNotFoundError) as exc:
+                raise HTTPException(status_code=400, detail=f"音訊處理失敗：{exc}") from exc
+
+            try:
+                extractor = _effective_voiceprint_extractor()
+                vector = extractor.extract(target_clip)
+                model_name = str(getattr(extractor, "model_name", "campplus_zh_en_advanced"))
+            except Exception as exc:
+                target_clip.unlink(missing_ok=True)
+                raise HTTPException(status_code=500, detail=f"聲紋向量抽取失敗：{exc}") from exc
+
+            try:
+                created_sample = vp_repo.add_sample(
+                    profile_id=profile_id,
+                    sample_id=sample_id,
+                    source_type="enrollment_upload",
+                    duration_sec=duration_sec,
+                    clip_path=target_clip,
+                    embeddings={model_name: vector},
+                    language=lang,
+                )
+            except Exception:
+                target_clip.unlink(missing_ok=True)
+                raise
+
+            refreshed = vp_repo.get_profile(profile_id)
+            assert refreshed is not None
+            return UploadVoiceprintSampleResponse(
+                sample=_vp_sample_to_out(created_sample),
+                duration_sec=float(duration_sec),
+                embedding_model=model_name,
+                prototype_models=list(refreshed.prototype_models),
+                profile_sample_count=int(refreshed.sample_count),
+            )
+        finally:
+            if tmp_upload is not None:
+                tmp_upload.unlink(missing_ok=True)
+            _close_quietly(vp_repo)
+
+    @app.get(
+        "/api/v1/voiceprints/samples/{sample_id}/audio",
+        responses={
+            200: {"description": "乾淨語音樣本 WAV 音訊串流"},
+            403: {"description": "路徑安全校驗失敗"},
+            404: {"description": "樣本或音訊檔不存在"},
+        },
+    )
+    def get_voiceprint_sample_audio(
+        sample_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> Any:
+        """串流聲紋樣本之乾淨 WAV 音訊（嚴格防路徑穿越）。"""
+        _validate_vp_id_segment(sample_id, "sample_id")
+        vp_repo = _open_voiceprint_repo()
+        try:
+            sample = vp_repo.get_sample(sample_id)
+            if sample is None:
+                raise HTTPException(status_code=404, detail=f"找不到聲紋樣本：{sample_id}")
+            try:
+                resolved_clip = vp_repo.resolve_sample_clip_path(sample)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            return _safe_wav_stream_response(
+                resolved_clip,
+                vp_repo.clips_dir,
+                not_found_detail=f"找不到樣本音訊檔：{sample_id}",
+            )
+        finally:
+            _close_quietly(vp_repo)
+
+    @app.delete(
+        "/api/v1/voiceprints/samples/{sample_id}",
+        response_model=DeleteVoiceprintSampleResponse,
+        responses={404: {"description": "樣本不存在"}},
+    )
+    def delete_voiceprint_sample(
+        sample_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> DeleteVoiceprintSampleResponse:
+        """刪除單筆語音樣本、移除磁碟音訊檔並重算所屬人物原型。"""
+        _validate_vp_id_segment(sample_id, "sample_id")
+        vp_repo = _open_voiceprint_repo()
+        try:
+            sample = vp_repo.get_sample(sample_id)
+            if sample is None:
+                raise HTTPException(status_code=404, detail=f"找不到聲紋樣本：{sample_id}")
+            profile_id = sample.profile_id
+            vp_repo.delete_sample(sample_id)
+            prof = vp_repo.get_profile(profile_id)
+            proto_models = list(prof.prototype_models) if prof is not None else []
+        finally:
+            _close_quietly(vp_repo)
+        return DeleteVoiceprintSampleResponse(
+            deleted=True,
+            sample_id=sample_id,
+            profile_id=profile_id,
+            prototype_models=proto_models,
+        )
+
+    class VoiceprintCandidateOut(BaseModel):
+        """單一聲紋比對候選人物分數模型。"""
+
+        profile_id: str
+        display_name: str
+        score: float
+        embedding_model: str
+
+    class VoiceprintTestMatchResponse(BaseModel):
+        """單檔快速聲紋比對測試回應模型。"""
+
+        status: str
+        matched_profile_id: str | None = None
+        matched_display_name: str | None = None
+        score: float | None = None
+        margin: float | None = None
+        embedding_model: str | None = None
+        reason: str
+        duration_sec: float
+        candidates: list[VoiceprintCandidateOut] = Field(default_factory=list)
+
+    class RecomputeVoiceprintsResponse(BaseModel):
+        """一鍵重算聲紋樣本向量與原型回應模型。"""
+
+        total_samples: int
+        recomputed_samples: int
+        failed_samples: int
+        total_prototypes: int
+        embedding_model: str
+        errors: list[str] = Field(default_factory=list)
+
+    class ImportJobSampleRequest(BaseModel):
+        """從已完成任務匯入說話者乾淨樣本請求模型。"""
+
+        job_id: str = Field(..., min_length=1)
+        speaker_label: str = Field(..., min_length=1)
+        language: str | None = None
+
+    def _wav_duration_seconds(wav_path: Path) -> float:
+        import wave as _wave  # noqa: PLC0415
+
+        with _wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            n_frames = wf.getnframes()
+        if sr <= 0 or n_frames <= 0:
+            raise ValueError(f"無效的 WAV 音訊檔：{wav_path}")
+        return n_frames / float(sr)
+
+    def _resolve_job_preview_clip_path(
+        job_id: str,
+        speaker_label: str,
+        vp_repo: Any,
+    ) -> Path | None:
+        """安全解析任務內指定說話者的乾淨預覽 WAV 路徑；不合法或不存在時回傳 None。"""
+        if (
+            not job_id or "/" in job_id or "\\" in job_id or ".." in job_id or job_id == "."
+            or not speaker_label or "/" in speaker_label or "\\" in speaker_label or ".." in speaker_label or speaker_label == "."
+        ):
+            return None
+        job_dir = (_effective_jobs_base() / job_id).resolve()
+        jsv = vp_repo.get_job_speaker_voiceprint(job_id, speaker_label)
+        candidates: list[Path] = []
+        if jsv is not None and jsv.preview_clip_path:
+            candidates.append(Path(jsv.preview_clip_path))
+        candidates.append(job_dir / "speaker_clips" / f"{speaker_label}.wav")
+        for cand in candidates:
+            if cand.is_symlink():
+                continue
+            resolved = cand.resolve()
+            if resolved.is_relative_to(job_dir) and resolved.suffix.lower() == ".wav" and resolved.is_file():
+                return resolved
+        return None
+
+    def _normalize_job_sample_language(raw_lang: str | None, *, strict: bool = False) -> str:
+        from pipeline.voiceprint.repo import VALID_SAMPLE_LANGUAGES  # noqa: PLC0415
+
+        if raw_lang is None:
+            return "unknown"
+        cleaned = raw_lang.strip().lower()
+        if cleaned in VALID_SAMPLE_LANGUAGES:
+            return cleaned
+        if strict:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支援的語言標記：{raw_lang!r}；可用：{', '.join(sorted(VALID_SAMPLE_LANGUAGES))}",
+            )
+        for prefix in ("zh", "en", "ja"):
+            if cleaned.startswith(prefix):
+                return prefix
+        return "unknown"
+
+    def _enroll_wav_clip_to_profile(
+        vp_repo: Any,
+        *,
+        profile_id: str,
+        source_wav: Path,
+        source_type: str,
+        language: str,
+        source_job_id: str | None = None,
+        source_speaker_label: str | None = None,
+    ) -> tuple[Any, float, str]:
+        """將現有乾淨 16 kHz WAV 複製入受管理目錄、抽取向量並寫入樣本（同步重算原型）。"""
+        duration_sec = _wav_duration_seconds(source_wav)
+        if duration_sec < 2.0:
+            raise HTTPException(status_code=400, detail="語音片段不足 2 秒，無法建立聲紋樣本")
+        sample_id = str(_uuid_module.uuid4())
+        target_clip = vp_repo.sample_clip_path(profile_id, sample_id)
+        target_clip.parent.mkdir(parents=True, exist_ok=True)
+        tmp_copy = target_clip.with_name(f".{sample_id}.tmp.wav")
+        try:
+            shutil.copy2(source_wav, tmp_copy)
+            os.replace(str(tmp_copy), str(target_clip))
+            extractor = _effective_voiceprint_extractor()
+            vector = extractor.extract(target_clip)
+            model_name = str(getattr(extractor, "model_name", "campplus_zh_en_advanced"))
+            created = vp_repo.add_sample(
+                profile_id=profile_id,
+                sample_id=sample_id,
+                source_type=source_type,
+                duration_sec=duration_sec,
+                clip_path=target_clip,
+                embeddings={model_name: vector},
+                language=language,
+                source_job_id=source_job_id,
+                source_speaker_label=source_speaker_label,
+            )
+            return created, duration_sec, model_name
+        except HTTPException:
+            tmp_copy.unlink(missing_ok=True)
+            target_clip.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            tmp_copy.unlink(missing_ok=True)
+            target_clip.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"聲紋樣本入庫失敗：{exc}") from exc
+
+    @app.post(
+        "/api/v1/voiceprints/profiles/{profile_id}/samples/from-job",
+        response_model=UploadVoiceprintSampleResponse,
+        status_code=201,
+        responses={
+            400: {"description": "說話者無乾淨預覽片段或參數不合法"},
+            404: {"description": "人物 Profile 或任務不存在"},
+            409: {"description": "任務仍在執行中，無法匯入樣本"},
+        },
+    )
+    def import_voiceprint_sample_from_job(
+        profile_id: str,
+        body: ImportJobSampleRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> UploadVoiceprintSampleResponse:
+        """從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        _validate_vp_id_segment(profile_id, "profile_id")
+        _validate_vp_id_segment(body.job_id, "job_id")
+        _validate_vp_id_segment(body.speaker_label, "speaker_label")
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(body.job_id)
+        finally:
+            _close_quietly(j_repo)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{body.job_id}")
+        if record.get("job_status", "") in ("queued", "running"):
+            raise HTTPException(status_code=409, detail="任務仍在排隊或執行中，無法匯入樣本")
+
+        req_params = _parse_json_dict(record.get("request_params"))
+        if body.language is not None:
+            lang = _normalize_job_sample_language(body.language, strict=True)
+        else:
+            lang = _normalize_job_sample_language(req_params.get("language"), strict=False)
+
+        vp_repo = _open_voiceprint_repo()
+        try:
+            if vp_repo.get_profile(profile_id) is None:
+                raise HTTPException(status_code=404, detail=f"找不到聲紋人物：{profile_id}")
+
+            preview_clip = _resolve_job_preview_clip_path(
+                body.job_id, body.speaker_label, vp_repo
+            )
+            if preview_clip is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"此任務未留存說話者 {body.speaker_label} 的乾淨語音片段，無法匯入",
+                )
+
+            created_sample, duration_sec, model_name = _enroll_wav_clip_to_profile(
+                vp_repo,
+                profile_id=profile_id,
+                source_wav=preview_clip,
+                source_type="job_confirmed",
+                language=lang,
+                source_job_id=body.job_id,
+                source_speaker_label=body.speaker_label,
+            )
+            refreshed = vp_repo.get_profile(profile_id)
+            assert refreshed is not None
+            return UploadVoiceprintSampleResponse(
+                sample=_vp_sample_to_out(created_sample),
+                duration_sec=float(duration_sec),
+                embedding_model=model_name,
+                prototype_models=list(refreshed.prototype_models),
+                profile_sample_count=int(refreshed.sample_count),
+            )
+        finally:
+            _close_quietly(vp_repo)
+
+    @app.post(
+        "/api/v1/voiceprints/test-match",
+        response_model=VoiceprintTestMatchResponse,
+        responses={400: {"description": "音訊格式不支援或有效語音不足 2 秒"}},
+    )
+    def test_voiceprint_match(
+        audio: UploadFile = File(..., description="測試用單人語音檔"),
+        language: str = Form("zh", description="模擬會議語言（zh / en / ja / auto）"),
+        _auth: None = Depends(_check_auth),
+    ) -> VoiceprintTestMatchResponse:
+        """上傳單檔執行即時聲紋比對測試（絕不寫入資料庫）。"""
+        from pipeline.config import VoiceprintSettings as _VPS  # noqa: PLC0415
+        from pipeline.voiceprint.clips import (  # noqa: PLC0415
+            InsufficientCleanSpeechError,
+            extract_clean_clip_from_upload,
+        )
+        from pipeline.voiceprint.matcher import match_speaker_voiceprint  # noqa: PLC0415
+
+        suffix = Path(audio.filename or "").suffix.lower()
+        if suffix not in _VOICEPRINT_AUDIO_EXTENSIONS:
+            raise HTTPException(status_code=400, detail=f"不支援的音訊格式：{suffix!r}")
+
+        cfg = _resolve_config()
+        vp_cfg = getattr(cfg, "voiceprint", None) or _VPS()
+
+        tmp_upload = _stream_upload_to_temp_file(audio, suffix)
+        fd_clean, tmp_clean_str = tempfile.mkstemp(prefix="vp-test-", suffix=".wav")
+        os.close(fd_clean)
+        tmp_clean = Path(tmp_clean_str)
+        vp_repo = _open_voiceprint_repo()
+        try:
+            try:
+                duration_sec = extract_clean_clip_from_upload(tmp_upload, tmp_clean)
+            except InsufficientCleanSpeechError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except (ValueError, RuntimeError, FileNotFoundError) as exc:
+                raise HTTPException(status_code=400, detail=f"音訊處理失敗：{exc}") from exc
+
+            extractor = _effective_voiceprint_extractor()
+            vec = extractor.extract(tmp_clean)
+            res = match_speaker_voiceprint(
+                repo=vp_repo,
+                campplus_vector=vec,
+                pyannote_vector=None,
+                language=language,
+                ja_verified=bool(vp_cfg.ja_verified),
+                campplus_threshold=float(vp_cfg.campplus_threshold),
+                campplus_margin=float(vp_cfg.campplus_margin),
+                pyannote_threshold=float(vp_cfg.pyannote_threshold),
+                pyannote_margin=float(vp_cfg.pyannote_margin),
+            )
+            return VoiceprintTestMatchResponse(
+                status=res.status,
+                matched_profile_id=res.matched_profile_id,
+                matched_display_name=res.matched_display_name,
+                score=res.score,
+                margin=res.margin,
+                embedding_model=res.embedding_model,
+                reason=res.reason,
+                duration_sec=float(duration_sec),
+                candidates=[
+                    VoiceprintCandidateOut(
+                        profile_id=c.profile_id,
+                        display_name=c.display_name,
+                        score=float(c.score),
+                        embedding_model=c.embedding_model,
+                    )
+                    for c in res.candidates
+                ],
+            )
+        finally:
+            tmp_upload.unlink(missing_ok=True)
+            tmp_clean.unlink(missing_ok=True)
+            _close_quietly(vp_repo)
+
+    @app.post(
+        "/api/v1/voiceprints/recompute",
+        response_model=RecomputeVoiceprintsResponse,
+    )
+    def recompute_voiceprints(
+        _auth: None = Depends(_check_auth),
+    ) -> RecomputeVoiceprintsResponse:
+        """依現行聲紋抽取模型重算全部保留乾淨音訊的向量與所有人物原型。"""
+        extractor = _effective_voiceprint_extractor()
+        model_name = str(getattr(extractor, "model_name", "campplus_zh_en_advanced"))
+
+        vp_repo = _open_voiceprint_repo()
+        try:
+            samples = vp_repo.list_all_samples()
+            recomputed = 0
+            errors: list[str] = []
+            for sample in samples:
+                try:
+                    clip_path = vp_repo.resolve_sample_clip_path(sample)
+                    if not clip_path.is_file():
+                        raise FileNotFoundError(f"找不到保留音訊檔：{sample.clip_path}")
+                    vec = extractor.extract(clip_path)
+                    vp_repo.upsert_sample_embedding(
+                        sample.sample_id,
+                        model_name,
+                        vec,
+                        recompute=False,
+                    )
+                    recomputed += 1
+                except Exception as exc:
+                    errors.append(f"樣本 {sample.sample_id}（人物 {sample.profile_id}）重算失敗：{exc}")
+            total_prototypes = vp_repo.recompute_all_prototypes()
+            return RecomputeVoiceprintsResponse(
+                total_samples=len(samples),
+                recomputed_samples=recomputed,
+                failed_samples=len(errors),
+                total_prototypes=total_prototypes,
+                embedding_model=model_name,
+                errors=errors,
+            )
+        finally:
+            _close_quietly(vp_repo)
 
     # ── GET /api/v1/settings/llm ──────────────────────────────────────────────
 
@@ -4683,6 +5856,166 @@ def create_app(
             warnings_list.append(f"重新產生 transcript.docx 失敗：{exc}")
             return False
 
+    def _apply_job_speakers_update(
+        job_id: str,
+        updates: dict[str, str],
+        *,
+        allow_duplicate_names: bool = False,
+    ) -> tuple[dict[str, str], list[str], dict[str, Any], set[str], list[str]]:
+        """驗證任務狀態與說話者標籤，原子重寫逐字稿／SRT／DOCX 並更新 ``request_params.speakers``。
+
+        回傳 ``(merged_names, re_exported_kinds, req_params_parsed, valid_labels, warnings)``。
+        """
+        from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
+        from pipeline.speakers import format_display_names, parse_display_names  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = None
+        try:
+            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+            j_repo = open_job_repo(j_url)
+            record = j_repo.get_job(job_id)
+        except Exception as exc:
+            if j_repo is not None:
+                _close_quietly(j_repo)
+            raise HTTPException(status_code=500, detail=f"任務 DB 讀取失敗：{exc}") from exc
+
+        if record is None:
+            _close_quietly(j_repo)
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        job_status = record.get("job_status", "")
+        if job_status in ("queued", "running"):
+            _close_quietly(j_repo)
+            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法重新匯出")
+
+        raw_asr_path_str = record.get("raw_asr_path")
+        raw_data = None
+        valid_labels: set[str] = set()
+        if raw_asr_path_str and Path(raw_asr_path_str).is_file():
+            try:
+                raw_data = read_raw_asr(Path(raw_asr_path_str))
+                valid_labels = {seg.speaker for seg in raw_data.segments if seg.speaker}
+            except (RawAsrValidationError, Exception):
+                pass
+
+        req_params_raw = record.get("request_params")
+        req_params_parsed = _parse_json_dict(req_params_raw)
+        if (
+            req_params_parsed.get("diarization") == "none"
+            or (raw_data is not None and raw_data.diarization_backend == "none")
+        ):
+            _close_quietly(j_repo)
+            raise HTTPException(
+                status_code=409,
+                detail="此任務已停用說話者辨識，無法設定說話者名稱",
+            )
+
+        if valid_labels:
+            unknown = [lbl for lbl in updates if lbl not in valid_labels]
+            if unknown:
+                _close_quietly(j_repo)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"說話者標籤不存在於任務中：{unknown}；有效標籤：{sorted(valid_labels)}",
+                )
+
+        old_display_names: dict[str, str] = {}
+        if req_params_parsed:
+            try:
+                old_spk_str = req_params_parsed.get("speakers")
+                if old_spk_str:
+                    old_display_names = parse_display_names(old_spk_str)
+            except Exception:
+                pass
+
+        merged_names: dict[str, str] = {k: v for k, v in old_display_names.items() if v}
+        for lbl, new_name in updates.items():
+            name = (new_name or "").strip()
+            if name:
+                merged_names[lbl] = name
+            else:
+                merged_names.pop(lbl, None)
+
+        all_labels = set(valid_labels) | set(updates) | set(old_display_names)
+        shown = {lbl: merged_names.get(lbl, lbl) for lbl in all_labels}
+        bad = [n for n in merged_names.values() if "]" in n or "\n" in n or "\r" in n]
+        if allow_duplicate_names:
+            # 允許同一真人的多個標籤對應同一真實姓名，但仍禁止與另一未改名之匿名標籤撞名
+            unmapped_labels = {lbl for lbl in all_labels if lbl not in merged_names}
+            dup = sorted(
+                {
+                    shown[lbl]
+                    for lbl in all_labels
+                    if lbl in merged_names and shown[lbl] in (unmapped_labels - {lbl})
+                }
+            )
+        else:
+            dup = sorted({n for n in shown.values() if list(shown.values()).count(n) > 1})
+        if bad or dup:
+            _close_quietly(j_repo)
+            reason = (
+                f"名稱含不允許的字元（] 或換行）：{bad}"
+                if bad
+                else f"名稱重複，之後將無法分辨：{dup}"
+            )
+            raise HTTPException(status_code=400, detail=f"說話者名稱不合法：{reason}")
+
+        mapping = {old_display_names.get(lbl) or lbl: shown[lbl] for lbl in all_labels}
+        resolved_files = _resolve_job_files(record)
+
+        transcript_path = resolved_files.get("transcript")
+        transcript_content: str | None = None
+        if transcript_path is not None and transcript_path.is_file():
+            transcript_content = _relabel_speakers(
+                transcript_path.read_text(encoding="utf-8"), _TRANSCRIPT_SPEAKER_RE, mapping
+            )
+
+        srt_path = resolved_files.get("srt")
+        srt_content: str | None = None
+        if srt_path is not None and srt_path.is_file():
+            srt_content = _relabel_speakers(
+                srt_path.read_text(encoding="utf-8"), _SRT_SPEAKER_RE, mapping
+            )
+
+        re_exported: list[str] = []
+        warnings_list: list[str] = []
+
+        try:
+            if transcript_content is not None and transcript_path is not None:
+                _atomic_write_jobs_dir(transcript_path, transcript_content)
+                re_exported.append("transcript")
+
+            if srt_content is not None and srt_path is not None:
+                _atomic_write_jobs_dir(srt_path, srt_content)
+                re_exported.append("srt")
+
+            if transcript_path is not None and "transcript_docx" in resolved_files:
+                if _reexport_docx_atomic(
+                    transcript_path, resolved_files["transcript_docx"], warnings_list
+                ):
+                    re_exported.append("transcript_docx")
+        except Exception:
+            _close_quietly(j_repo)
+            raise
+
+        new_speakers_str = format_display_names(merged_names)
+        req_params_new: dict[str, Any] = dict(req_params_parsed)
+        req_params_new["speakers"] = new_speakers_str
+        new_params_json = json.dumps(req_params_new, ensure_ascii=False)
+
+        try:
+            j_repo.update_request_params(job_id, new_params_json)
+        except Exception as exc:
+            _close_quietly(j_repo)
+            raise HTTPException(status_code=500, detail=f"更新說話者設定失敗：{exc}") from exc
+        finally:
+            _close_quietly(j_repo)
+
+        return merged_names, re_exported, req_params_new, valid_labels, warnings_list
+
     @app.put(
         "/api/v1/jobs/{job_id}/speakers",
         response_model=PutSpeakersResponse,
@@ -4707,31 +6040,88 @@ def create_app(
         Returns:
             ``{job_id, speakers, re_exported_kinds}``
         """
+        merged_names, re_exported, _, _, _ = _apply_job_speakers_update(
+            job_id, body, allow_duplicate_names=False
+        )
+        return PutSpeakersResponse(
+            job_id=job_id,
+            speakers=merged_names,
+            re_exported_kinds=re_exported,
+        )
+
+    # ── 任務端說話者聲紋確認與試聽端點（Ticket 62）────────────────────────
+
+    _VOICEPRINT_STATUS_REASONS: dict[str, str] = {
+        "auto_matched": "高信心自動識別",
+        "human_confirmed": "人工已確認",
+        "unknown_low_confidence": "相似度低於門檻",
+        "unknown_ambiguous_margin": "候選差距過小",
+        "unknown_japanese_unverified": "日文聲紋尚未通過驗證",
+        "unknown_no_profiles": "聲紋名冊尚無可用原型",
+        "unknown_insufficient_speech": "語音片段過短或皆為重疊發聲",
+        "disabled": "已停用自動聲紋辨識",
+        "unprocessed": "尚未執行聲紋比對",
+    }
+
+    class JobSpeakerVoiceprintOut(BaseModel):
+        """單場任務中單一說話者標籤之聲紋狀態模型。"""
+
+        speaker_label: str
+        display_name: str | None = None
+        status: str
+        matched_profile_id: str | None = None
+        matched_display_name: str | None = None
+        score: float | None = None
+        margin: float | None = None
+        embedding_model: str | None = None
+        reason: str
+        candidates: list[VoiceprintCandidateOut] = Field(default_factory=list)
+        has_preview_clip: bool = False
+        confirmed_to_voiceprint: bool = False
+
+    class JobSpeakersVoiceprintsResponse(BaseModel):
+        """任務說話者聲紋確認狀態列表回應模型。"""
+
+        job_id: str
+        diarization_enabled: bool = True
+        speakers: list[JobSpeakerVoiceprintOut] = Field(default_factory=list)
+
+    class ConfirmJobSpeakerItem(BaseModel):
+        """任務說話者確認單筆項目。"""
+
+        speaker_label: str = Field(..., min_length=1)
+        display_name: str | None = None
+        profile_id: str | None = None
+        new_profile_name: str | None = None
+        new_profile_notes: str = ""
+        add_to_voiceprint: bool = False
+        language: str | None = None
+
+    class ConfirmJobSpeakersRequest(BaseModel):
+        """POST /api/v1/jobs/{job_id}/speakers/confirm 請求模型。"""
+
+        speakers: list[ConfirmJobSpeakerItem] = Field(..., min_length=1)
+
+    class ConfirmJobSpeakersResponse(BaseModel):
+        """POST /api/v1/jobs/{job_id}/speakers/confirm 回應模型。"""
+
+        job_id: str
+        speakers: dict[str, str]
+        re_exported_kinds: list[str]
+        enrolled_sample_ids: list[str] = Field(default_factory=list)
+        created_profiles: list[VoiceprintProfileOut] = Field(default_factory=list)
+        voiceprints: list[JobSpeakerVoiceprintOut] = Field(default_factory=list)
+        warnings: list[str] = Field(default_factory=list)
+
+    def _build_job_speaker_voiceprints_list(
+        job_id: str,
+        record: dict[str, Any],
+        vp_repo: Any,
+    ) -> tuple[bool, list[JobSpeakerVoiceprintOut]]:
         from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
         from pipeline.speakers import parse_display_names  # noqa: PLC0415
 
-        cfg = _resolve_config()
-        j_url = _effective_jobs_db_url(cfg)
-        j_repo = None
-        try:
-            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
-            j_repo = open_job_repo(j_url)
-            record = j_repo.get_job(job_id)
-        except Exception as exc:
-            if j_repo is not None:
-                _close_quietly(j_repo)
-            raise HTTPException(status_code=500, detail=f"任務 DB 讀取失敗：{exc}") from exc
-
-        if record is None:
-            _close_quietly(j_repo)
-            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
-
-        job_status = record.get("job_status", "")
-        if job_status in ("queued", "running"):
-            _close_quietly(j_repo)
-            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法重新匯出")
-
-        # 1. 讀取 raw_asr 取得有效說話者標籤，並檢查是否停用說話者辨識
+        req_params = _parse_json_dict(record.get("request_params"))
         raw_asr_path_str = record.get("raw_asr_path")
         raw_data = None
         valid_labels: set[str] = set()
@@ -4742,133 +6132,353 @@ def create_app(
             except (RawAsrValidationError, Exception):
                 pass
 
-        req_params_raw = record.get("request_params")
-        req_params_parsed = _parse_json_dict(req_params_raw)
-        if (
-            req_params_parsed.get("diarization") == "none"
+        diar_enabled = not (
+            req_params.get("diarization") == "none"
             or (raw_data is not None and raw_data.diarization_backend == "none")
-        ):
-            _close_quietly(j_repo)
-            raise HTTPException(
-                status_code=409,
-                detail="此任務已停用說話者辨識，無法設定說話者名稱",
-            )
-
-        # 若 raw_asr 不可用，接受所有傳入標籤（寬鬆模式）
-        if valid_labels:
-            unknown = [lbl for lbl in body if lbl not in valid_labels]
-            if unknown:
-                _close_quietly(j_repo)
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"說話者標籤不存在於任務中：{unknown}；有效標籤：{sorted(valid_labels)}",
-                )
-
-        # 2. 讀取現有 display_names（供正確替換連續重新命名）
-        old_display_names: dict[str, str] = {}
-        if req_params_parsed:
-            try:
-                old_spk_str = req_params_parsed.get("speakers")
-                if old_spk_str:
-                    old_display_names = parse_display_names(old_spk_str)
-            except Exception:
-                pass
-
-        # 3. 合併：未出現在 body 的說話者保留既有名稱；空字串表示清除
-        merged_names: dict[str, str] = {k: v for k, v in old_display_names.items() if v}
-        for lbl, new_name in body.items():
-            name = (new_name or "").strip()
-            if name:
-                merged_names[lbl] = name
-            else:
-                merged_names.pop(lbl, None)
-
-        # 名稱必須能在檔案中唯一定位：不可重複、不可與其他標籤相同、不可含 ] 或換行
-        all_labels = set(valid_labels) | set(body) | set(old_display_names)
-        shown = {lbl: merged_names.get(lbl, lbl) for lbl in all_labels}
-        bad = [n for n in merged_names.values() if "]" in n or "\n" in n or "\r" in n]
-        dup = sorted({n for n in shown.values() if list(shown.values()).count(n) > 1})
-        if bad or dup:
-            _close_quietly(j_repo)
-            reason = f"名稱含不允許的字元（] 或換行）：{bad}" if bad else f"名稱重複，之後將無法分辨：{dup}"
-            raise HTTPException(status_code=400, detail=f"說話者名稱不合法：{reason}")
-
-        # 目前檔案中顯示的名稱 → 新名稱
-        mapping = {old_display_names.get(lbl) or lbl: shown[lbl] for lbl in all_labels}
-
-        # 4. 決定各檔案路徑
-        resolved_files = _resolve_job_files(record)
-
-        # 5–6. 一律以磁碟上的逐字稿與字幕為來源（只改標記位置）。
-        # 不使用 human_final_text：segments 模式定稿存的是無標頭的串接純文字。
-        transcript_path = resolved_files.get("transcript")
-        transcript_content: str | None = None
-        if transcript_path is not None and transcript_path.is_file():
-            transcript_content = _relabel_speakers(
-                transcript_path.read_text(encoding="utf-8"), _TRANSCRIPT_SPEAKER_RE, mapping
-            )
-
-        srt_path = resolved_files.get("srt")
-        srt_content: str | None = None
-        if srt_path is not None and srt_path.is_file():
-            srt_content = _relabel_speakers(srt_path.read_text(encoding="utf-8"), _SRT_SPEAKER_RE, mapping)
-
-        # 7. 原子寫入（先寫 transcript.md，再生成 docx）
-        re_exported: list[str] = []
-
-        if transcript_content is not None and transcript_path is not None:
-            _atomic_write_jobs_dir(transcript_path, transcript_content)
-            re_exported.append("transcript")
-
-        if srt_content is not None and srt_path is not None:
-            _atomic_write_jobs_dir(srt_path, srt_content)
-            re_exported.append("srt")
-
-        # docx：僅在原本有產出時重新產生
-        if transcript_path is not None and "transcript_docx" in resolved_files:
-            docx_path = resolved_files["transcript_docx"]
-            try:
-                import pypandoc  # type: ignore[import-untyped]  # noqa: PLC0415
-                tmp_docx = docx_path.with_name(docx_path.name + ".tmp")
-                pypandoc.convert_file(str(transcript_path), "docx", outputfile=str(tmp_docx))
-                # 備份舊 docx
-                prev_docx = docx_path.with_name(docx_path.name + ".prev")
-                if docx_path.is_file():
-                    os.replace(str(docx_path), str(prev_docx))
-                os.replace(str(tmp_docx), str(docx_path))
-                re_exported.append("transcript_docx")
-            except ImportError:
-                pass  # pypandoc 未安裝時跳過，不視為錯誤
-            except Exception:
-                pass
-
-        # 8. 更新 request_params.speakers
-        new_speakers_str = (
-            ",".join(f"{lbl}={name}" for lbl, name in sorted(merged_names.items())) or None
         )
+        if not diar_enabled:
+            return False, []
 
-        req_params_new: dict[str, Any] = {}
-        if req_params_raw:
+        display_names: dict[str, str] = {}
+        if req_params.get("speakers"):
             try:
-                req_params_new = json.loads(req_params_raw) if isinstance(req_params_raw, str) else dict(req_params_raw)
+                display_names = parse_display_names(req_params.get("speakers"))
             except Exception:
                 pass
-        req_params_new["speakers"] = new_speakers_str
-        new_params_json = json.dumps(req_params_new, ensure_ascii=False)
 
+        vp_rows = {
+            row.speaker_label: row for row in vp_repo.list_job_speaker_voiceprints(job_id)
+        }
+        profile_names = {p.profile_id: p.display_name for p in vp_repo.list_profiles()}
+        all_labels = sorted(set(valid_labels) | set(vp_rows.keys()) | set(display_names.keys()))
+
+        items: list[JobSpeakerVoiceprintOut] = []
+        for lbl in all_labels:
+            row = vp_rows.get(lbl)
+            preview_ok = _resolve_job_preview_clip_path(job_id, lbl, vp_repo) is not None
+            if row is not None:
+                cands = [
+                    VoiceprintCandidateOut(
+                        profile_id=str(c.get("profile_id", "")),
+                        display_name=profile_names.get(
+                            str(c.get("profile_id", "")),
+                            str(c.get("display_name", "")),
+                        ),
+                        score=float(c.get("score", 0.0)),
+                        embedding_model=str(c.get("embedding_model", "")),
+                    )
+                    for c in row.candidates
+                    if isinstance(c, dict) and c.get("profile_id")
+                ]
+                matched_name = (
+                    profile_names.get(row.matched_profile_id)
+                    if row.matched_profile_id
+                    else None
+                )
+                status_val = row.status
+                items.append(
+                    JobSpeakerVoiceprintOut(
+                        speaker_label=lbl,
+                        display_name=display_names.get(lbl),
+                        status=status_val,
+                        matched_profile_id=row.matched_profile_id,
+                        matched_display_name=matched_name,
+                        score=row.score,
+                        margin=row.margin,
+                        embedding_model=row.embedding_model,
+                        reason=_VOICEPRINT_STATUS_REASONS.get(status_val, status_val),
+                        candidates=cands,
+                        has_preview_clip=preview_ok,
+                        confirmed_to_voiceprint=bool(row.confirmed_to_voiceprint),
+                    )
+                )
+            else:
+                status_val = "unprocessed"
+                items.append(
+                    JobSpeakerVoiceprintOut(
+                        speaker_label=lbl,
+                        display_name=display_names.get(lbl),
+                        status=status_val,
+                        reason=_VOICEPRINT_STATUS_REASONS[status_val],
+                        has_preview_clip=preview_ok,
+                        confirmed_to_voiceprint=False,
+                    )
+                )
+        return True, items
+
+    @app.get(
+        "/api/v1/jobs/{job_id}/speakers/voiceprints",
+        response_model=JobSpeakersVoiceprintsResponse,
+        responses={404: {"description": "任務不存在"}},
+    )
+    def get_job_speakers_voiceprints(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> JobSpeakersVoiceprintsResponse:
+        """查詢任務內每位說話者標籤的聲紋比對／確認狀態、候選分數與可試聽狀態。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        _validate_vp_id_segment(job_id, "job_id")
+        cfg = _resolve_config()
+        j_repo = open_job_repo(_effective_jobs_db_url(cfg))
         try:
-            j_repo.update_request_params(job_id, new_params_json)
-        except Exception as exc:
-            _close_quietly(j_repo)
-            raise HTTPException(status_code=500, detail=f"更新說話者設定失敗：{exc}") from exc
+            record = j_repo.get_job(job_id)
         finally:
             _close_quietly(j_repo)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-        return PutSpeakersResponse(
+        vp_repo = _open_voiceprint_repo()
+        try:
+            diar_enabled, items = _build_job_speaker_voiceprints_list(job_id, record, vp_repo)
+        finally:
+            _close_quietly(vp_repo)
+        return JobSpeakersVoiceprintsResponse(
             job_id=job_id,
-            speakers=merged_names,
-            re_exported_kinds=re_exported,
+            diarization_enabled=diar_enabled,
+            speakers=items,
         )
+
+    @app.get(
+        "/api/v1/jobs/{job_id}/speakers/{speaker_label}/audio",
+        responses={
+            200: {"description": "任務說話者乾淨預覽片段 WAV 音訊串流"},
+            403: {"description": "路徑安全校驗失敗"},
+            404: {"description": "任務或說話者預覽音訊檔不存在"},
+        },
+    )
+    def get_job_speaker_audio(
+        job_id: str,
+        speaker_label: str,
+        _auth: None = Depends(_check_auth),
+    ) -> Any:
+        """串流任務目錄下指定說話者的乾淨預覽 WAV（嚴格防路徑穿越）。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        _validate_vp_id_segment(job_id, "job_id")
+        _validate_vp_id_segment(speaker_label, "speaker_label")
+
+        cfg = _resolve_config()
+        j_repo = open_job_repo(_effective_jobs_db_url(cfg))
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            _close_quietly(j_repo)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        job_dir = (_effective_jobs_base() / job_id).resolve()
+        vp_repo = _open_voiceprint_repo()
+        try:
+            jsv = vp_repo.get_job_speaker_voiceprint(job_id, speaker_label)
+            if jsv is not None and jsv.preview_clip_path:
+                target = Path(jsv.preview_clip_path)
+            else:
+                target = job_dir / "speaker_clips" / f"{speaker_label}.wav"
+        finally:
+            _close_quietly(vp_repo)
+
+        return _safe_wav_stream_response(
+            target,
+            job_dir,
+            not_found_detail=f"找不到說話者 {speaker_label} 的乾淨預覽片段",
+        )
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/speakers/confirm",
+        response_model=ConfirmJobSpeakersResponse,
+        responses={
+            400: {"description": "請求參數不合法或缺乏乾淨語音片段"},
+            404: {"description": "任務或指定人物 Profile 不存在"},
+            409: {"description": "任務仍在執行中或已停用說話者辨識"},
+            500: {"description": "重匯出或檔案寫入失敗"},
+        },
+    )
+    def confirm_job_speakers(
+        job_id: str,
+        body: ConfirmJobSpeakersRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> ConfirmJobSpeakersResponse:
+        """人工確認任務說話者映射、原子重匯出逐字稿／SRT／DOCX 並依勾選將乾淨片段入庫更新聲紋。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.voiceprint.repo import _validate_display_name  # noqa: PLC0415
+
+        _validate_vp_id_segment(job_id, "job_id")
+
+        seen_labels: set[str] = set()
+        for item in body.speakers:
+            lbl = item.speaker_label.strip()
+            if not lbl:
+                raise HTTPException(status_code=400, detail="speaker_label 不可為空")
+            if lbl in seen_labels:
+                raise HTTPException(status_code=400, detail=f"說話者標籤重複：{lbl}")
+            seen_labels.add(lbl)
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            _close_quietly(j_repo)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+        if record.get("job_status", "") in ("queued", "running"):
+            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法確認說話者")
+
+        req_params_parsed = _parse_json_dict(record.get("request_params"))
+        default_lang = _normalize_job_sample_language(req_params_parsed.get("language"), strict=False)
+
+        vp_repo = _open_voiceprint_repo()
+        try:
+            # 1. 前置驗證所有項目（profile 存在性、新建名稱合法性、語言與預覽片段存在性）
+            resolved_plan: list[dict[str, Any]] = []
+            speaker_updates: dict[str, str] = {}
+
+            for item in body.speakers:
+                lbl = item.speaker_label.strip()
+                pid = item.profile_id.strip() if item.profile_id and item.profile_id.strip() else None
+                new_name = (
+                    item.new_profile_name.strip()
+                    if item.new_profile_name and item.new_profile_name.strip()
+                    else None
+                )
+                if pid and new_name:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{lbl} 不可同時指定 profile_id 與 new_profile_name",
+                    )
+
+                existing_prof = None
+                if pid is not None:
+                    existing_prof = vp_repo.get_profile(pid)
+                    if existing_prof is None:
+                        raise HTTPException(status_code=404, detail=f"找不到聲紋人物：{pid}")
+
+                cleaned_new_prof_name: str | None = None
+                if new_name is not None:
+                    try:
+                        cleaned_new_prof_name = _validate_display_name(new_name)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+                if item.add_to_voiceprint and pid is None and cleaned_new_prof_name is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"說話者 {lbl} 勾選加入聲紋庫時，必須指定既有或新建人物 Profile",
+                    )
+
+                preview_clip = _resolve_job_preview_clip_path(job_id, lbl, vp_repo)
+                if item.add_to_voiceprint and preview_clip is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"說話者 {lbl} 未留存乾淨預覽片段，無法加入聲紋庫",
+                    )
+
+                sample_lang = (
+                    _normalize_job_sample_language(item.language, strict=True)
+                    if item.language is not None
+                    else default_lang
+                )
+
+                if item.display_name is not None and item.display_name.strip():
+                    chosen_display = item.display_name.strip()
+                elif existing_prof is not None and item.display_name is None:
+                    chosen_display = existing_prof.display_name
+                elif cleaned_new_prof_name is not None and item.display_name is None:
+                    chosen_display = cleaned_new_prof_name
+                else:
+                    chosen_display = ""
+
+                speaker_updates[lbl] = chosen_display
+                resolved_plan.append(
+                    {
+                        "label": lbl,
+                        "profile_id": pid,
+                        "new_profile_name": cleaned_new_prof_name,
+                        "new_profile_notes": item.new_profile_notes,
+                        "add_to_voiceprint": bool(item.add_to_voiceprint),
+                        "preview_clip": preview_clip,
+                        "language": sample_lang,
+                    }
+                )
+
+            # 2. 先套用全部顯示名稱並原子重匯出逐字稿／SRT／DOCX
+            merged_names, re_exported, _, _, warnings_list = _apply_job_speakers_update(
+                job_id, speaker_updates, allow_duplicate_names=True
+            )
+
+            # 3. 依計畫就地新建 Profile、寫入樣本＋向量＋重算原型、更新任務聲紋狀態
+            created_profiles: list[VoiceprintProfileOut] = []
+            created_by_name: dict[str, Any] = {}
+            enrolled_sample_ids: list[str] = []
+
+            for entry in resolved_plan:
+                lbl = entry["label"]
+                target_pid = entry["profile_id"]
+                if target_pid is None and entry["new_profile_name"] is not None:
+                    np_name = entry["new_profile_name"]
+                    if np_name in created_by_name:
+                        target_pid = created_by_name[np_name].profile_id
+                    else:
+                        new_prof = vp_repo.create_profile(np_name, entry["new_profile_notes"])
+                        created_by_name[np_name] = new_prof
+                        created_profiles.append(_vp_profile_to_out(new_prof))
+                        target_pid = new_prof.profile_id
+
+                existing_jsv = vp_repo.get_job_speaker_voiceprint(job_id, lbl)
+                enrolled_now = False
+                if entry["add_to_voiceprint"] and target_pid is not None:
+                    created_sample, _, _ = _enroll_wav_clip_to_profile(
+                        vp_repo,
+                        profile_id=target_pid,
+                        source_wav=entry["preview_clip"],
+                        source_type="job_confirmed",
+                        language=entry["language"],
+                        source_job_id=job_id,
+                        source_speaker_label=lbl,
+                    )
+                    enrolled_sample_ids.append(created_sample.sample_id)
+                    enrolled_now = True
+
+                vp_repo.upsert_job_speaker_voiceprint(
+                    job_id=job_id,
+                    speaker_label=lbl,
+                    status="human_confirmed",
+                    matched_profile_id=target_pid,
+                    score=existing_jsv.score if existing_jsv else None,
+                    margin=existing_jsv.margin if existing_jsv else None,
+                    embedding_model=existing_jsv.embedding_model if existing_jsv else None,
+                    candidates=existing_jsv.candidates if existing_jsv else [],
+                    preview_clip_path=(
+                        str(entry["preview_clip"])
+                        if entry["preview_clip"] is not None
+                        else (existing_jsv.preview_clip_path if existing_jsv else None)
+                    ),
+                    confirmed_to_voiceprint=bool(
+                        (existing_jsv.confirmed_to_voiceprint if existing_jsv else False)
+                        or enrolled_now
+                    ),
+                )
+
+            j_repo2 = open_job_repo(j_url)
+            try:
+                updated_record = j_repo2.get_job(job_id) or record
+            finally:
+                _close_quietly(j_repo2)
+            _, vp_items = _build_job_speaker_voiceprints_list(job_id, updated_record, vp_repo)
+
+            return ConfirmJobSpeakersResponse(
+                job_id=job_id,
+                speakers=merged_names,
+                re_exported_kinds=re_exported,
+                enrolled_sample_ids=enrolled_sample_ids,
+                created_profiles=created_profiles,
+                voiceprints=vp_items,
+                warnings=warnings_list,
+            )
+        finally:
+            _close_quietly(vp_repo)
 
     # ── Ticket 44：系統狀態端點 ───────────────────────────────────────────
 

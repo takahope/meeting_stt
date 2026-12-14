@@ -396,6 +396,195 @@
         "title": "Body_create_recording_job_api_v1_recordings_post",
         "type": "object"
       },
+      "Body_test_voiceprint_match_api_v1_voiceprints_test_match_post": {
+        "properties": {
+          "audio": {
+            "contentMediaType": "application/octet-stream",
+            "description": "測試用單人語音檔",
+            "format": "binary",
+            "title": "Audio",
+            "type": "string"
+          },
+          "language": {
+            "default": "zh",
+            "description": "模擬會議語言（zh / en / ja / auto）",
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "title": "Body_test_voiceprint_match_api_v1_voiceprints_test_match_post",
+        "type": "object"
+      },
+      "Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post": {
+        "properties": {
+          "audio": {
+            "contentMediaType": "application/octet-stream",
+            "description": "自然語音音訊／視訊檔",
+            "format": "binary",
+            "title": "Audio",
+            "type": "string"
+          },
+          "language": {
+            "default": "unknown",
+            "description": "語音語言標記（zh / en / ja / unknown）",
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "title": "Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post",
+        "type": "object"
+      },
+      "ConfirmJobSpeakerItem": {
+        "description": "任務說話者確認單筆項目。",
+        "properties": {
+          "add_to_voiceprint": {
+            "default": false,
+            "title": "Add To Voiceprint",
+            "type": "boolean"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "new_profile_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Profile Name"
+          },
+          "new_profile_notes": {
+            "default": "",
+            "title": "New Profile Notes",
+            "type": "string"
+          },
+          "profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Id"
+          },
+          "speaker_label": {
+            "minLength": 1,
+            "title": "Speaker Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "speaker_label"
+        ],
+        "title": "ConfirmJobSpeakerItem",
+        "type": "object"
+      },
+      "ConfirmJobSpeakersRequest": {
+        "description": "POST /api/v1/jobs/{job_id}/speakers/confirm 請求模型。",
+        "properties": {
+          "speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ConfirmJobSpeakerItem"
+            },
+            "minItems": 1,
+            "title": "Speakers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "speakers"
+        ],
+        "title": "ConfirmJobSpeakersRequest",
+        "type": "object"
+      },
+      "ConfirmJobSpeakersResponse": {
+        "description": "POST /api/v1/jobs/{job_id}/speakers/confirm 回應模型。",
+        "properties": {
+          "created_profiles": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceprintProfileOut"
+            },
+            "title": "Created Profiles",
+            "type": "array"
+          },
+          "enrolled_sample_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Enrolled Sample Ids",
+            "type": "array"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "re_exported_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Re Exported Kinds",
+            "type": "array"
+          },
+          "speakers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Speakers",
+            "type": "object"
+          },
+          "voiceprints": {
+            "items": {
+              "$ref": "#/components/schemas/JobSpeakerVoiceprintOut"
+            },
+            "title": "Voiceprints",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "speakers",
+          "re_exported_kinds"
+        ],
+        "title": "ConfirmJobSpeakersResponse",
+        "type": "object"
+      },
       "CreateAliasRequest": {
         "description": "手動新增誤聽別名請求模型。",
         "properties": {
@@ -586,6 +775,28 @@
         "title": "CreateJobAcceptedResponse",
         "type": "object"
       },
+      "CreateVoiceprintProfileRequest": {
+        "description": "建立人物聲紋 Profile 請求模型。",
+        "properties": {
+          "display_name": {
+            "description": "人物顯示名稱",
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "description": "備註",
+            "title": "Notes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "title": "CreateVoiceprintProfileRequest",
+        "type": "object"
+      },
       "DeleteAliasResponse": {
         "description": "單筆刪除誤聽別名回應模型。",
         "properties": {
@@ -681,6 +892,57 @@
           "job_id"
         ],
         "title": "DeleteJobResponse",
+        "type": "object"
+      },
+      "DeleteVoiceprintProfileResponse": {
+        "description": "永久刪除人物 Profile 回應模型。",
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile_id"
+        ],
+        "title": "DeleteVoiceprintProfileResponse",
+        "type": "object"
+      },
+      "DeleteVoiceprintSampleResponse": {
+        "description": "刪除單筆聲紋樣本回應模型。",
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "prototype_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Prototype Models",
+            "type": "array"
+          },
+          "sample_id": {
+            "title": "Sample Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample_id",
+          "profile_id",
+          "prototype_models"
+        ],
+        "title": "DeleteVoiceprintSampleResponse",
         "type": "object"
       },
       "DiarizationStatus": {
@@ -1124,6 +1386,38 @@
           "status"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "ImportJobSampleRequest": {
+        "description": "從已完成任務匯入說話者乾淨樣本請求模型。",
+        "properties": {
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "speaker_label": {
+            "minLength": 1,
+            "title": "Speaker Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "speaker_label"
+        ],
+        "title": "ImportJobSampleRequest",
         "type": "object"
       },
       "JobEvalRequest": {
@@ -1755,6 +2049,139 @@
         "title": "JobSegmentsResponse",
         "type": "object"
       },
+      "JobSpeakerVoiceprintOut": {
+        "description": "單場任務中單一說話者標籤之聲紋狀態模型。",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceprintCandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "confirmed_to_voiceprint": {
+            "default": false,
+            "title": "Confirmed To Voiceprint",
+            "type": "boolean"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "has_preview_clip": {
+            "default": false,
+            "title": "Has Preview Clip",
+            "type": "boolean"
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin"
+          },
+          "matched_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Display Name"
+          },
+          "matched_profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Profile Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "speaker_label": {
+            "title": "Speaker Label",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "speaker_label",
+          "status",
+          "reason"
+        ],
+        "title": "JobSpeakerVoiceprintOut",
+        "type": "object"
+      },
+      "JobSpeakersVoiceprintsResponse": {
+        "description": "任務說話者聲紋確認狀態列表回應模型。",
+        "properties": {
+          "diarization_enabled": {
+            "default": true,
+            "title": "Diarization Enabled",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "speakers": {
+            "items": {
+              "$ref": "#/components/schemas/JobSpeakerVoiceprintOut"
+            },
+            "title": "Speakers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobSpeakersVoiceprintsResponse",
+        "type": "object"
+      },
       "LearnAliasResultOut": {
         "description": "參考稿學習新增或更新的誤聽別名項目。",
         "properties": {
@@ -2116,6 +2543,11 @@
             "title": "Effective Timing Engine",
             "type": "string"
           },
+          "effective_voiceprint_enabled": {
+            "default": true,
+            "title": "Effective Voiceprint Enabled",
+            "type": "boolean"
+          },
           "engine_concurrency": {
             "anyOf": [
               {
@@ -2209,6 +2641,17 @@
               }
             ],
             "title": "Timing Engine"
+          },
+          "voiceprint_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voiceprint Enabled"
           }
         },
         "title": "PipelineSettingsOut",
@@ -2688,6 +3131,17 @@
               }
             ],
             "title": "Timing Engine"
+          },
+          "voiceprint_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voiceprint Enabled"
           }
         },
         "title": "PutPipelineSettingsRequest",
@@ -2974,6 +3428,79 @@
         "title": "PutSpeakersResponse",
         "type": "object"
       },
+      "PutVoiceprintSettingsRequest": {
+        "description": "PUT /api/v1/voiceprints/settings 請求模型。",
+        "properties": {
+          "campplus_margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campplus Margin"
+          },
+          "campplus_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campplus Threshold"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "ja_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ja Verified"
+          },
+          "pyannote_margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pyannote Margin"
+          },
+          "pyannote_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pyannote Threshold"
+          }
+        },
+        "title": "PutVoiceprintSettingsRequest",
+        "type": "object"
+      },
       "QueueStatusOut": {
         "description": "任務佇列狀態。",
         "properties": {
@@ -2997,6 +3524,47 @@
           "queued"
         ],
         "title": "QueueStatusOut",
+        "type": "object"
+      },
+      "RecomputeVoiceprintsResponse": {
+        "description": "一鍵重算聲紋樣本向量與原型回應模型。",
+        "properties": {
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "failed_samples": {
+            "title": "Failed Samples",
+            "type": "integer"
+          },
+          "recomputed_samples": {
+            "title": "Recomputed Samples",
+            "type": "integer"
+          },
+          "total_prototypes": {
+            "title": "Total Prototypes",
+            "type": "integer"
+          },
+          "total_samples": {
+            "title": "Total Samples",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_samples",
+          "recomputed_samples",
+          "failed_samples",
+          "total_prototypes",
+          "embedding_model"
+        ],
+        "title": "RecomputeVoiceprintsResponse",
         "type": "object"
       },
       "RerunJobRequest": {
@@ -3760,6 +4328,71 @@
         "title": "UpdateTermStatusResponse",
         "type": "object"
       },
+      "UpdateVoiceprintProfileRequest": {
+        "description": "更新人物聲紋 Profile 請求模型。",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "title": "UpdateVoiceprintProfileRequest",
+        "type": "object"
+      },
+      "UploadVoiceprintSampleResponse": {
+        "description": "新增／匯入聲紋樣本回應模型。",
+        "properties": {
+          "duration_sec": {
+            "title": "Duration Sec",
+            "type": "number"
+          },
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
+          "profile_sample_count": {
+            "title": "Profile Sample Count",
+            "type": "integer"
+          },
+          "prototype_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Prototype Models",
+            "type": "array"
+          },
+          "sample": {
+            "$ref": "#/components/schemas/VoiceprintSampleOut"
+          }
+        },
+        "required": [
+          "sample",
+          "duration_sec",
+          "embedding_model",
+          "prototype_models",
+          "profile_sample_count"
+        ],
+        "title": "UploadVoiceprintSampleResponse",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -3848,6 +4481,383 @@
           "is_verified"
         ],
         "title": "VerifyAliasResponse",
+        "type": "object"
+      },
+      "VoiceprintCandidateOut": {
+        "description": "單一聲紋比對候選人物分數模型。",
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "profile_id",
+          "display_name",
+          "score",
+          "embedding_model"
+        ],
+        "title": "VoiceprintCandidateOut",
+        "type": "object"
+      },
+      "VoiceprintProfileDetailOut": {
+        "description": "單一人物聲紋詳情回應模型（含樣本與原型摘要）。",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "title": "Notes",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "prototype_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Prototype Models",
+            "type": "array"
+          },
+          "prototypes": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceprintPrototypeSummaryOut"
+            },
+            "title": "Prototypes",
+            "type": "array"
+          },
+          "sample_count": {
+            "default": 0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceprintSampleOut"
+            },
+            "title": "Samples",
+            "type": "array"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile_id",
+          "display_name",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "VoiceprintProfileDetailOut",
+        "type": "object"
+      },
+      "VoiceprintProfileOut": {
+        "description": "人物聲紋名冊摘要模型。",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "title": "Notes",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "prototype_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Prototype Models",
+            "type": "array"
+          },
+          "sample_count": {
+            "default": 0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile_id",
+          "display_name",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "VoiceprintProfileOut",
+        "type": "object"
+      },
+      "VoiceprintProfilesResponse": {
+        "description": "人物聲紋名冊列表回應模型。",
+        "properties": {
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceprintProfileOut"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profiles",
+          "total"
+        ],
+        "title": "VoiceprintProfilesResponse",
+        "type": "object"
+      },
+      "VoiceprintPrototypeSummaryOut": {
+        "description": "人物依模型分類之聲紋原型摘要模型。",
+        "properties": {
+          "embedding_dim": {
+            "title": "Embedding Dim",
+            "type": "integer"
+          },
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
+          "sample_count": {
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "embedding_model",
+          "embedding_dim",
+          "sample_count",
+          "updated_at"
+        ],
+        "title": "VoiceprintPrototypeSummaryOut",
+        "type": "object"
+      },
+      "VoiceprintSampleOut": {
+        "description": "單筆乾淨語音樣本模型。",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_sec": {
+            "title": "Duration Sec",
+            "type": "number"
+          },
+          "embedding_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Embedding Models",
+            "type": "array"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "sample_id": {
+            "title": "Sample Id",
+            "type": "string"
+          },
+          "source_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Job Id"
+          },
+          "source_speaker_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Speaker Label"
+          },
+          "source_type": {
+            "title": "Source Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample_id",
+          "profile_id",
+          "source_type",
+          "language",
+          "duration_sec",
+          "created_at"
+        ],
+        "title": "VoiceprintSampleOut",
+        "type": "object"
+      },
+      "VoiceprintSettingsOut": {
+        "description": "GET/PUT /api/v1/voiceprints/settings 回應模型。",
+        "properties": {
+          "campplus_margin": {
+            "default": 0.08,
+            "title": "Campplus Margin",
+            "type": "number"
+          },
+          "campplus_threshold": {
+            "default": 0.65,
+            "title": "Campplus Threshold",
+            "type": "number"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "ja_verified": {
+            "default": false,
+            "title": "Ja Verified",
+            "type": "boolean"
+          },
+          "pyannote_margin": {
+            "default": 0.08,
+            "title": "Pyannote Margin",
+            "type": "number"
+          },
+          "pyannote_threshold": {
+            "default": 0.65,
+            "title": "Pyannote Threshold",
+            "type": "number"
+          }
+        },
+        "title": "VoiceprintSettingsOut",
+        "type": "object"
+      },
+      "VoiceprintTestMatchResponse": {
+        "description": "單檔快速聲紋比對測試回應模型。",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceprintCandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "duration_sec": {
+            "title": "Duration Sec",
+            "type": "number"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin"
+          },
+          "matched_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Display Name"
+          },
+          "matched_profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Profile Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "duration_sec"
+        ],
+        "title": "VoiceprintTestMatchResponse",
         "type": "object"
       }
     },
@@ -5520,6 +6530,181 @@
         "summary": "Put Job Speakers"
       }
     },
+    "/api/v1/jobs/{job_id}/speakers/confirm": {
+      "post": {
+        "description": "人工確認任務說話者映射、原子重匯出逐字稿／SRT／DOCX 並依勾選將乾淨片段入庫更新聲紋。",
+        "operationId": "confirm_job_speakers_api_v1_jobs__job_id__speakers_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmJobSpeakersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmJobSpeakersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "請求參數不合法或缺乏乾淨語音片段"
+          },
+          "404": {
+            "description": "任務或指定人物 Profile 不存在"
+          },
+          "409": {
+            "description": "任務仍在執行中或已停用說話者辨識"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "description": "重匯出或檔案寫入失敗"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Confirm Job Speakers"
+      }
+    },
+    "/api/v1/jobs/{job_id}/speakers/voiceprints": {
+      "get": {
+        "description": "查詢任務內每位說話者標籤的聲紋比對／確認狀態、候選分數與可試聽狀態。",
+        "operationId": "get_job_speakers_voiceprints_api_v1_jobs__job_id__speakers_voiceprints_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSpeakersVoiceprintsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job Speakers Voiceprints"
+      }
+    },
+    "/api/v1/jobs/{job_id}/speakers/{speaker_label}/audio": {
+      "get": {
+        "description": "串流任務目錄下指定說話者的乾淨預覽 WAV（嚴格防路徑穿越）。",
+        "operationId": "get_job_speaker_audio_api_v1_jobs__job_id__speakers__speaker_label__audio_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "speaker_label",
+            "required": true,
+            "schema": {
+              "title": "Speaker Label",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Job Speaker Audio Api V1 Jobs  Job Id  Speakers  Speaker Label  Audio Get"
+                }
+              }
+            },
+            "description": "任務說話者乾淨預覽片段 WAV 音訊串流"
+          },
+          "403": {
+            "description": "路徑安全校驗失敗"
+          },
+          "404": {
+            "description": "任務或說話者預覽音訊檔不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job Speaker Audio"
+      }
+    },
     "/api/v1/jobs/{job_id}/summarize": {
       "post": {
         "description": "為已完成且尚無會議總結的任務單獨排入補產會議總結。",
@@ -5986,6 +7171,592 @@
           }
         ],
         "summary": "Get System Status"
+      }
+    },
+    "/api/v1/voiceprints/profiles": {
+      "get": {
+        "description": "列出本機聲紋名冊中的所有人物。",
+        "operationId": "list_voiceprint_profiles_api_v1_voiceprints_profiles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintProfilesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Voiceprint Profiles"
+      },
+      "post": {
+        "description": "建立本機人物聲紋 Profile。",
+        "operationId": "create_voiceprint_profile_api_v1_voiceprints_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVoiceprintProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintProfileOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "人物名稱不合法"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Voiceprint Profile"
+      }
+    },
+    "/api/v1/voiceprints/profiles/{profile_id}": {
+      "delete": {
+        "description": "永久刪除人物 Profile（含樣本、向量、原型、任務映射與磁碟音訊檔；不動舊逐字稿／總結）。",
+        "operationId": "delete_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteVoiceprintProfileResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "人物 Profile 不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Voiceprint Profile"
+      },
+      "get": {
+        "description": "取得單一人物聲紋詳情（含樣本明細與依模型分類之原型摘要）。",
+        "operationId": "get_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintProfileDetailOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "人物 Profile 不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Voiceprint Profile"
+      },
+      "patch": {
+        "description": "修改人物顯示名稱或備註。",
+        "operationId": "update_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVoiceprintProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintProfileOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "更新參數不合法"
+          },
+          "404": {
+            "description": "人物 Profile 不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Voiceprint Profile"
+      }
+    },
+    "/api/v1/voiceprints/profiles/{profile_id}/samples": {
+      "post": {
+        "description": "上傳自然語音檔，擷取 2–20 秒乾淨單人語音、計算聲紋向量並更新原型。",
+        "operationId": "upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadVoiceprintSampleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "音訊格式不支援、語言不合法或有效語音不足 2 秒"
+          },
+          "404": {
+            "description": "人物 Profile 不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Voiceprint Sample"
+      }
+    },
+    "/api/v1/voiceprints/profiles/{profile_id}/samples/from-job": {
+      "post": {
+        "description": "從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫。",
+        "operationId": "import_voiceprint_sample_from_job_api_v1_voiceprints_profiles__profile_id__samples_from_job_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportJobSampleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadVoiceprintSampleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "說話者無乾淨預覽片段或參數不合法"
+          },
+          "404": {
+            "description": "人物 Profile 或任務不存在"
+          },
+          "409": {
+            "description": "任務仍在執行中，無法匯入樣本"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Import Voiceprint Sample From Job"
+      }
+    },
+    "/api/v1/voiceprints/recompute": {
+      "post": {
+        "description": "依現行聲紋抽取模型重算全部保留乾淨音訊的向量與所有人物原型。",
+        "operationId": "recompute_voiceprints_api_v1_voiceprints_recompute_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecomputeVoiceprintsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recompute Voiceprints"
+      }
+    },
+    "/api/v1/voiceprints/samples/{sample_id}": {
+      "delete": {
+        "description": "刪除單筆語音樣本、移除磁碟音訊檔並重算所屬人物原型。",
+        "operationId": "delete_voiceprint_sample_api_v1_voiceprints_samples__sample_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sample_id",
+            "required": true,
+            "schema": {
+              "title": "Sample Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteVoiceprintSampleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "樣本不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Voiceprint Sample"
+      }
+    },
+    "/api/v1/voiceprints/samples/{sample_id}/audio": {
+      "get": {
+        "description": "串流聲紋樣本之乾淨 WAV 音訊（嚴格防路徑穿越）。",
+        "operationId": "get_voiceprint_sample_audio_api_v1_voiceprints_samples__sample_id__audio_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sample_id",
+            "required": true,
+            "schema": {
+              "title": "Sample Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Voiceprint Sample Audio Api V1 Voiceprints Samples  Sample Id  Audio Get"
+                }
+              }
+            },
+            "description": "乾淨語音樣本 WAV 音訊串流"
+          },
+          "403": {
+            "description": "路徑安全校驗失敗"
+          },
+          "404": {
+            "description": "樣本或音訊檔不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Voiceprint Sample Audio"
+      }
+    },
+    "/api/v1/voiceprints/settings": {
+      "get": {
+        "description": "回傳目前的聲紋比對設定（``[voiceprint]`` 區段）。",
+        "operationId": "get_voiceprints_settings_api_v1_voiceprints_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Voiceprints Settings"
+      },
+      "put": {
+        "description": "原子寫入 ``[voiceprint]`` 設定並與流程設定的 ``voiceprint_enabled`` 同步。",
+        "operationId": "put_voiceprints_settings_api_v1_voiceprints_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutVoiceprintSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintSettingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "聲紋設定數值超出允許範圍"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Voiceprints Settings"
+      }
+    },
+    "/api/v1/voiceprints/test-match": {
+      "post": {
+        "description": "上傳單檔執行即時聲紋比對測試（絕不寫入資料庫）。",
+        "operationId": "test_voiceprint_match_api_v1_voiceprints_test_match_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_test_voiceprint_match_api_v1_voiceprints_test_match_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintTestMatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "音訊格式不支援或有效語音不足 2 秒"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Test Voiceprint Match"
       }
     },
     "/health": {

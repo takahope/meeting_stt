@@ -55,6 +55,23 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("GET", "/api/v1/system/status"),
     ("POST", "/api/v1/system/llm/{name}/stop"),
     ("POST", "/api/v1/system/llm/{name}/warmup"),
+    # Ticket 62：說話者聲紋管理與確認 API
+    ("GET", "/api/v1/voiceprints/profiles"),
+    ("GET", "/api/v1/voiceprints/profiles/{profile_id}"),
+    ("POST", "/api/v1/voiceprints/profiles"),
+    ("PATCH", "/api/v1/voiceprints/profiles/{profile_id}"),
+    ("DELETE", "/api/v1/voiceprints/profiles/{profile_id}"),
+    ("POST", "/api/v1/voiceprints/profiles/{profile_id}/samples"),
+    ("POST", "/api/v1/voiceprints/profiles/{profile_id}/samples/from-job"),
+    ("GET", "/api/v1/voiceprints/samples/{sample_id}/audio"),
+    ("DELETE", "/api/v1/voiceprints/samples/{sample_id}"),
+    ("GET", "/api/v1/voiceprints/settings"),
+    ("PUT", "/api/v1/voiceprints/settings"),
+    ("POST", "/api/v1/voiceprints/test-match"),
+    ("POST", "/api/v1/voiceprints/recompute"),
+    ("GET", "/api/v1/jobs/{job_id}/speakers/voiceprints"),
+    ("GET", "/api/v1/jobs/{job_id}/speakers/{speaker_label}/audio"),
+    ("POST", "/api/v1/jobs/{job_id}/speakers/confirm"),
 }
 
 
@@ -78,6 +95,8 @@ def isolated_app(tmp_path: Path):
         config_path=empty_cfg,
         jobs_base_dir=tmp_path / "jobs",
         secrets_path=tmp_path / "secrets.toml",
+        voiceprints_db_url=f"sqlite:///{tmp_path / 'voiceprints.db'}",
+        voiceprints_clips_dir=tmp_path / "voiceprints" / "clips",
     )
 
 
@@ -184,6 +203,33 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     assert "force" in schemas["SummarizeJobRequest"]["properties"]
     assert {"can_resummarize", "resummarize_disabled_reason"}.issubset(job_props.keys())
 
+    # 10. Ticket 62：聲紋設定與端點具名 Schema + PipelineSettings 同步欄位
+    assert {"voiceprint_enabled", "effective_voiceprint_enabled"}.issubset(ps_out_props.keys())
+    assert "voiceprint_enabled" in ps_put_props
+    assert {
+        "VoiceprintSettingsOut",
+        "PutVoiceprintSettingsRequest",
+        "VoiceprintProfileOut",
+        "VoiceprintProfilesResponse",
+        "VoiceprintProfileDetailOut",
+        "VoiceprintSampleOut",
+        "VoiceprintPrototypeSummaryOut",
+        "CreateVoiceprintProfileRequest",
+        "UpdateVoiceprintProfileRequest",
+        "DeleteVoiceprintProfileResponse",
+        "UploadVoiceprintSampleResponse",
+        "DeleteVoiceprintSampleResponse",
+        "ImportJobSampleRequest",
+        "VoiceprintCandidateOut",
+        "VoiceprintTestMatchResponse",
+        "RecomputeVoiceprintsResponse",
+        "JobSpeakerVoiceprintOut",
+        "JobSpeakersVoiceprintsResponse",
+        "ConfirmJobSpeakerItem",
+        "ConfirmJobSpeakersRequest",
+        "ConfirmJobSpeakersResponse",
+    }.issubset(schemas.keys())
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""
@@ -199,7 +245,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 36 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 52 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -263,11 +309,28 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("GET", "/api/v1/system/status", "/api/v1/system/status", {}),
     ("POST", "/api/v1/system/llm/{name}/stop", "/api/v1/system/llm/myprofile/stop", {}),
     ("POST", "/api/v1/system/llm/{name}/warmup", "/api/v1/system/llm/myprofile/warmup", {}),
+    # Ticket 62：說話者聲紋管理與確認 API
+    ("GET", "/api/v1/voiceprints/profiles", "/api/v1/voiceprints/profiles", {}),
+    ("GET", "/api/v1/voiceprints/profiles/{profile_id}", "/api/v1/voiceprints/profiles/p1", {}),
+    ("POST", "/api/v1/voiceprints/profiles", "/api/v1/voiceprints/profiles", {"json": {"display_name": "測試"}}),
+    ("PATCH", "/api/v1/voiceprints/profiles/{profile_id}", "/api/v1/voiceprints/profiles/p1", {"json": {"display_name": "測試"}}),
+    ("DELETE", "/api/v1/voiceprints/profiles/{profile_id}", "/api/v1/voiceprints/profiles/p1", {}),
+    ("POST", "/api/v1/voiceprints/profiles/{profile_id}/samples", "/api/v1/voiceprints/profiles/p1/samples", {"files": {"audio": ("a.wav", b"", "audio/wav")}}),
+    ("POST", "/api/v1/voiceprints/profiles/{profile_id}/samples/from-job", "/api/v1/voiceprints/profiles/p1/samples/from-job", {"json": {"job_id": "j1", "speaker_label": "SPEAKER_00"}}),
+    ("GET", "/api/v1/voiceprints/samples/{sample_id}/audio", "/api/v1/voiceprints/samples/s1/audio", {}),
+    ("DELETE", "/api/v1/voiceprints/samples/{sample_id}", "/api/v1/voiceprints/samples/s1", {}),
+    ("GET", "/api/v1/voiceprints/settings", "/api/v1/voiceprints/settings", {}),
+    ("PUT", "/api/v1/voiceprints/settings", "/api/v1/voiceprints/settings", {"json": {}}),
+    ("POST", "/api/v1/voiceprints/test-match", "/api/v1/voiceprints/test-match", {"files": {"audio": ("a.wav", b"", "audio/wav")}}),
+    ("POST", "/api/v1/voiceprints/recompute", "/api/v1/voiceprints/recompute", {}),
+    ("GET", "/api/v1/jobs/{job_id}/speakers/voiceprints", "/api/v1/jobs/test-job-id/speakers/voiceprints", {}),
+    ("GET", "/api/v1/jobs/{job_id}/speakers/{speaker_label}/audio", "/api/v1/jobs/test-job-id/speakers/SPEAKER_00/audio", {}),
+    ("POST", "/api/v1/jobs/{job_id}/speakers/confirm", "/api/v1/jobs/test-job-id/speakers/confirm", {"json": {"speakers": [{"speaker_label": "SPEAKER_00"}]}}),
 ]
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 36 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 52 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -277,7 +340,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 36
+    assert len(tested_v1) == 52
 
 
 @pytest.mark.parametrize(
@@ -314,6 +377,8 @@ def test_all_api_v1_endpoints_require_valid_bearer_token(
             config_path=empty_cfg,
             jobs_base_dir=tmp_path / "jobs",
             secrets_path=tmp_path / "secrets.toml",
+            voiceprints_db_url=f"sqlite:///{tmp_path / 'voiceprints.db'}",
+            voiceprints_clips_dir=tmp_path / "voiceprints" / "clips",
         )
     )
 

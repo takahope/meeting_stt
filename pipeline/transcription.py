@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     from pipeline.diarization_backends import DiarizationBackend
     from pipeline.engines.base import AsrEngine
+    from pipeline.models import SpeakerTurn
 
 
 def run_transcription(
@@ -39,6 +40,7 @@ def run_transcription(
     runtime_label: str = "mlx (mac)",
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
     engine_languages: Mapping[str, str] | None = None,
+    on_diarized: "Callable[[Path, list[SpeakerTurn], dict[str, list[float]]], None] | None" = None,
 ) -> Path:
     """執行完整轉錄流程，回傳輸出的 raw_asr.json 路徑。
 
@@ -111,6 +113,8 @@ def run_transcription(
 
     with normalized_audio_wav(audio_path) as wav_path:
         import wave  # noqa: PLC0415
+        from pipeline.diarization_backends import run_diarization_with_embeddings  # noqa: PLC0415
+
         with wave.open(str(wav_path), "rb") as wf:
             duration = wf.getnframes() / wf.getframerate()
 
@@ -118,13 +122,25 @@ def run_transcription(
         if backend_name != "none":
             _report("diarizing")
         turns = []
+        native_embeddings: dict[str, list[float]] = {}
         try:
-            turns = backend.diarize(wav_path, num_speakers=num_speakers)
+            turns, native_embeddings = run_diarization_with_embeddings(
+                backend, wav_path, num_speakers=num_speakers
+            )
         except Exception as exc:  # noqa: BLE001
             print(
                 f"[transcription] 說話者辨識失敗（{backend_name}），退回靜音切分：{exc}",
                 file=sys.stderr,
             )
+
+        if on_diarized is not None and backend_name != "none" and turns:
+            try:
+                on_diarized(wav_path, turns, native_embeddings)
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"[transcription] 說話者聲紋回呼失敗（不影響轉錄）：{exc}",
+                    file=sys.stderr,
+                )
 
         if turns:
             segs = build_segments_from_turns(turns, duration)
@@ -266,6 +282,7 @@ def transcribe_recording(
     log: "Callable[[str], None] | None" = None,
     warnings: "list[str] | None" = None,
     engine_languages: Mapping[str, str] | None = None,
+    on_diarized: "Callable[[Path, list[SpeakerTurn], dict[str, list[float]]], None] | None" = None,
 ) -> Path:
     """錄音 → raw_asr.json 的完整前段（CLI ``meeting transcribe`` 與 HTTP 錄音任務共用）。
 
@@ -297,6 +314,7 @@ def transcribe_recording(
             runtime_label="mlx (mac)",
             progress=progress,
             engine_languages=engine_languages,
+            on_diarized=on_diarized,
         )
     finally:
         if auto_prompts is not None:
