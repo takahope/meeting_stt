@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 57
 
@@ -35,3 +35,4 @@
 - `api.ts` 統一於 `useUpdateGlossaryDomainMutation` 與 `useDeleteGlossaryDomainMutation` 對領域名稱執行 `encodeURIComponent`，並於領域與標準詞異動後一併使 `['glossary', 'domains']`、`['glossary', 'stats']`、`['glossary', 'terms']` 及 `['settings', 'pipeline']` 失效刷新。
 - `CreateDomainModal` 與 `EditDomainModal` 共用 `DomainFormModal` 與 `validateDomainName`（`noValidate` + 繁中即時驗證 + 彈窗內 `role="alert"` 錯誤提示）；`CreateTermModal` 與 `NewJobPage` 皆將 `CreateDomainModal` 掛載於外層 `<form>` 之外以避免巢狀 `<form>`。
 - `web/src/test/msw.ts` 補齊 `/api/v1/glossary/domains` 預設攔截，確保所有舊測試不受新增 query 影響。
+- 雙軸 Code Review 後補齊前端 `validateDomainName` 拒絕 `/` 與 `\`、`PipelineSettingsPage`／`NewJobPage` 聯集 `stats.domains` 遺留領域、`OneClickHomePage` 保留 `effective_domain` 預設值與對應回歸測試；整合後 `npm --prefix web test` → **9 files / 105 tests passed**、`npm --prefix web run build` 通過。

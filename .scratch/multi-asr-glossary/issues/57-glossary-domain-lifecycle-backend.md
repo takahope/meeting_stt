@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** —
 
@@ -34,3 +34,4 @@
 - `JobRepo.count_active_jobs_for_domain` 檢查 `('queued', 'running', 'transcribing', 'processing')` 以涵蓋真實執行中狀態 `running` 與規格書字面狀態；`rename_domain_references` 採 `UPDATE OR IGNORE` + 清除舊列避免 `alias_observations` 唯一鍵碰撞，並同步更新 `request_params.domain`。
 - `review_api.py` 新增 `_config_lock` 保護所有 `config.toml` 原子寫入與領域同步；`DELETE` 端點以查詢參數 `mode` / `target_domain` 傳入。
 - PostgreSQL 實機測試因本機未設 `MEETING_TEST_PG_URL` 跳過（7 skipped）；SQLite 後端測試、OpenAPI 契約與 `schema-sync.test.ts` 全數通過。
+- 雙軸 Code Review 後補齊 `GlossaryRepo` ABC 修復、`_migrate_domain_terms`／`_delete_domain_impl` 去重、`/`/`\` 名稱驗證、`PATCH` 404 優先序與 `_atomic_config_write` 共用化；整合後全量 `.venv/bin/pytest -m "not mac" -q` → **1190 passed, 17 skipped, 5 deselected**。
