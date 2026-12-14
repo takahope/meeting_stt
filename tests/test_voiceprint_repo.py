@@ -319,3 +319,64 @@ def test_resolve_sample_clip_path_rejects_traversal(tmp_path: Path) -> None:
             repo.resolve_sample_clip_path(evil)
     finally:
         repo.close()
+
+
+def test_list_all_samples_and_delete_job_speaker_voiceprints(tmp_path: Path) -> None:
+    from pipeline.voiceprint.repo import open_voiceprint_repo
+
+    clips_dir = tmp_path / "clips"
+    repo = open_voiceprint_repo(f"sqlite:///{tmp_path / 'vp.db'}", clips_dir=clips_dir)
+    try:
+        alice = repo.create_profile("愛麗絲")
+        bob = repo.create_profile("鮑伯")
+        c1 = repo.sample_clip_path(alice.profile_id, "s1")
+        c2 = repo.sample_clip_path(bob.profile_id, "s2")
+        _make_wav_file(c1)
+        _make_wav_file(c2)
+        repo.add_sample(
+            profile_id=alice.profile_id,
+            sample_id="s1",
+            source_type="enrollment_upload",
+            language="zh",
+            duration_sec=3.5,
+            clip_path=c1,
+            embeddings={"campplus_zh_en_advanced": [1.0, 0.0]},
+        )
+        repo.add_sample(
+            profile_id=bob.profile_id,
+            sample_id="s2",
+            source_type="job_confirmed",
+            source_job_id="job-1",
+            source_speaker_label="SPEAKER_00",
+            language="en",
+            duration_sec=4.0,
+            clip_path=c2,
+            embeddings={"campplus_zh_en_advanced": [0.0, 1.0]},
+        )
+
+        all_samples = repo.list_all_samples()
+        assert {s.sample_id for s in all_samples} == {"s1", "s2"}
+
+        repo.upsert_job_speaker_voiceprint(
+            job_id="job-1",
+            speaker_label="SPEAKER_00",
+            status="human_confirmed",
+            matched_profile_id=bob.profile_id,
+            confirmed_to_voiceprint=True,
+        )
+        repo.upsert_job_speaker_voiceprint(
+            job_id="job-2",
+            speaker_label="SPEAKER_00",
+            status="auto_matched",
+            matched_profile_id=alice.profile_id,
+        )
+
+        deleted_count = repo.delete_job_speaker_voiceprints("job-1")
+        assert deleted_count == 1
+        assert repo.list_job_speaker_voiceprints("job-1") == []
+        assert len(repo.list_job_speaker_voiceprints("job-2")) == 1
+        # 刪除任務映射不可動到已確認入庫的樣本與人物
+        assert repo.get_sample("s2") is not None
+        assert repo.get_profile(bob.profile_id) is not None
+    finally:
+        repo.close()

@@ -821,3 +821,40 @@ def test_warmup_and_test_connection_pass_context_size_args(tmp_path: Path) -> No
     assert recorded_calls[1] == ("/models/manual.gguf", 10, ["-c", "8192"])
     assert recorded_calls[2] == ("/models/auto.gguf", 10, ["--ctx-size", "65536", "--flash-attn"])
     assert recorded_calls[3] == ("/models/manual.gguf", 10, ["-c", "8192"])
+
+
+def test_pipeline_and_voiceprint_settings_bidirectional_sync(tmp_path: Path) -> None:
+    """/settings/pipeline 的 voiceprint_enabled 與 [voiceprint].enabled 雙向讀寫同步。"""
+    client, cfg, _ = _make_client(tmp_path)
+
+    # 1. 空設定檔：voiceprint_enabled=None，effective_voiceprint_enabled=True
+    p0 = client.get("/api/v1/settings/pipeline").json()
+    assert p0["voiceprint_enabled"] is None
+    assert p0["effective_voiceprint_enabled"] is True
+
+    # 2. 從 /settings/pipeline 關閉 voiceprint_enabled → [voiceprint].enabled 同步為 False
+    p1 = client.put("/api/v1/settings/pipeline", json={"voiceprint_enabled": False})
+    assert p1.status_code == 200, p1.text
+    assert p1.json()["voiceprint_enabled"] is False
+    assert p1.json()["effective_voiceprint_enabled"] is False
+    assert tomllib.loads(cfg.read_text(encoding="utf-8"))["voiceprint"]["enabled"] is False
+    assert client.get("/api/v1/voiceprints/settings").json()["enabled"] is False
+
+    # 3. 從 /voiceprints/settings 開啟 enabled=True → /settings/pipeline 同步為 True
+    v2 = client.put("/api/v1/voiceprints/settings", json={"enabled": True})
+    assert v2.status_code == 200, v2.text
+    p2 = client.get("/api/v1/settings/pipeline").json()
+    assert p2["voiceprint_enabled"] is True
+    assert p2["effective_voiceprint_enabled"] is True
+
+    # 4. 更新其他 pipeline 欄位時不影響既有的 [voiceprint].enabled
+    p3 = client.put("/api/v1/settings/pipeline", json={"language": "en"})
+    assert p3.status_code == 200, p3.text
+    assert p3.json()["voiceprint_enabled"] is True
+
+    # 5. 傳入 voiceprint_enabled=None 清除覆寫 → 退回預設 effective=True
+    p4 = client.put("/api/v1/settings/pipeline", json={"voiceprint_enabled": None})
+    assert p4.status_code == 200, p4.text
+    assert p4.json()["voiceprint_enabled"] is None
+    assert p4.json()["effective_voiceprint_enabled"] is True
+    assert "enabled" not in tomllib.loads(cfg.read_text(encoding="utf-8")).get("voiceprint", {})

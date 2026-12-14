@@ -241,6 +241,84 @@ class PipelineSettings:
 
 
 @dataclass
+class VoiceprintSettings:
+    """``[voiceprint]`` 說話者聲紋資料庫與自動辨識設定。"""
+
+    enabled: bool = True
+    """是否啟用轉錄後自動聲紋辨識預填顯示名稱（預設開啟）。"""
+
+    campplus_threshold: float = 0.65
+    """CAM++ 餘弦相似度最低採信門檻 ``(0.0, 1.0]``。"""
+
+    campplus_margin: float = 0.08
+    """CAM++ Top-1 與 Top-2 最小分數差距 ``[0.0, 1.0]``。"""
+
+    pyannote_threshold: float = 0.65
+    """pyannote 原生向量餘弦相似度最低採信門檻 ``(0.0, 1.0]``。"""
+
+    pyannote_margin: float = 0.08
+    """pyannote 原生向量 Top-1 與 Top-2 最小分數差距 ``[0.0, 1.0]``。"""
+
+    ja_verified: bool = False
+    """日文聲紋跨語言比對驗證閘門（預設未通過驗證前保留未知）。"""
+
+
+def validate_voiceprint_settings(
+    *,
+    enabled: Any = True,
+    campplus_threshold: Any = 0.65,
+    campplus_margin: Any = 0.08,
+    pyannote_threshold: Any = 0.65,
+    pyannote_margin: Any = 0.08,
+    ja_verified: Any = False,
+    prefix: str = "voiceprint.",
+    suffix: str = "",
+) -> VoiceprintSettings:
+    """驗證並正規化 ``[voiceprint]`` 區段各項設定值。"""
+    if not isinstance(enabled, bool):
+        raise ValueError(f"{prefix}enabled 須為布林值{suffix}")
+    if not isinstance(ja_verified, bool):
+        raise ValueError(f"{prefix}ja_verified 須為布林值{suffix}")
+
+    for field_name, val in (
+        ("campplus_threshold", campplus_threshold),
+        ("pyannote_threshold", pyannote_threshold),
+    ):
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(val)
+            or not (0.0 < float(val) <= 1.0)
+        ):
+            raise ValueError(
+                f"{prefix}{field_name} 須為大於 0 且小於等於 1 的數值{suffix}"
+            )
+
+    for field_name, val in (
+        ("campplus_margin", campplus_margin),
+        ("pyannote_margin", pyannote_margin),
+    ):
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(val)
+            or not (0.0 <= float(val) <= 1.0)
+        ):
+            raise ValueError(
+                f"{prefix}{field_name} 須為介於 0 與 1 之間的數值{suffix}"
+            )
+
+    return VoiceprintSettings(
+        enabled=enabled,
+        campplus_threshold=float(campplus_threshold),
+        campplus_margin=float(campplus_margin),
+        pyannote_threshold=float(pyannote_threshold),
+        pyannote_margin=float(pyannote_margin),
+        ja_verified=ja_verified,
+    )
+
+
+@dataclass
 class Config:
     """本 ticket 範圍內使用的設定值。未設定的欄位為 None。"""
 
@@ -255,6 +333,7 @@ class Config:
     domain: str | None = None
     providers: dict[str, ProviderProfile] = field(default_factory=dict)
     pipeline: PipelineSettings = field(default_factory=PipelineSettings)
+    voiceprint: VoiceprintSettings = field(default_factory=VoiceprintSettings)
 
 
 def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
@@ -455,6 +534,26 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
     )
 
 
+def _parse_voiceprint(data: dict, path: Path) -> VoiceprintSettings:
+    """把 TOML data 中的 ``[voiceprint]`` 區段解析為 ``VoiceprintSettings``。"""
+    vp_raw = data.get("voiceprint")
+    if vp_raw is None:
+        return VoiceprintSettings()
+    if not isinstance(vp_raw, dict):
+        raise ValueError(f"設定檔 [voiceprint] 段落格式不合法（{path}）")
+
+    return validate_voiceprint_settings(
+        enabled=vp_raw.get("enabled", True),
+        campplus_threshold=vp_raw.get("campplus_threshold", 0.65),
+        campplus_margin=vp_raw.get("campplus_margin", 0.08),
+        pyannote_threshold=vp_raw.get("pyannote_threshold", 0.65),
+        pyannote_margin=vp_raw.get("pyannote_margin", 0.08),
+        ja_verified=vp_raw.get("ja_verified", False),
+        prefix="設定檔 voiceprint.",
+        suffix=f"（{path}）",
+    )
+
+
 def load_config(config_path: Path | None = None) -> Config:
     """載入 TOML 設定檔，回傳 Config。
 
@@ -497,6 +596,7 @@ def load_config(config_path: Path | None = None) -> Config:
 
         providers = _parse_providers(data, path)
         pipeline = _parse_pipeline(data, path)
+        voiceprint = _parse_voiceprint(data, path)
 
         return Config(
             user=data.get("user"),
@@ -510,6 +610,7 @@ def load_config(config_path: Path | None = None) -> Config:
             domain=data.get("domain"),
             providers=providers,
             pipeline=pipeline,
+            voiceprint=voiceprint,
         )
 
     return Config()

@@ -1110,3 +1110,238 @@ def test_rerun_from_audio_overrides_clears_and_validates_errors(
     assert client.post(f"/api/v1/jobs/{orig_id}/rerun", json={"stage": "from_audio"}).status_code == 503
     assert set(p.name for p in jobs_base.iterdir()) == dirs_before
 
+
+# ── Ticket 62：錄音／重跑轉錄整合聲紋自動比對與預填顯示名稱 ───────────────────
+
+
+def test_recording_and_rerun_voiceprint_auto_fill_manual_override_and_ja_gate(
+    tmp_path: Path,
+) -> None:
+    """轉錄呼叫 on_diarized 時：自動預填高信心人名、手動 speakers 優先、不寫回樣本、日文閘門與異常容錯。"""
+    import io
+    import math
+    import struct
+    import wave
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.models import SpeakerTurn
+    from pipeline.review_api import create_app
+    from pipeline.voiceprint.extractor import CAMPPLUS_MODEL_NAME, PYANNOTE_MODEL_NAME
+    from pipeline.voiceprint.repo import open_voiceprint_repo
+
+    def _wav_bytes(duration_sec: float, freq: float) -> bytes:
+        sr = 16000
+        n = int(round(duration_sec * sr))
+        samples = [int(8000 * math.sin(2.0 * math.pi * freq * i / sr)) for i in range(n)]
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(struct.pack(f"<{n}h", *samples))
+        return buf.getvalue()
+
+    class _Extractor:
+        model_name = CAMPPLUS_MODEL_NAME
+        embedding_dim = 192
+
+        def __init__(self) -> None:
+            self.fail = False
+
+        def extract(self, wav_path: Path) -> list[float]:
+            if self.fail:
+                raise RuntimeError("抽取器異常測試")
+            with wave.open(str(wav_path), "rb") as wf:
+                raw = wf.readframes(min(wf.getnframes(), 3200))
+            pcm = struct.unpack(f"<{len(raw) // 2}h", raw) if raw else (0,)
+            zc = sum(1 for a, b in zip(pcm, pcm[1:]) if (a < 0 <= b) or (a >= 0 > b))
+            freq = (zc / 2.0) / max(len(pcm) / 16000.0, 1e-6)
+            vec = [0.0] * 192
+            vec[0 if freq < 400 else 1] = 1.0
+            return vec
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    vp_url = f"sqlite:///{tmp_path / 'vp.db'}"
+    vp_clips = tmp_path / "vp_clips"
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("[pipeline]\nno_correction = true\nno_summary = true\n", encoding="utf-8")
+
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+    vp_repo = open_voiceprint_repo(vp_url, clips_dir=vp_clips)
+    alice = vp_repo.create_profile("王經理")
+    bob = vp_repo.create_profile("李主任")
+    for prof, cam_idx, py_vec in [
+        (alice, 0, [1.0, 0.0, 0.0]),
+        (bob, 1, [0.0, 1.0, 0.0]),
+    ]:
+        c = vp_repo.sample_clip_path(prof.profile_id, f"s_{prof.profile_id}")
+        c.parent.mkdir(parents=True, exist_ok=True)
+        c.write_bytes(_wav_bytes(3.0, 220.0 if cam_idx == 0 else 660.0))
+        cam_vec = [0.0] * 192
+        cam_vec[cam_idx] = 1.0
+        vp_repo.add_sample(
+            profile_id=prof.profile_id,
+            sample_id=f"s_{prof.profile_id}",
+            source_type="enrollment_upload",
+            language="zh",
+            duration_sec=3.0,
+            clip_path=c,
+            embeddings={CAMPPLUS_MODEL_NAME: cam_vec, PYANNOTE_MODEL_NAME: py_vec},
+        )
+    vp_repo.close()
+
+    # 建置一段合成會議 WAV（0-3s 220Hz 王經理, 3-6s 660Hz 李主任）供 on_diarized 擷取乾淨片段
+    meeting_wav = tmp_path / "meeting_16k.wav"
+    meeting_wav.write_bytes(_wav_bytes(3.0, 220.0))
+    with wave.open(str(meeting_wav), "rb") as wf0:
+        frames0 = wf0.readframes(wf0.getnframes())
+    with wave.open(io.BytesIO(_wav_bytes(3.0, 660.0)), "rb") as wf1:
+        frames1 = wf1.readframes(wf1.getnframes())
+    with wave.open(str(meeting_wav), "wb") as wout:
+        wout.setnchannels(1)
+        wout.setsampwidth(2)
+        wout.setframerate(16000)
+        wout.writeframes(frames0 + frames1)
+
+    def _transcribe_with_diarized(**kwargs: Any) -> Path:
+        on_diarized = kwargs.get("on_diarized")
+        assert on_diarized is not None
+        turns = [
+            SpeakerTurn(speaker="SPEAKER_00", start=0.0, end=3.0),
+            SpeakerTurn(speaker="SPEAKER_01", start=3.0, end=6.0),
+        ]
+        # 測試 pyannote 原生向量優先：SPEAKER_01 音訊是 660Hz(Bob)，但給予 Alice 原生向量時應採原生→王經理？
+        # 這裡改為 SPEAKER_00 給 Alice 原生、SPEAKER_01 不給原生(走 CAM++→李主任)
+        on_diarized(meeting_wav, turns, {"SPEAKER_00": [1.0, 0.0, 0.0]})
+
+        out_dir = Path(kwargs["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "audio_raw_asr.json"
+        out.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "recording": "audio.wav",
+                    "language": kwargs.get("language", "zh"),
+                    "diarization_backend": kwargs.get("diarization", "pyannote-community-1"),
+                    "asr_prompts_ref": {},
+                    "segments": [
+                        {
+                            "segment_id": 0,
+                            "start": 0.0,
+                            "end": 3.0,
+                            "speaker": "SPEAKER_00",
+                            "results": {
+                                "cohere": {
+                                    "text": "大家好",
+                                    "words": [{"word": "大家好", "start": 0.1, "end": 2.9}],
+                                    "error": None,
+                                }
+                            },
+                        },
+                        {
+                            "segment_id": 1,
+                            "start": 3.0,
+                            "end": 6.0,
+                            "speaker": "SPEAKER_01",
+                            "results": {
+                                "cohere": {
+                                    "text": "謝謝",
+                                    "words": [{"word": "謝謝", "start": 3.1, "end": 5.9}],
+                                    "error": None,
+                                }
+                            },
+                        },
+                    ],
+                    "engines": {"cohere": {"model": "cohere", "runtime": "mlx (mac)", "seconds": 0.5}},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return out
+
+    ext = _Extractor()
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        job_executor=lambda t: t(),
+        transcribe_fn=_transcribe_with_diarized,
+        mac_env_check_fn=_mac_env_ok,
+        ffprobe_fn=_fake_ffprobe,
+        voiceprints_db_url=vp_url,
+        voiceprints_clips_dir=vp_clips,
+        voiceprint_extractor=ext,
+    )
+    client = TestClient(app)
+
+    # 1. 手動指定 SPEAKER_00=手動王，SPEAKER_01 自動匹配李主任
+    r1 = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("meet.wav", _wav_bytes(6.0, 220.0), "audio/wav")},
+        data={"speakers": "SPEAKER_00=手動王", "language": "zh"},
+    )
+    assert r1.status_code == 202, r1.text
+    job1 = r1.json()["job_id"]
+
+    job1_info = client.get(f"/api/v1/jobs/{job1}").json()
+    assert job1_info["job_status"] == "llm_done"
+    assert "SPEAKER_00=手動王" in job1_info["request_params"]["speakers"]
+    assert "SPEAKER_01=李主任" in job1_info["request_params"]["speakers"]
+
+    srt1 = client.get(f"/api/v1/jobs/{job1}/files/srt").text
+    assert "[手動王]" in srt1
+    assert "[李主任]" in srt1
+    assert (tmp_path / "jobs" / job1 / "speaker_clips" / "SPEAKER_00.wav").is_file()
+    assert (tmp_path / "jobs" / job1 / "speaker_clips" / "SPEAKER_01.wav").is_file()
+
+    # 絕不自動寫回聲紋樣本庫
+    assert client.get(f"/api/v1/voiceprints/profiles/{alice.profile_id}").json()["sample_count"] == 1
+    assert client.get(f"/api/v1/voiceprints/profiles/{bob.profile_id}").json()["sample_count"] == 1
+
+    # 2. from_audio 重跑不帶 speakers：兩位皆自動預填
+    r2 = client.post(
+        f"/api/v1/jobs/{job1}/rerun",
+        json={"stage": "from_audio", "speakers": ""},
+    )
+    assert r2.status_code == 202, r2.text
+    job2 = r2.json()["job_id"]
+    srt2 = client.get(f"/api/v1/jobs/{job2}/files/srt").text
+    assert "[王經理]" in srt2
+    assert "[李主任]" in srt2
+
+    # 3. 日文錄音在 ja_verified=False 時不自動命名
+    r_ja = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("ja.wav", _wav_bytes(6.0, 220.0), "audio/wav")},
+        data={"language": "ja"},
+    )
+    assert r_ja.status_code == 202
+    job_ja = r_ja.json()["job_id"]
+    srt_ja = client.get(f"/api/v1/jobs/{job_ja}/files/srt").text
+    assert "[SPEAKER_00]" in srt_ja
+    assert "[SPEAKER_01]" in srt_ja
+    vp_ja = {
+        s["speaker_label"]: s
+        for s in client.get(f"/api/v1/jobs/{job_ja}/speakers/voiceprints").json()["speakers"]
+    }
+    assert vp_ja["SPEAKER_00"]["status"] == "unknown_japanese_unverified"
+
+    # 4. 抽取器失敗時記錄警告但不中斷轉錄
+    ext.fail = True
+    r_err = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("err.wav", _wav_bytes(6.0, 220.0), "audio/wav")},
+        data={"language": "zh"},
+    )
+    assert r_err.status_code == 202
+    job_err = client.get(f"/api/v1/jobs/{r_err.json()['job_id']}").json()
+    assert job_err["job_status"] == "llm_done"
+    assert any("聲紋" in w for w in job_err["warnings"])
+
+

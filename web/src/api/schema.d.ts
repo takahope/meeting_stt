@@ -474,6 +474,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}/speakers/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Job Speakers
+         * @description 人工確認任務說話者映射、原子重匯出逐字稿／SRT／DOCX 並依勾選將乾淨片段入庫更新聲紋。
+         */
+        post: operations["confirm_job_speakers_api_v1_jobs__job_id__speakers_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/speakers/voiceprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Job Speakers Voiceprints
+         * @description 查詢任務內每位說話者標籤的聲紋比對／確認狀態、候選分數與可試聽狀態。
+         */
+        get: operations["get_job_speakers_voiceprints_api_v1_jobs__job_id__speakers_voiceprints_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/speakers/{speaker_label}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Job Speaker Audio
+         * @description 串流任務目錄下指定說話者的乾淨預覽 WAV（嚴格防路徑穿越）。
+         */
+        get: operations["get_job_speaker_audio_api_v1_jobs__job_id__speakers__speaker_label__audio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{job_id}/summarize": {
         parameters: {
             query?: never;
@@ -645,6 +705,202 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/voiceprints/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Voiceprint Profiles
+         * @description 列出本機聲紋名冊中的所有人物。
+         */
+        get: operations["list_voiceprint_profiles_api_v1_voiceprints_profiles_get"];
+        put?: never;
+        /**
+         * Create Voiceprint Profile
+         * @description 建立本機人物聲紋 Profile。
+         */
+        post: operations["create_voiceprint_profile_api_v1_voiceprints_profiles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/profiles/{profile_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Voiceprint Profile
+         * @description 取得單一人物聲紋詳情（含樣本明細與依模型分類之原型摘要）。
+         */
+        get: operations["get_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Voiceprint Profile
+         * @description 永久刪除人物 Profile（含樣本、向量、原型、任務映射與磁碟音訊檔；不動舊逐字稿／總結）。
+         */
+        delete: operations["delete_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Voiceprint Profile
+         * @description 修改人物顯示名稱或備註。
+         */
+        patch: operations["update_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/voiceprints/profiles/{profile_id}/samples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Voiceprint Sample
+         * @description 上傳自然語音檔，擷取 2–20 秒乾淨單人語音、計算聲紋向量並更新原型。
+         */
+        post: operations["upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/profiles/{profile_id}/samples/from-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Voiceprint Sample From Job
+         * @description 從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫。
+         */
+        post: operations["import_voiceprint_sample_from_job_api_v1_voiceprints_profiles__profile_id__samples_from_job_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/recompute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recompute Voiceprints
+         * @description 依現行聲紋抽取模型重算全部保留乾淨音訊的向量與所有人物原型。
+         */
+        post: operations["recompute_voiceprints_api_v1_voiceprints_recompute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/samples/{sample_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Voiceprint Sample
+         * @description 刪除單筆語音樣本、移除磁碟音訊檔並重算所屬人物原型。
+         */
+        delete: operations["delete_voiceprint_sample_api_v1_voiceprints_samples__sample_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/samples/{sample_id}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Voiceprint Sample Audio
+         * @description 串流聲紋樣本之乾淨 WAV 音訊（嚴格防路徑穿越）。
+         */
+        get: operations["get_voiceprint_sample_audio_api_v1_voiceprints_samples__sample_id__audio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Voiceprints Settings
+         * @description 回傳目前的聲紋比對設定（``[voiceprint]`` 區段）。
+         */
+        get: operations["get_voiceprints_settings_api_v1_voiceprints_settings_get"];
+        /**
+         * Put Voiceprints Settings
+         * @description 原子寫入 ``[voiceprint]`` 設定並與流程設定的 ``voiceprint_enabled`` 同步。
+         */
+        put: operations["put_voiceprints_settings_api_v1_voiceprints_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voiceprints/test-match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Voiceprint Match
+         * @description 上傳單檔執行即時聲紋比對測試（絕不寫入資料庫）。
+         */
+        post: operations["test_voiceprint_match_api_v1_voiceprints_test_match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -809,6 +1065,92 @@ export interface components {
              */
             title?: string | null;
         };
+        /** Body_test_voiceprint_match_api_v1_voiceprints_test_match_post */
+        Body_test_voiceprint_match_api_v1_voiceprints_test_match_post: {
+            /**
+             * Audio
+             * Format: binary
+             * @description 測試用單人語音檔
+             */
+            audio: string;
+            /**
+             * Language
+             * @description 模擬會議語言（zh / en / ja / auto）
+             * @default zh
+             */
+            language: string;
+        };
+        /** Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post */
+        Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post: {
+            /**
+             * Audio
+             * Format: binary
+             * @description 自然語音音訊／視訊檔
+             */
+            audio: string;
+            /**
+             * Language
+             * @description 語音語言標記（zh / en / ja / unknown）
+             * @default unknown
+             */
+            language: string;
+        };
+        /**
+         * ConfirmJobSpeakerItem
+         * @description 任務說話者確認單筆項目。
+         */
+        ConfirmJobSpeakerItem: {
+            /**
+             * Add To Voiceprint
+             * @default false
+             */
+            add_to_voiceprint: boolean;
+            /** Display Name */
+            display_name?: string | null;
+            /** Language */
+            language?: string | null;
+            /** New Profile Name */
+            new_profile_name?: string | null;
+            /**
+             * New Profile Notes
+             * @default
+             */
+            new_profile_notes: string;
+            /** Profile Id */
+            profile_id?: string | null;
+            /** Speaker Label */
+            speaker_label: string;
+        };
+        /**
+         * ConfirmJobSpeakersRequest
+         * @description POST /api/v1/jobs/{job_id}/speakers/confirm 請求模型。
+         */
+        ConfirmJobSpeakersRequest: {
+            /** Speakers */
+            speakers: components["schemas"]["ConfirmJobSpeakerItem"][];
+        };
+        /**
+         * ConfirmJobSpeakersResponse
+         * @description POST /api/v1/jobs/{job_id}/speakers/confirm 回應模型。
+         */
+        ConfirmJobSpeakersResponse: {
+            /** Created Profiles */
+            created_profiles?: components["schemas"]["VoiceprintProfileOut"][];
+            /** Enrolled Sample Ids */
+            enrolled_sample_ids?: string[];
+            /** Job Id */
+            job_id: string;
+            /** Re Exported Kinds */
+            re_exported_kinds: string[];
+            /** Speakers */
+            speakers: {
+                [key: string]: string;
+            };
+            /** Voiceprints */
+            voiceprints?: components["schemas"]["JobSpeakerVoiceprintOut"][];
+            /** Warnings */
+            warnings?: string[];
+        };
         /**
          * CreateAliasRequest
          * @description 手動新增誤聽別名請求模型。
@@ -933,6 +1275,23 @@ export interface components {
             job_status: "queued";
         };
         /**
+         * CreateVoiceprintProfileRequest
+         * @description 建立人物聲紋 Profile 請求模型。
+         */
+        CreateVoiceprintProfileRequest: {
+            /**
+             * Display Name
+             * @description 人物顯示名稱
+             */
+            display_name: string;
+            /**
+             * Notes
+             * @description 備註
+             * @default
+             */
+            notes: string;
+        };
+        /**
          * DeleteAliasResponse
          * @description 單筆刪除誤聽別名回應模型。
          */
@@ -988,6 +1347,36 @@ export interface components {
             deleted: boolean;
             /** Job Id */
             job_id: string;
+        };
+        /**
+         * DeleteVoiceprintProfileResponse
+         * @description 永久刪除人物 Profile 回應模型。
+         */
+        DeleteVoiceprintProfileResponse: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /** Profile Id */
+            profile_id: string;
+        };
+        /**
+         * DeleteVoiceprintSampleResponse
+         * @description 刪除單筆聲紋樣本回應模型。
+         */
+        DeleteVoiceprintSampleResponse: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /** Profile Id */
+            profile_id: string;
+            /** Prototype Models */
+            prototype_models: string[];
+            /** Sample Id */
+            sample_id: string;
         };
         /**
          * DiarizationStatus
@@ -1182,6 +1571,18 @@ export interface components {
              * @description 服務健康狀態
              */
             status: string;
+        };
+        /**
+         * ImportJobSampleRequest
+         * @description 從已完成任務匯入說話者乾淨樣本請求模型。
+         */
+        ImportJobSampleRequest: {
+            /** Job Id */
+            job_id: string;
+            /** Language */
+            language?: string | null;
+            /** Speaker Label */
+            speaker_label: string;
         };
         /**
          * JobEvalRequest
@@ -1402,6 +1803,57 @@ export interface components {
             segments: components["schemas"]["JobSegmentOut"][];
         };
         /**
+         * JobSpeakerVoiceprintOut
+         * @description 單場任務中單一說話者標籤之聲紋狀態模型。
+         */
+        JobSpeakerVoiceprintOut: {
+            /** Candidates */
+            candidates?: components["schemas"]["VoiceprintCandidateOut"][];
+            /**
+             * Confirmed To Voiceprint
+             * @default false
+             */
+            confirmed_to_voiceprint: boolean;
+            /** Display Name */
+            display_name?: string | null;
+            /** Embedding Model */
+            embedding_model?: string | null;
+            /**
+             * Has Preview Clip
+             * @default false
+             */
+            has_preview_clip: boolean;
+            /** Margin */
+            margin?: number | null;
+            /** Matched Display Name */
+            matched_display_name?: string | null;
+            /** Matched Profile Id */
+            matched_profile_id?: string | null;
+            /** Reason */
+            reason: string;
+            /** Score */
+            score?: number | null;
+            /** Speaker Label */
+            speaker_label: string;
+            /** Status */
+            status: string;
+        };
+        /**
+         * JobSpeakersVoiceprintsResponse
+         * @description 任務說話者聲紋確認狀態列表回應模型。
+         */
+        JobSpeakersVoiceprintsResponse: {
+            /**
+             * Diarization Enabled
+             * @default true
+             */
+            diarization_enabled: boolean;
+            /** Job Id */
+            job_id: string;
+            /** Speakers */
+            speakers?: components["schemas"]["JobSpeakerVoiceprintOut"][];
+        };
+        /**
          * LearnAliasResultOut
          * @description 參考稿學習新增或更新的誤聽別名項目。
          */
@@ -1570,6 +2022,11 @@ export interface components {
              * @default cohere
              */
             effective_timing_engine: string;
+            /**
+             * Effective Voiceprint Enabled
+             * @default true
+             */
+            effective_voiceprint_enabled: boolean;
             /** Engine Concurrency */
             engine_concurrency?: number | null;
             /** Engine Languages */
@@ -1588,6 +2045,8 @@ export interface components {
             summary_llm?: string | null;
             /** Timing Engine */
             timing_engine?: string | null;
+            /** Voiceprint Enabled */
+            voiceprint_enabled?: boolean | null;
         };
         /**
          * PlatformStatus
@@ -1727,6 +2186,8 @@ export interface components {
             summary_llm?: string | null;
             /** Timing Engine */
             timing_engine?: string | null;
+            /** Voiceprint Enabled */
+            voiceprint_enabled?: boolean | null;
         };
         /**
          * PutProviderIn
@@ -1810,6 +2271,24 @@ export interface components {
             };
         };
         /**
+         * PutVoiceprintSettingsRequest
+         * @description PUT /api/v1/voiceprints/settings 請求模型。
+         */
+        PutVoiceprintSettingsRequest: {
+            /** Campplus Margin */
+            campplus_margin?: number | null;
+            /** Campplus Threshold */
+            campplus_threshold?: number | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Ja Verified */
+            ja_verified?: boolean | null;
+            /** Pyannote Margin */
+            pyannote_margin?: number | null;
+            /** Pyannote Threshold */
+            pyannote_threshold?: number | null;
+        };
+        /**
          * QueueStatusOut
          * @description 任務佇列狀態。
          */
@@ -1818,6 +2297,24 @@ export interface components {
             queued: number;
             /** Running Job Id */
             running_job_id?: string | null;
+        };
+        /**
+         * RecomputeVoiceprintsResponse
+         * @description 一鍵重算聲紋樣本向量與原型回應模型。
+         */
+        RecomputeVoiceprintsResponse: {
+            /** Embedding Model */
+            embedding_model: string;
+            /** Errors */
+            errors?: string[];
+            /** Failed Samples */
+            failed_samples: number;
+            /** Recomputed Samples */
+            recomputed_samples: number;
+            /** Total Prototypes */
+            total_prototypes: number;
+            /** Total Samples */
+            total_samples: number;
         };
         /**
          * RerunJobRequest
@@ -2120,6 +2617,31 @@ export interface components {
              */
             status: "active" | "candidate" | "deprecated";
         };
+        /**
+         * UpdateVoiceprintProfileRequest
+         * @description 更新人物聲紋 Profile 請求模型。
+         */
+        UpdateVoiceprintProfileRequest: {
+            /** Display Name */
+            display_name?: string | null;
+            /** Notes */
+            notes?: string | null;
+        };
+        /**
+         * UploadVoiceprintSampleResponse
+         * @description 新增／匯入聲紋樣本回應模型。
+         */
+        UploadVoiceprintSampleResponse: {
+            /** Duration Sec */
+            duration_sec: number;
+            /** Embedding Model */
+            embedding_model: string;
+            /** Profile Sample Count */
+            profile_sample_count: number;
+            /** Prototype Models */
+            prototype_models: string[];
+            sample: components["schemas"]["VoiceprintSampleOut"];
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -2159,6 +2681,184 @@ export interface components {
             is_verified: boolean;
             /** Term Id */
             term_id: number;
+        };
+        /**
+         * VoiceprintCandidateOut
+         * @description 單一聲紋比對候選人物分數模型。
+         */
+        VoiceprintCandidateOut: {
+            /** Display Name */
+            display_name: string;
+            /** Embedding Model */
+            embedding_model: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Score */
+            score: number;
+        };
+        /**
+         * VoiceprintProfileDetailOut
+         * @description 單一人物聲紋詳情回應模型（含樣本與原型摘要）。
+         */
+        VoiceprintProfileDetailOut: {
+            /** Created At */
+            created_at: string;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Prototype Models */
+            prototype_models?: string[];
+            /** Prototypes */
+            prototypes?: components["schemas"]["VoiceprintPrototypeSummaryOut"][];
+            /**
+             * Sample Count
+             * @default 0
+             */
+            sample_count: number;
+            /** Samples */
+            samples?: components["schemas"]["VoiceprintSampleOut"][];
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * VoiceprintProfileOut
+         * @description 人物聲紋名冊摘要模型。
+         */
+        VoiceprintProfileOut: {
+            /** Created At */
+            created_at: string;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Prototype Models */
+            prototype_models?: string[];
+            /**
+             * Sample Count
+             * @default 0
+             */
+            sample_count: number;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * VoiceprintProfilesResponse
+         * @description 人物聲紋名冊列表回應模型。
+         */
+        VoiceprintProfilesResponse: {
+            /** Profiles */
+            profiles: components["schemas"]["VoiceprintProfileOut"][];
+            /** Total */
+            total: number;
+        };
+        /**
+         * VoiceprintPrototypeSummaryOut
+         * @description 人物依模型分類之聲紋原型摘要模型。
+         */
+        VoiceprintPrototypeSummaryOut: {
+            /** Embedding Dim */
+            embedding_dim: number;
+            /** Embedding Model */
+            embedding_model: string;
+            /** Sample Count */
+            sample_count: number;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * VoiceprintSampleOut
+         * @description 單筆乾淨語音樣本模型。
+         */
+        VoiceprintSampleOut: {
+            /** Created At */
+            created_at: string;
+            /** Duration Sec */
+            duration_sec: number;
+            /** Embedding Models */
+            embedding_models?: string[];
+            /** Language */
+            language: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Sample Id */
+            sample_id: string;
+            /** Source Job Id */
+            source_job_id?: string | null;
+            /** Source Speaker Label */
+            source_speaker_label?: string | null;
+            /** Source Type */
+            source_type: string;
+        };
+        /**
+         * VoiceprintSettingsOut
+         * @description GET/PUT /api/v1/voiceprints/settings 回應模型。
+         */
+        VoiceprintSettingsOut: {
+            /**
+             * Campplus Margin
+             * @default 0.08
+             */
+            campplus_margin: number;
+            /**
+             * Campplus Threshold
+             * @default 0.65
+             */
+            campplus_threshold: number;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Ja Verified
+             * @default false
+             */
+            ja_verified: boolean;
+            /**
+             * Pyannote Margin
+             * @default 0.08
+             */
+            pyannote_margin: number;
+            /**
+             * Pyannote Threshold
+             * @default 0.65
+             */
+            pyannote_threshold: number;
+        };
+        /**
+         * VoiceprintTestMatchResponse
+         * @description 單檔快速聲紋比對測試回應模型。
+         */
+        VoiceprintTestMatchResponse: {
+            /** Candidates */
+            candidates?: components["schemas"]["VoiceprintCandidateOut"][];
+            /** Duration Sec */
+            duration_sec: number;
+            /** Embedding Model */
+            embedding_model?: string | null;
+            /** Margin */
+            margin?: number | null;
+            /** Matched Display Name */
+            matched_display_name?: string | null;
+            /** Matched Profile Id */
+            matched_profile_id?: string | null;
+            /** Reason */
+            reason: string;
+            /** Score */
+            score?: number | null;
+            /** Status */
+            status: string;
         };
     };
     responses: never;
@@ -3247,6 +3947,153 @@ export interface operations {
             };
         };
     };
+    confirm_job_speakers_api_v1_jobs__job_id__speakers_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmJobSpeakersRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmJobSpeakersResponse"];
+                };
+            };
+            /** @description 請求參數不合法或缺乏乾淨語音片段 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務或指定人物 Profile 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務仍在執行中或已停用說話者辨識 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description 重匯出或檔案寫入失敗 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_job_speakers_voiceprints_api_v1_jobs__job_id__speakers_voiceprints_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobSpeakersVoiceprintsResponse"];
+                };
+            };
+            /** @description 任務不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_job_speaker_audio_api_v1_jobs__job_id__speakers__speaker_label__audio_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                speaker_label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 任務說話者乾淨預覽片段 WAV 音訊串流 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 路徑安全校驗失敗 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務或說話者預覽音訊檔不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     summarize_job_api_v1_jobs__job_id__summarize_post: {
         parameters: {
             query?: never;
@@ -3621,6 +4468,499 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemStatusResponse"];
+                };
+            };
+        };
+    };
+    list_voiceprint_profiles_api_v1_voiceprints_profiles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintProfilesResponse"];
+                };
+            };
+        };
+    };
+    create_voiceprint_profile_api_v1_voiceprints_profiles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateVoiceprintProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintProfileOut"];
+                };
+            };
+            /** @description 人物名稱不合法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintProfileDetailOut"];
+                };
+            };
+            /** @description 人物 Profile 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteVoiceprintProfileResponse"];
+                };
+            };
+            /** @description 人物 Profile 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_voiceprint_profile_api_v1_voiceprints_profiles__profile_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateVoiceprintProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintProfileOut"];
+                };
+            };
+            /** @description 更新參數不合法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 人物 Profile 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadVoiceprintSampleResponse"];
+                };
+            };
+            /** @description 音訊格式不支援、語言不合法或有效語音不足 2 秒 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 人物 Profile 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_voiceprint_sample_from_job_api_v1_voiceprints_profiles__profile_id__samples_from_job_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportJobSampleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadVoiceprintSampleResponse"];
+                };
+            };
+            /** @description 說話者無乾淨預覽片段或參數不合法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 人物 Profile 或任務不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務仍在執行中，無法匯入樣本 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recompute_voiceprints_api_v1_voiceprints_recompute_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecomputeVoiceprintsResponse"];
+                };
+            };
+        };
+    };
+    delete_voiceprint_sample_api_v1_voiceprints_samples__sample_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sample_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteVoiceprintSampleResponse"];
+                };
+            };
+            /** @description 樣本不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_voiceprint_sample_audio_api_v1_voiceprints_samples__sample_id__audio_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sample_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 乾淨語音樣本 WAV 音訊串流 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 路徑安全校驗失敗 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 樣本或音訊檔不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_voiceprints_settings_api_v1_voiceprints_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintSettingsOut"];
+                };
+            };
+        };
+    };
+    put_voiceprints_settings_api_v1_voiceprints_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutVoiceprintSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintSettingsOut"];
+                };
+            };
+            /** @description 聲紋設定數值超出允許範圍 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_voiceprint_match_api_v1_voiceprints_test_match_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_test_voiceprint_match_api_v1_voiceprints_test_match_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintTestMatchResponse"];
+                };
+            };
+            /** @description 音訊格式不支援或有效語音不足 2 秒 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

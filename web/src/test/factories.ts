@@ -228,6 +228,7 @@ export function makePipelineSettings(
     no_correction: false,
     docx: true,
     engine_languages: null,
+    voiceprint_enabled: null,
     effective_engines: ['cohere', 'breeze', 'qwen3'],
     effective_timing_engine: 'cohere',
     effective_diarization: 'nemotron3',
@@ -242,6 +243,7 @@ export function makePipelineSettings(
       breeze: 'zh',
       qwen3: 'zh',
     },
+    effective_voiceprint_enabled: true,
     ...overrides,
   };
 }

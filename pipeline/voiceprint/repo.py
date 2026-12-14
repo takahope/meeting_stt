@@ -260,6 +260,10 @@ class VoiceprintRepo(ABC):
         """列出指定人物的全部語音樣本。"""
 
     @abstractmethod
+    def list_all_samples(self) -> list[VoiceprintSample]:
+        """列出聲紋庫內全部語音樣本。"""
+
+    @abstractmethod
     def delete_sample(self, sample_id: str) -> bool:
         """刪除單筆語音樣本：刪除資料庫紀錄、磁碟 `.wav` 檔並重算所屬原型。"""
 
@@ -325,6 +329,10 @@ class VoiceprintRepo(ABC):
     @abstractmethod
     def list_job_speaker_voiceprints(self, job_id: str) -> list[JobSpeakerVoiceprint]:
         """列出指定任務的全部說話者聲紋狀態。"""
+
+    @abstractmethod
+    def delete_job_speaker_voiceprints(self, job_id: str) -> int:
+        """移除指定任務在 ``job_speaker_voiceprints`` 的狀態紀錄，回傳刪除筆數。"""
 
     @abstractmethod
     def close(self) -> None:
@@ -634,6 +642,12 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
         ).fetchall()
         return [self._hydrate_sample(r) for r in rows]
 
+    def list_all_samples(self) -> list[VoiceprintSample]:
+        rows = self._conn.execute(
+            "SELECT * FROM voiceprint_samples ORDER BY created_at DESC, rowid DESC"
+        ).fetchall()
+        return [self._hydrate_sample(r) for r in rows]
+
     def _hydrate_sample(self, row: sqlite3.Row) -> VoiceprintSample:
         sid = row["sample_id"]
         emb_rows = self._conn.execute(
@@ -903,6 +917,14 @@ class _SqliteVoiceprintRepo(VoiceprintRepo):
             (job_id,),
         ).fetchall()
         return [_row_to_job_speaker(r) for r in rows]
+
+    def delete_job_speaker_voiceprints(self, job_id: str) -> int:
+        cur = self._conn.execute(
+            "DELETE FROM job_speaker_voiceprints WHERE job_id=?",
+            (job_id,),
+        )
+        self._conn.commit()
+        return int(cur.rowcount)
 
     def close(self) -> None:
         self._conn.close()
