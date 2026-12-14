@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.llm.secrets import mask_api_key, read_api_key, write_api_key
+from pipeline.llm.secrets import delete_api_key, mask_api_key, read_api_key, write_api_key
 
 
 class TestReadWriteApiKey:
@@ -68,6 +68,35 @@ class TestReadWriteApiKey:
         key = 'sk-"test\\key'
         write_api_key("myp", key, secrets_path=p)
         assert read_api_key("myp", secrets_path=p) == key
+
+    def test_default_secrets_path_resolves_home_dynamically_after_import(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """模組匯入後切換 HOME，讀寫刪預設 secrets.toml 應落於新 HOME 目錄。"""
+        monkeypatch.delenv("MEETING_SECRETS_PATH", raising=False)
+        home_a = tmp_path / "home_a"
+        home_b = tmp_path / "home_b"
+        home_a.mkdir()
+        home_b.mkdir()
+
+        monkeypatch.setenv("HOME", str(home_a))
+        write_api_key("lmstudio", "sk-home-a-secret")
+        secrets_a = home_a / ".config" / "meeting-stt" / "secrets.toml"
+        assert secrets_a.is_file()
+        assert read_api_key("lmstudio") == "sk-home-a-secret"
+
+        monkeypatch.setenv("HOME", str(home_b))
+        assert read_api_key("lmstudio") is None
+        write_api_key("lmstudio", "sk-home-b-secret")
+        secrets_b = home_b / ".config" / "meeting-stt" / "secrets.toml"
+        assert secrets_b.is_file()
+        assert read_api_key("lmstudio") == "sk-home-b-secret"
+        assert delete_api_key("lmstudio") is True
+        assert read_api_key("lmstudio") is None
+
+        # home_a 的檔案不受 home_b 操作影響
+        monkeypatch.setenv("HOME", str(home_a))
+        assert read_api_key("lmstudio") == "sk-home-a-secret"
 
 
 class TestMaskApiKey:

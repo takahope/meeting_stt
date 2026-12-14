@@ -714,3 +714,102 @@ def test_async_job_queue_real_thread_path(tmp_path: Path, glossary_db, jobs_db, 
         time.sleep(0.1)
 
     assert final_status in ("llm_done", "failed"), f"逾時仍未進入終止狀態：{final_status}"
+
+
+def test_async_job_all_segments_failed_exit3_marks_job_failed(tmp_path: Path, glossary_db, jobs_db):
+    """Web 背景任務執行 import_raw 遇所有段落無可用文字（exit_code == 3）時，應標記為 failed 而非 llm_done。"""
+    import json
+    from io import BytesIO
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    _, j_url, _ = jobs_db
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text("", encoding="utf-8")
+
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            job_executor=lambda f: f(),
+        )
+    )
+
+    all_failed_raw = json.dumps(
+        {
+            "schema_version": 1,
+            "recording": "empty.m4a",
+            "language": "zh",
+            "diarization_backend": "pyannote",
+            "engines": {
+                "cohere": {"model": "cohere-transcribe", "runtime": "mlx", "seconds": 0.5}
+            },
+            "segments": [
+                {
+                    "segment_id": 1,
+                    "start": 0.0,
+                    "end": 3.0,
+                    "speaker": "SPEAKER_00",
+                    "results": {
+                        "cohere": {"text": None, "words": None, "error": "gpu_oom"}
+                    },
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    resp = client.post(
+        "/api/v1/jobs",
+        data={"no_correction": "true", "no_summary": "true"},
+        files={"raw_asr": ("empty_raw_asr.json", BytesIO(all_failed_raw), "application/json")},
+    )
+    assert resp.status_code == 202, resp.text
+    job_id = resp.json()["job_id"]
+
+    detail_resp = client.get(f"/api/v1/jobs/{job_id}")
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["job_status"] == "failed"
+    assert detail["error_message"]
+    assert "結束碼 3" in detail["error_message"] or "無可用文字" in detail["error_message"]
+    assert detail["finished_at"] is not None
+    assert detail["result_summary"]["exit_code"] == 3
+
+
+def test_startup_cleanup_marks_queued_and_running_failed_but_preserves_pending(
+    tmp_path: Path, glossary_db, jobs_db
+):
+    """服務啟動過期清理只將 queued 與 running 標為「服務重啟中斷（failed）」，保留 CLI 使用的 pending 任務。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    j_repo, j_url, _ = jobs_db
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text("", encoding="utf-8")
+
+    j_repo.create_job("job-queued", audio_uri="q.m4a", domain_tag="資安", job_status="queued")
+    j_repo.create_job("job-running", audio_uri="r.m4a", domain_tag="資安", job_status="running")
+    j_repo.create_job("job-pending", audio_uri="p.m4a", domain_tag="資安", job_status="pending")
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=tmp_path / "jobs",
+    )
+    with TestClient(app) as client:
+        q_job = client.get("/api/v1/jobs/job-queued").json()
+        r_job = client.get("/api/v1/jobs/job-running").json()
+        p_job = client.get("/api/v1/jobs/job-pending").json()
+
+    assert q_job["job_status"] == "failed"
+    assert q_job["error_message"] == "服務重啟中斷"
+    assert r_job["job_status"] == "failed"
+    assert r_job["error_message"] == "服務重啟中斷"
+    assert p_job["job_status"] == "pending"
+    assert p_job["error_message"] is None

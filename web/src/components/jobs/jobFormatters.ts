@@ -23,7 +23,7 @@ export {
 
 export type JobOut = Schemas['JobOut'];
 
-export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running', 'pending']);
+export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running']);
 
 export function isJobActive(status: string): boolean {
   return ACTIVE_JOB_STATUSES.has(status);
