@@ -1920,7 +1920,7 @@ def create_app(
                 if privacy == "local-only" and p.locality == "cloud":
                     raise HTTPException(
                         status_code=400,
-                        detail=f"local-only 模式下不能使用雲端 Provider（{label}={spec}）",
+                        detail=f"local_only=true 下不能使用雲端 Provider（{label}={spec}）",
                     )
         if require_summary_in_local_only and privacy == "local-only" and not no_summary and not summary_llm:
             raise HTTPException(

@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** —
 
@@ -32,3 +32,4 @@
 - `pipeline/review_api.py` 新增 `RerunJobRequest` 與 `SummarizeJobRequest.force`、`JobOut.can_resummarize`／`resummarize_disabled_reason`；`rerun_job` 透過 `body.model_fields_set` 區分繼承 vs 顯式清除覆寫，`from_fusion` 僅複製 `raw_asr.json`、驗證 `timing_engine` 在 `raw_asr` 引擎清單內，缺歷史 `request_params` 舊任務自動補齊基底，新任務保留原標題並於 `request_params` 寫入 `parent_job_id` 與 `rerun_stage`。
 - `docs/api/openapi.json` 與 `web/src/api/schema.d.ts` 已重新生成同步。
 - worktree 內全量驗證：`.venv/bin/python -m pytest -m "not mac" -q` → **1194 passed, 17 skipped, 5 deselected**；`schema-sync.test.ts` → **1 passed**。
+- 雙軸 Code Review 後補齊 `rerun_job` 於 `local-only` + `no_summary=False` + 未設 `summary_llm` 同步回 `400`、`from_fusion` 寫入 `engines`、共用 `_validate_mac_engines` 與 `_validate_llm_specs_and_privacy` 去重，並維持 `local_only=true` 錯誤字串相容；整合後全量 `.venv/bin/pytest -m "not mac" -q` → **1194 passed, 17 skipped, 5 deselected**。

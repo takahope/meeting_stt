@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 59
 
@@ -42,3 +42,4 @@
   - 支援已有總結重新生成時在既有總結預覽上方顯示 `SummaryProgressNotice` 或失敗重試橫幅，並在 `summary_status` 由 `queued`/`running` 轉回完成（`null`）時主動刷新 `['job-file', id]` 與 `['job', id]` 快取，立即呈現最新總結版本。
   - 「任務資訊」卡片區加入 `parent_job_id` 可點擊連結與 `rerun_stage` 起點標籤（從錄音重跑／沿用轉錄重跑融合）。
 - 更新 `web/src/test/factories.ts`（`makeJob` 補齊 `can_resummarize` 與 `resummarize_disabled_reason`）與 `web/src/pages/studio/__tests__/jobs-and-dashboard.test.tsx`（9 個測試檔 114 項測試與 `tsc --noEmit && vite build` 全數通過）。
+- 雙軸 Code Review 後補齊 `raw_asr` 唯讀摘要退回 `result_summary.engines`、`statusQuery` 延遲載入後自動改選可用階段、`summary_only` 送出即時提示與快速完成刷新總結預覽，並抽出共用 `web/src/lib/pipelineOptions.ts`；整合後 `npm --prefix web test` → **9 files / 118 tests passed**、`npm --prefix web run build` 通過。
