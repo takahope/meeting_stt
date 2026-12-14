@@ -413,7 +413,9 @@ export interface paths {
         put?: never;
         /**
          * Rerun Job
-         * @description 以相同參數重新排隊建立新任務（建立新 job_id，沿用同一份 raw_asr）。
+         * @description 從錄音完整重跑（``from_audio``）或沿用轉錄結果重跑融合校正（``from_fusion``）。
+         *
+         *     未傳請求本文時，完全沿用原任務類型與參數（向後相容）。
          *
          *     Returns:
          *         ``{job_id: <新 job_id>, job_status: "queued"}``
@@ -1279,6 +1281,11 @@ export interface components {
             /** Available Files */
             available_files?: string[];
             /**
+             * Can Resummarize
+             * @default false
+             */
+            can_resummarize: boolean;
+            /**
              * Can Summarize
              * @default false
              */
@@ -1329,6 +1336,8 @@ export interface components {
             result_summary?: {
                 [key: string]: unknown;
             } | null;
+            /** Resummarize Disabled Reason */
+            resummarize_disabled_reason?: string | null;
             /** Reviewed At */
             reviewed_at?: string | null;
             /** Stage */
@@ -1811,6 +1820,44 @@ export interface components {
             running_job_id?: string | null;
         };
         /**
+         * RerunJobRequest
+         * @description 三階段任務重跑請求模型（所有欄位皆選填，未傳入者繼承原任務或系統預設）。
+         */
+        RerunJobRequest: {
+            /** Correction Llm */
+            correction_llm?: string | null;
+            /** Diarization */
+            diarization?: string | null;
+            /** Docx */
+            docx?: boolean | null;
+            /** Domain */
+            domain?: string | null;
+            /** Engine Concurrency */
+            engine_concurrency?: number | null;
+            /** Engine Languages */
+            engine_languages?: {
+                [key: string]: string | null;
+            } | null;
+            /** Engines */
+            engines?: string[] | null;
+            /** Language */
+            language?: string | null;
+            /** Local Only */
+            local_only?: boolean | null;
+            /** No Correction */
+            no_correction?: boolean | null;
+            /** No Summary */
+            no_summary?: boolean | null;
+            /** Speakers */
+            speakers?: string | null;
+            /** Stage */
+            stage?: ("from_audio" | "from_fusion") | null;
+            /** Summary Llm */
+            summary_llm?: string | null;
+            /** Timing Engine */
+            timing_engine?: string | null;
+        };
+        /**
          * RevokeAliasPreviewItem
          * @description 批次撤銷試算別名明細模型。
          */
@@ -1950,6 +1997,11 @@ export interface components {
         SummarizeJobRequest: {
             /** Docx */
             docx?: boolean | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
             /** Summary Llm */
             summary_llm?: string | null;
         };
@@ -3038,7 +3090,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RerunJobRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
@@ -3049,6 +3105,13 @@ export interface operations {
                     "application/json": components["schemas"]["CreateJobAcceptedResponse"];
                 };
             };
+            /** @description 重跑參數驗證失敗或違反 local-only 隱私限制 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description 任務不存在 */
             404: {
                 headers: {
@@ -3056,7 +3119,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 任務仍在等待/執行中，或缺少建單參數 */
+            /** @description 任務仍在等待/執行中、缺少前置檔案或參數格式損毀 */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3071,6 +3134,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description 非 macOS 或缺少 mac extras（僅 from_audio 階段） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

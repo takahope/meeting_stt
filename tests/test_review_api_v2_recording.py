@@ -747,3 +747,346 @@ def test_post_recordings_with_newly_created_empty_domain(
     assert record["domain_tag"] == "新創專案"
     # 全域設定未被改動
     assert client.get("/api/v1/settings/pipeline").json()["effective_domain"] == "資安"
+
+
+def test_rerun_from_fusion_on_recording_after_audio_deleted_skips_asr_and_validates_timing_engine(
+    tmp_path: Path, _db_urls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """from_fusion 僅需 raw_asr.json（即使已清除錄音仍可行），不複製音訊且跳過 ASR；並驗證 timing_engine 存在於 raw_asr 內。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'privacy = "local-only"\n'
+        "[pipeline]\n"
+        "no_summary = true\n"
+        "no_correction = true\n\n"
+        "[providers.local_b]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1235/v1"\n'
+        'model = "model-b"\n',
+        encoding="utf-8",
+    )
+
+    multi_raw_asr = json.dumps(
+        {
+            "schema_version": 1,
+            "recording": "audio.m4a",
+            "language": "zh",
+            "diarization_backend": "nemotron3",
+            "asr_prompts_ref": {},
+            "engines": {
+                "cohere": {"model": "cohere", "runtime": "mlx", "seconds": 1.0},
+                "breeze": {"model": "breeze", "runtime": "mlx", "seconds": 1.2},
+            },
+            "segments": [
+                {
+                    "segment_id": 0,
+                    "start": 0.0,
+                    "end": 2.0,
+                    "speaker": "SPEAKER_00",
+                    "results": {
+                        "cohere": {"text": "測試文字", "words": None, "error": None},
+                        "breeze": {"text": "測試文字", "words": None, "error": None},
+                    },
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    transcribe_calls: list[dict[str, Any]] = []
+
+    def _capturing_transcribe(**kwargs: Any) -> Path:
+        transcribe_calls.append(dict(kwargs))
+        out_dir = Path(kwargs["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "raw_asr.json"
+        out.write_bytes(multi_raw_asr)
+        return out
+
+    seen_fusion_calls: list[dict[str, Any]] = []
+
+    def _fake_fuse_raw_asr(**kwargs: Any):
+        from pipeline.fusion import FusionResult, SegmentFusionResult
+
+        seen_fusion_calls.append(dict(kwargs))
+        raw_asr = kwargs["raw_asr"]
+        segs = [
+            SegmentFusionResult(
+                segment_id=seg.segment_id,
+                fused_text="測試文字",
+                method="llm",
+                applied=[],
+                warnings=[],
+            )
+            for seg in raw_asr.segments
+        ]
+        return FusionResult(segment_results=segs, batch_count=1, fallback_count=0, warnings=[])
+
+    monkeypatch.setattr("pipeline.fusion.fuse_raw_asr", _fake_fuse_raw_asr)
+
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=jobs_base,
+            job_executor=lambda task: task(),
+            transcribe_fn=_capturing_transcribe,
+            mac_env_check_fn=_mac_env_ok,
+            ffprobe_fn=_fake_ffprobe,
+        )
+    )
+
+    rec_resp = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("weekly.m4a", b"FAKE_AUDIO_DATA", "audio/mp4")},
+        data={"title": "週一資安例會", "engines": "cohere,breeze", "timing_engine": "cohere"},
+    )
+    assert rec_resp.status_code == 202, rec_resp.text
+    orig_id = rec_resp.json()["job_id"]
+    assert len(transcribe_calls) == 1
+
+    # 清除原始音訊檔
+    del_resp = client.delete(f"/api/v1/jobs/{orig_id}/audio")
+    assert del_resp.status_code == 200
+    orig_detail = client.get(f"/api/v1/jobs/{orig_id}").json()
+    assert orig_detail["has_audio"] is False
+
+    # 1. 已清除音訊時 from_audio 回 409
+    r_audio = client.post(f"/api/v1/jobs/{orig_id}/rerun", json={"stage": "from_audio"})
+    assert r_audio.status_code == 409
+
+    # 2. from_fusion 指定不在 raw_asr.json 內的 timing_engine 回 400 且不留孤兒目錄
+    dirs_before = set(p.name for p in jobs_base.iterdir())
+    r_bad_te = client.post(
+        f"/api/v1/jobs/{orig_id}/rerun",
+        json={"stage": "from_fusion", "timing_engine": "qwen3"},
+    )
+    assert r_bad_te.status_code == 400
+    assert "cohere" in r_bad_te.json()["detail"]
+    assert "breeze" in r_bad_te.json()["detail"]
+    assert set(p.name for p in jobs_base.iterdir()) == dirs_before
+
+    # 3. from_fusion 成功：跳過 ASR、不複製音訊、建 kind="raw_asr"、保留標題與長度、寫入來源追溯
+    r_fusion = client.post(
+        f"/api/v1/jobs/{orig_id}/rerun",
+        json={
+            "stage": "from_fusion",
+            "timing_engine": "breeze",
+            "domain": "金融",
+            "speakers": "SPEAKER_00=陳總",
+            "language": "en",
+            "no_correction": False,
+            "correction_llm": "profile:local_b",
+        },
+    )
+    assert r_fusion.status_code == 202, r_fusion.text
+    new_id = r_fusion.json()["job_id"]
+    assert len(transcribe_calls) == 1  # 未再呼叫 ASR
+
+    new_detail = client.get(f"/api/v1/jobs/{new_id}").json()
+    assert new_detail["kind"] == "raw_asr"
+    assert new_detail["has_audio"] is False
+    assert new_detail["title"] == "週一資安例會"
+    assert new_detail["audio_duration_sec"] == 10.0
+    assert new_detail["domain_tag"] == "金融"
+    assert new_detail["request_params"]["parent_job_id"] == orig_id
+    assert new_detail["request_params"]["rerun_stage"] == "from_fusion"
+    assert new_detail["request_params"]["timing_engine"] == "breeze"
+    assert new_detail["request_params"]["speakers"] == "SPEAKER_00=陳總"
+    assert new_detail["request_params"]["language"] == "en"
+    assert new_detail["request_params"]["correction_llm"] == "profile:local_b"
+
+    new_dir = jobs_base / new_id
+    assert (new_dir / "raw_asr.json").is_file()
+    assert not (new_dir / "audio.m4a").exists()
+    assert len(seen_fusion_calls) == 1
+    assert getattr(seen_fusion_calls[0]["provider"], "_model", None) == "model-b"
+    assert seen_fusion_calls[0]["config"].timing_engine == "breeze"
+    assert seen_fusion_calls[0]["domain_tag"] == "金融"
+    assert seen_fusion_calls[0]["language"] == "en"
+
+    # 4. 缺 raw_asr.json 時 from_fusion 回 409
+    (jobs_base / orig_id / "raw_asr.json").unlink()
+    r_no_raw = client.post(f"/api/v1/jobs/{orig_id}/rerun", json={"stage": "from_fusion"})
+    assert r_no_raw.status_code == 409
+
+
+def test_rerun_from_audio_overrides_clears_and_validates_errors(
+    tmp_path: Path, _db_urls, _minimal_raw_asr_json, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """from_audio 應支援各欄位覆寫與空字串清除改跟隨全域設定，並同步阻擋 400/409/503 不留孤兒目錄。"""
+    import sys
+    import types
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'privacy = "allow-cloud"\n'
+        "[pipeline]\n"
+        'correction_llm = "profile:local_b"\n'
+        'summary_llm = "profile:local_b"\n\n'
+        "[providers.local_a]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1234/v1"\n'
+        'model = "model-a"\n\n'
+        "[providers.local_b]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://localhost:1235/v1"\n'
+        'model = "model-b"\n\n'
+        "[providers.cloud_gpt]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "https://api.example.com/v1"\n'
+        'model = "gpt-4o"\n',
+        encoding="utf-8",
+    )
+
+    transcribe_calls: list[dict[str, Any]] = []
+
+    def _capturing_transcribe(**kwargs: Any) -> Path:
+        transcribe_calls.append(dict(kwargs))
+        out_dir = Path(kwargs["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / "raw_asr.json"
+        out.write_bytes(_minimal_raw_asr_json)
+        return out
+
+    used_sum_models: list[str | None] = []
+
+    def _fake_summary(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        used_sum_models.append(getattr(provider, "_model", None))
+        s_path.write_text("# 總結\n", encoding="utf-8")
+        return True
+
+    def _fake_convert(src: str, fmt: str, outputfile: str) -> None:
+        Path(outputfile).write_bytes(b"DOCX")
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _fake_summary)
+    monkeypatch.setitem(sys.modules, "pypandoc", types.SimpleNamespace(convert_file=_fake_convert))
+
+    mac_ok_flag = {"ok": True}
+    jobs_base = tmp_path / "jobs"
+    g_url, j_url = _db_urls
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=jobs_base,
+            job_executor=lambda task: task(),
+            transcribe_fn=_capturing_transcribe,
+            mac_env_check_fn=lambda: (True, []) if mac_ok_flag["ok"] else (False, ["mlx"]),
+            ffprobe_fn=_fake_ffprobe,
+        )
+    )
+
+    rec_resp = client.post(
+        "/api/v1/recordings",
+        files={"audio": ("meet.m4a", b"FAKE", "audio/mp4")},
+        data={
+            "title": "架構審查會",
+            "speakers": "SPEAKER_00=王經理",
+            "correction_llm": "profile:local_a",
+            "summary_llm": "profile:local_a",
+            "no_correction": "true",
+            "no_summary": "true",
+        },
+    )
+    assert rec_resp.status_code == 202
+    orig_id = rec_resp.json()["job_id"]
+
+    # 1. from_audio 覆寫多項參數並用空字串清除 correction_llm/summary_llm 改跟隨 [pipeline] 的 local_b
+    r_audio = client.post(
+        f"/api/v1/jobs/{orig_id}/rerun",
+        json={
+            "stage": "from_audio",
+            "engines": ["breeze", "qwen3"],
+            "timing_engine": "breeze",
+            "engine_concurrency": 2,
+            "diarization": "none",
+            "language": "ja",
+            "engine_languages": {"breeze": "auto", "qwen3": "zh"},
+            "domain": "合規",
+            "correction_llm": "",
+            "summary_llm": "",
+            "no_correction": True,
+            "no_summary": False,
+            "docx": True,
+            "local_only": True,
+        },
+    )
+    assert r_audio.status_code == 202, r_audio.text
+    new_id = r_audio.json()["job_id"]
+    assert len(transcribe_calls) == 2
+    call2 = transcribe_calls[1]
+    assert call2["engines"] == ["breeze", "qwen3"]
+    assert call2["diarization"] == "none"
+    assert call2["language"] == "ja"
+    assert call2["engine_concurrency"] == 2
+    assert call2["domain"] == "合規"
+    assert call2["engine_languages"] == {"breeze": "auto", "qwen3": "zh"}
+    assert used_sum_models[-1] == "model-b"
+
+    new_detail = client.get(f"/api/v1/jobs/{new_id}").json()
+    assert new_detail["kind"] == "recording"
+    assert new_detail["title"] == "架構審查會"
+    assert new_detail["diarization_enabled"] is False
+    assert new_detail["request_params"]["parent_job_id"] == orig_id
+    assert new_detail["request_params"]["rerun_stage"] == "from_audio"
+    assert new_detail["request_params"]["correction_llm"] is None
+    assert new_detail["request_params"]["summary_llm"] is None
+    assert new_detail["request_params"]["speakers"] is None
+    assert new_detail["request_params"]["timing_engine"] == "breeze"
+
+    # 2. raw_asr 任務不可使用 from_audio（409）
+    r_fusion_only = client.post(f"/api/v1/jobs/{orig_id}/rerun", json={"stage": "from_fusion"})
+    assert r_fusion_only.status_code == 202
+    fusion_id = r_fusion_only.json()["job_id"]
+    assert client.post(f"/api/v1/jobs/{fusion_id}/rerun", json={"stage": "from_audio"}).status_code == 409
+
+    # 3. 各種 400 驗證錯誤與 503 環境檢查失敗皆不可留下孤兒目錄
+    dirs_before = set(p.name for p in jobs_base.iterdir())
+    invalid_payloads: list[dict[str, Any]] = [
+        {"stage": "from_audio", "engines": []},
+        {"stage": "from_audio", "engines": ["whisper"]},
+        {"stage": "from_audio", "engines": ["breeze"], "timing_engine": "cohere"},
+        {"stage": "from_audio", "engine_concurrency": 0},
+        {"stage": "from_audio", "diarization": "unknown-backend"},
+        {"stage": "from_audio", "engine_languages": {"cohere": "auto"}},
+        {"stage": "from_audio", "domain": "../bad"},
+        {"stage": "from_audio", "local_only": True, "no_correction": False, "correction_llm": "profile:cloud_gpt"},
+        {"stage": "from_audio", "local_only": True, "no_summary": False, "summary_llm": "claude"},
+    ]
+    for payload in invalid_payloads:
+        bad_resp = client.post(f"/api/v1/jobs/{orig_id}/rerun", json=payload)
+        assert bad_resp.status_code == 400, f"payload={payload} -> {bad_resp.status_code} {bad_resp.text}"
+
+    # 透過全域繼承解析出的雲端模型在 local_only 下也必須同步回 400
+    cfg.write_text(
+        'privacy = "allow-cloud"\n'
+        "[pipeline]\n"
+        'summary_llm = "profile:cloud_gpt"\n\n'
+        "[providers.cloud_gpt]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "https://api.example.com/v1"\n'
+        'model = "gpt-4o"\n',
+        encoding="utf-8",
+    )
+    inherited_cloud_resp = client.post(
+        f"/api/v1/jobs/{orig_id}/rerun",
+        json={"stage": "from_audio", "local_only": True, "no_summary": False, "summary_llm": ""},
+    )
+    assert inherited_cloud_resp.status_code == 400
+
+    # mac 環境不通過時 from_audio 回 503
+    mac_ok_flag["ok"] = False
+    assert client.post(f"/api/v1/jobs/{orig_id}/rerun", json={"stage": "from_audio"}).status_code == 503
+    assert set(p.name for p in jobs_base.iterdir()) == dirs_before
+

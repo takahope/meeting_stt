@@ -813,3 +813,95 @@ def test_startup_cleanup_marks_queued_and_running_failed_but_preserves_pending(
     assert r_job["error_message"] == "服務重啟中斷"
     assert p_job["job_status"] == "pending"
     assert p_job["error_message"] is None
+
+
+def test_rerun_legacy_job_without_request_params_backfills_and_traces_parent(
+    tmp_path: Path, glossary_db, jobs_db, monkeypatch
+):
+    """缺 request_params（None/空字串/空物件）的舊任務應自動補齊參數並成功重跑，僅 JSON 損毀才回 409；保留原標題並寫入 parent_job_id 與 rerun_stage。"""
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    _, g_url = glossary_db
+    j_repo, j_url, _ = jobs_db
+    monkeypatch.setattr("pipeline.summarizer.generate_meeting_summary", lambda *a, **k: True)
+
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(
+        "[pipeline]\n"
+        'timing_engine = "cohere"\n'
+        'language = "zh"\n'
+        "no_correction = true\n"
+        "no_summary = true\n",
+        encoding="utf-8",
+    )
+
+    raw_path = tmp_path / "legacy_raw_asr.json"
+    raw_path.write_bytes(_make_raw_asr_bytes())
+
+    j_repo.create_job(
+        "legacy-none",
+        audio_uri="legacy.m4a",
+        domain_tag="金融",
+        raw_asr_path=str(raw_path),
+        job_status="done",
+        request_params=None,
+        title="早期 CLI 會議",
+        kind="raw_asr",
+    )
+    j_repo.create_job(
+        "legacy-empty",
+        audio_uri="legacy2.m4a",
+        domain_tag="醫療",
+        raw_asr_path=str(raw_path),
+        job_status="llm_done",
+        request_params="",
+        title="空白參數會議",
+        kind="raw_asr",
+    )
+    j_repo.create_job(
+        "legacy-corrupt",
+        audio_uri="corrupt.m4a",
+        domain_tag="資安",
+        raw_asr_path=str(raw_path),
+        job_status="llm_done",
+        request_params="{bad-json",
+        title="損毀參數會議",
+        kind="raw_asr",
+    )
+
+    client = TestClient(
+        create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            job_executor=lambda f: f(),
+        )
+    )
+
+    # 1. 缺 request_params（None）成功重跑，沿用 domain_tag、原標題無後綴、寫入 parent_job_id 與 rerun_stage
+    resp1 = client.post("/api/v1/jobs/legacy-none/rerun")
+    assert resp1.status_code == 202, resp1.text
+    new_id1 = resp1.json()["job_id"]
+    detail1 = client.get(f"/api/v1/jobs/{new_id1}").json()
+    assert detail1["job_status"] == "llm_done"
+    assert detail1["title"] == "早期 CLI 會議"
+    assert detail1["domain_tag"] == "金融"
+    assert detail1["request_params"]["parent_job_id"] == "legacy-none"
+    assert detail1["request_params"]["rerun_stage"] == "from_fusion"
+    assert detail1["request_params"]["no_correction"] is True
+
+    # 2. 空字串 request_params 也可補齊重跑
+    resp2 = client.post("/api/v1/jobs/legacy-empty/rerun")
+    assert resp2.status_code == 202, resp2.text
+    detail2 = client.get(f"/api/v1/jobs/{resp2.json()['job_id']}").json()
+    assert detail2["title"] == "空白參數會議"
+    assert detail2["domain_tag"] == "醫療"
+    assert detail2["request_params"]["parent_job_id"] == "legacy-empty"
+    assert detail2["request_params"]["rerun_stage"] == "from_fusion"
+
+    # 3. 損毀 JSON 仍回 409
+    resp_bad = client.post("/api/v1/jobs/legacy-corrupt/rerun")
+    assert resp_bad.status_code == 409
+
