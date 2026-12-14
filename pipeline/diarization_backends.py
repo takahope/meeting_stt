@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pipeline.models import SpeakerTurn
 
@@ -85,6 +85,14 @@ class _Nemotron3Backend:
             return _nemotron3_mac_diarize(wav_path, num_speakers)
         else:
             return _Nemotron3CudaBackend().diarize(wav_path, num_speakers)
+
+    def diarize_with_embeddings(
+        self,
+        wav_path: Path,
+        num_speakers: int | None = None,
+    ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+        """Nemotron-3 不產出原生聲紋向量，回傳 ``(turns, {})``。"""
+        return self.diarize(wav_path, num_speakers=num_speakers), {}
 
 
 def _nemotron3_mac_diarize(
@@ -183,21 +191,91 @@ class _PyannoteCommunity1Backend:
         num_speakers: int | None = None,
     ) -> list[SpeakerTurn]:
         """執行 pyannote speaker-diarization-community-1（Mac：MPS；非 Mac：CUDA）。"""
+        turns, _ = self.diarize_with_embeddings(wav_path, num_speakers=num_speakers)
+        return turns
+
+    def diarize_with_embeddings(
+        self,
+        wav_path: Path,
+        num_speakers: int | None = None,
+    ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+        """執行 pyannote 4.x 說話者辨識並同時回傳依標籤對應的 L2 正規化原生向量。"""
         if _is_mac():
             return _pyannote_community1_mac_diarize(wav_path, num_speakers)
         else:
-            return _PyannoteCommunity1CudaBackend().diarize(wav_path, num_speakers)
+            return _PyannoteCommunity1CudaBackend().diarize_with_embeddings(
+                wav_path, num_speakers=num_speakers
+            )
+
+
+def _ensure_torchaudio_compat() -> None:
+    """在匯入 pyannote.audio 前修補 torchaudio 2.11+ 移除 ``list_audio_backends`` 的相容衝突。
+
+    部分環境殘留舊版 ``speechbrain``，於 ``pyannote.audio`` 匯入鏈中呼叫
+    ``torchaudio.list_audio_backends()`` 時會拋出 ``AttributeError``。
+    若偵測到缺少該屬性則安全注入回傳 ``["soundfile"]`` 的相容函式。
+    """
+    try:
+        import torchaudio  # noqa: PLC0415
+    except ImportError:
+        return
+    if not hasattr(torchaudio, "list_audio_backends"):
+        torchaudio.list_audio_backends = lambda: ["soundfile"]  # type: ignore[attr-defined]
+
+
+def _extract_diarization_output(
+    raw_output: Any,
+) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+    """相容 ``pyannote.audio 4.2`` ``DiarizeOutput`` 與舊式 ``Annotation``，回傳 ``(turns, embeddings)``。"""
+    import math  # noqa: PLC0415
+    from pipeline.voiceprint.extractor import l2_normalize  # noqa: PLC0415
+
+    if hasattr(raw_output, "speaker_diarization"):
+        annotation = raw_output.speaker_diarization
+        raw_embeddings = getattr(raw_output, "speaker_embeddings", None)
+    else:
+        annotation = raw_output
+        raw_embeddings = None
+
+    turns: list[SpeakerTurn] = []
+    for turn, _, speaker in annotation.itertracks(yield_label=True):
+        turns.append(
+            SpeakerTurn(
+                speaker=str(speaker),
+                start=float(turn.start),
+                end=float(turn.end),
+            )
+        )
+    turns.sort(key=lambda t: t.start)
+
+    embeddings_by_label: dict[str, list[float]] = {}
+    if raw_embeddings is not None and hasattr(annotation, "labels"):
+        labels = [str(lbl) for lbl in annotation.labels()]
+        for idx, label in enumerate(labels):
+            if idx >= len(raw_embeddings):
+                break
+            row = [float(x) for x in raw_embeddings[idx]]
+            if not row or any(not math.isfinite(x) for x in row):
+                continue
+            norm_sq = sum(x * x for x in row)
+            if norm_sq <= 1e-24:
+                continue
+            embeddings_by_label[label] = l2_normalize(row)
+
+    return turns, embeddings_by_label
 
 
 def _pyannote_community1_mac_diarize(
     wav_path: Path,
     num_speakers: int | None = None,
-) -> list[SpeakerTurn]:
+) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
     """pyannote/speaker-diarization-community-1 Mac 實作（pyannote.audio 4.x + MPS）。"""
     import gc  # noqa: PLC0415
     import os  # noqa: PLC0415
 
     import torch  # noqa: PLC0415
+
+    _ensure_torchaudio_compat()
     from pyannote.audio import Pipeline  # noqa: PLC0415
 
     hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or ""
@@ -214,17 +292,7 @@ def _pyannote_community1_mac_diarize(
             diarization_kwargs["num_speakers"] = num_speakers
 
         diarization = pipeline_inst(str(wav_path), **diarization_kwargs)
-
-        turns: list[SpeakerTurn] = []
-        for turn, _, speaker in diarization.itertracks(yield_label=True):
-            turns.append(
-                SpeakerTurn(
-                    speaker=speaker,
-                    start=turn.start,
-                    end=turn.end,
-                )
-            )
-        return sorted(turns, key=lambda t: t.start)
+        return _extract_diarization_output(diarization)
 
     finally:
         if pipeline_inst is not None:
@@ -247,6 +315,13 @@ class _NoneBackend:
         num_speakers: int | None = None,
     ) -> list[SpeakerTurn]:
         return []
+
+    def diarize_with_embeddings(
+        self,
+        wav_path: Path,
+        num_speakers: int | None = None,
+    ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+        return [], {}
 
 
 class _Nemotron3CudaBackend:
@@ -348,6 +423,14 @@ class _Nemotron3CudaBackend:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
+    def diarize_with_embeddings(
+        self,
+        wav_path: Path,
+        num_speakers: int | None = None,
+    ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+        """Nemotron-3 CUDA 不產出原生聲紋向量，回傳 ``(turns, {})``。"""
+        return self.diarize(wav_path, num_speakers=num_speakers), {}
+
 
 class _PyannoteCommunity1CudaBackend:
     """pyannote/speaker-diarization-community-1 CUDA 後端（pyannote.audio 4.x）。
@@ -367,10 +450,21 @@ class _PyannoteCommunity1CudaBackend:
         num_speakers: int | None = None,
     ) -> list[SpeakerTurn]:
         """執行 pyannote speaker-diarization-community-1 說話者辨識。"""
+        turns, _ = self.diarize_with_embeddings(wav_path, num_speakers=num_speakers)
+        return turns
+
+    def diarize_with_embeddings(
+        self,
+        wav_path: Path,
+        num_speakers: int | None = None,
+    ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+        """執行 pyannote speaker-diarization-community-1 並回傳原生說話者向量。"""
         import gc  # noqa: PLC0415
         import os  # noqa: PLC0415
 
         import torch  # noqa: PLC0415
+
+        _ensure_torchaudio_compat()
         from pyannote.audio import Pipeline  # noqa: PLC0415
 
         hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or ""
@@ -388,17 +482,7 @@ class _PyannoteCommunity1CudaBackend:
                 diarization_kwargs["num_speakers"] = num_speakers
 
             diarization = pipeline_inst(str(wav_path), **diarization_kwargs)
-
-            turns: list[SpeakerTurn] = []
-            for turn, _, speaker in diarization.itertracks(yield_label=True):
-                turns.append(
-                    SpeakerTurn(
-                        speaker=speaker,
-                        start=turn.start,
-                        end=turn.end,
-                    )
-                )
-            return sorted(turns, key=lambda t: t.start)
+            return _extract_diarization_output(diarization)
 
         finally:
             if pipeline_inst is not None:
@@ -440,3 +524,15 @@ def get_backend(name: str) -> DiarizationBackend:
 def list_backends() -> list[str]:
     """回傳所有已登錄的後端名稱清單。"""
     return list(_REGISTRY)
+
+
+def run_diarization_with_embeddings(
+    backend: DiarizationBackend,
+    wav_path: Path,
+    num_speakers: int | None = None,
+) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+    """統一執行說話者辨識，若後端支援則同時取回各標籤的 L2 正規化原生向量。"""
+    fn = getattr(backend, "diarize_with_embeddings", None)
+    if callable(fn):
+        return fn(wav_path, num_speakers=num_speakers)
+    return backend.diarize(wav_path, num_speakers=num_speakers), {}
