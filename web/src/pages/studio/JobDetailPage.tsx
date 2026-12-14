@@ -33,16 +33,14 @@ import {
   parseStageProgress,
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
+import { RerunJobModal, type RerunStageOption } from '../../components/jobs/RerunJobModal';
 import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
 import { clearReviewDraft } from '../../components/review/reviewUtils';
-import { LlmSpecSelect } from '../../components/settings/LlmSpecSelect';
-import { resolveSpecLocality } from '../../components/settings/llmHelpers';
 import { Badge } from '../../components/ui/Badge';
 import { MarkdownContent } from '../../components/ui/MarkdownContent';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { Modal } from '../../components/ui/Modal';
 import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
@@ -91,12 +89,15 @@ export function JobDetailPage() {
   const [deleteJobOpen, setDeleteJobOpen] = useState(false);
   const [downloadingKind, setDownloadingKind] = useState<string | null>(null);
   const [pollingActive, setPollingActive] = useState(false);
-  const [summarizeModalOpen, setSummarizeModalOpen] = useState(false);
-  const [draftSummaryLlm, setDraftSummaryLlm] = useState('');
-  const [draftDocx, setDraftDocx] = useState(false);
-  const [summarizeModalError, setSummarizeModalError] = useState<string | null>(null);
-  const prevJobSummaryRef = useRef<{ jobId: string; hadSummary: boolean } | null>(null);
-  const summarizeModalTouchedRef = useRef(false);
+  const [rerunModalOpen, setRerunModalOpen] = useState(false);
+  const [rerunInitialStage, setRerunInitialStage] = useState<RerunStageOption | undefined>(
+    undefined,
+  );
+  const prevJobSummaryRef = useRef<{
+    jobId: string;
+    hadSummary: boolean;
+    summaryStatus: Schemas['JobOut']['summary_status'];
+  } | null>(null);
 
   const refetchInterval = useSmartPollInterval(pollingActive);
 
@@ -127,34 +128,59 @@ export function JobDetailPage() {
     }
   }, [userPickedTab, availableFiles, availableSet, activeTab]);
 
-  // 切換任務 ID 時重置手動選擇與補產狀態
+  // 切換任務 ID 時重置手動選擇與對話框狀態
   useEffect(() => {
     setUserPickedTab(false);
     setActiveTab('srt');
     prevJobSummaryRef.current = null;
-    summarizeModalTouchedRef.current = false;
-    setSummarizeModalOpen(false);
-    setSummarizeModalError(null);
+    setRerunModalOpen(false);
+    setRerunInitialStage(undefined);
     setDeleteJobOpen(false);
   }, [id]);
 
-  // 偵測補產會議總結完成後刷新檔案預覽並通知使用者
+  // 同步背景輪詢狀態（涵蓋 invalidateQueries 更新快取的情況）
+  useEffect(() => {
+    if (job) {
+      setPollingActive(isJobBusy(job));
+    }
+  }, [job]);
+
+  // 偵測補產或重新生成會議總結完成後刷新檔案預覽並通知使用者
   useEffect(() => {
     if (!job) return;
     const hadSummary = availableSet.has('summary');
+    const currentStatus = job.summary_status ?? null;
     const prev = prevJobSummaryRef.current;
     if (!prev || prev.jobId !== job.job_id) {
-      prevJobSummaryRef.current = { jobId: job.job_id, hadSummary };
+      prevJobSummaryRef.current = {
+        jobId: job.job_id,
+        hadSummary,
+        summaryStatus: currentStatus,
+      };
       return;
     }
-    if (!prev.hadSummary && hadSummary) {
-      prevJobSummaryRef.current = { jobId: job.job_id, hadSummary: true };
+    const firstSummaryAppeared = !prev.hadSummary && hadSummary;
+    const resummarizeFinished =
+      (prev.summaryStatus === 'queued' || prev.summaryStatus === 'running') &&
+      currentStatus === null &&
+      hadSummary;
+    if (firstSummaryAppeared || resummarizeFinished) {
+      prevJobSummaryRef.current = {
+        jobId: job.job_id,
+        hadSummary: true,
+        summaryStatus: currentStatus,
+      };
       void queryClient.invalidateQueries({ queryKey: ['job-file', job.job_id] });
+      void queryClient.invalidateQueries({ queryKey: ['job', job.job_id] });
       pushToast({ variant: 'success', title: '會議總結已產生' });
       return;
     }
-    if (prev.hadSummary !== hadSummary) {
-      prevJobSummaryRef.current = { jobId: job.job_id, hadSummary };
+    if (prev.hadSummary !== hadSummary || prev.summaryStatus !== currentStatus) {
+      prevJobSummaryRef.current = {
+        jobId: job.job_id,
+        hadSummary,
+        summaryStatus: currentStatus,
+      };
     }
   }, [job, availableSet, queryClient, pushToast]);
 
@@ -195,57 +221,10 @@ export function JobDetailPage() {
     queryFn: () => apiRequest<Schemas['SettingsLlmResponse']>('/api/v1/settings/llm'),
   });
 
-  const pipelineSettingsQuery = useQuery({
-    queryKey: ['settings', 'pipeline'],
-    queryFn: () => apiRequest<Schemas['PipelineSettingsOut']>('/api/v1/settings/pipeline'),
-  });
-
-  // 對話框開啟且使用者尚未手動修改時，於設定資料到位後同步預設模型與 docx 開關
-  useEffect(() => {
-    if (!summarizeModalOpen || summarizeModalTouchedRef.current) return;
-    const pipeline = pipelineSettingsQuery.data;
-    const llmCfg = llmSettingsQuery.data;
-    if (!pipeline && !llmCfg) return;
-    const defaultSpec =
-      pipeline?.summary_llm || llmCfg?.summary_llm || llmCfg?.llm || '';
-    const defaultDocx = Boolean(
-      pipeline?.docx ?? pipeline?.effective_docx ?? false,
-    );
-    setDraftSummaryLlm(defaultSpec);
-    setDraftDocx(defaultDocx);
-  }, [summarizeModalOpen, pipelineSettingsQuery.data, llmSettingsQuery.data]);
-
-  const summarizeMutation = useMutation({
-    mutationFn: (payload: Schemas['SummarizeJobRequest']) =>
-      apiRequest<Schemas['SummarizeJobAcceptedResponse']>(
-        `/api/v1/jobs/${encodeURIComponent(id!)}/summarize`,
-        {
-          method: 'POST',
-          body: payload,
-          silentStatuses: [400, 409],
-        },
-      ),
-    onSuccess: async () => {
-      setSummarizeModalError(null);
-      setSummarizeModalOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ['job', id] });
-    },
-    onError: (err) => {
-      setSummarizeModalError(err instanceof ApiError ? err.detail : '無法啟動會議總結任務');
-    },
-  });
-
-  const rerunMutation = useMutation({
-    mutationFn: () =>
-      apiRequest<Schemas['CreateJobAcceptedResponse']>(
-        `/api/v1/jobs/${encodeURIComponent(id!)}/rerun`,
-        { method: 'POST' },
-      ),
-    onSuccess: (res) => {
-      pushToast({ variant: 'success', title: '已建立重跑任務' });
-      navigate(`/studio/jobs/${res.job_id}`);
-    },
-  });
+  const openRerunModal = (stage?: RerunStageOption) => {
+    setRerunInitialStage(stage);
+    setRerunModalOpen(true);
+  };
 
   const deleteAudioMutation = useMutation({
     mutationFn: () =>
@@ -362,28 +341,22 @@ export function JobDetailPage() {
   const displayLlmInfo = corrLlmInfo || sumLlmInfo;
 
   const hasWarnings = job.warnings && job.warnings.length > 0;
-  const effectivePrivacy = reqParams.local_only
-    ? 'local-only'
-    : llmSettingsQuery.data?.privacy;
-  const isLocalOnlyMode = effectivePrivacy === 'local-only';
-  const draftLocality = resolveSpecLocality(draftSummaryLlm, providers);
-  const missingOrBlockedLocalModel =
-    isLocalOnlyMode && (!draftSummaryLlm || draftLocality === 'cloud');
-
-  const openSummarizeModal = () => {
-    const pipeline = pipelineSettingsQuery.data;
-    const llmCfg = llmSettingsQuery.data;
-    const defaultSpec =
-      pipeline?.summary_llm || llmCfg?.summary_llm || llmCfg?.llm || '';
-    const defaultDocx = Boolean(
-      pipeline?.docx ?? pipeline?.effective_docx ?? false,
-    );
-    summarizeModalTouchedRef.current = false;
-    setDraftSummaryLlm(defaultSpec);
-    setDraftDocx(defaultDocx);
-    setSummarizeModalError(null);
-    setSummarizeModalOpen(true);
-  };
+  const parentJobId =
+    typeof reqParams.parent_job_id === 'string' && reqParams.parent_job_id.trim()
+      ? reqParams.parent_job_id.trim()
+      : null;
+  const rerunStageRaw =
+    typeof reqParams.rerun_stage === 'string' && reqParams.rerun_stage.trim()
+      ? reqParams.rerun_stage.trim()
+      : null;
+  const rerunStageLabel =
+    rerunStageRaw === 'from_audio'
+      ? '從錄音重跑'
+      : rerunStageRaw === 'from_fusion'
+        ? '沿用轉錄重跑融合'
+        : rerunStageRaw;
+  const canOpenSummaryModal =
+    !active && !isSummarizing && Boolean(job.can_resummarize || job.can_summarize);
 
   return (
     <div className="flex flex-col min-h-full">
@@ -426,15 +399,14 @@ export function JobDetailPage() {
             </Button>
           ) : null}
 
-          {!active && job.job_status !== 'failed' ? (
+          {!active ? (
             <Button
               variant="secondary"
               size="md"
-              disabled={rerunMutation.isPending}
-              onClick={() => rerunMutation.mutate()}
+              onClick={() => openRerunModal()}
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
-              <span>{rerunMutation.isPending ? '建立中…' : '以相同參數重跑'}</span>
+              <span>重新執行…</span>
             </Button>
           ) : null}
 
@@ -535,12 +507,11 @@ export function JobDetailPage() {
             <Button
               variant="danger-solid"
               size="md"
-              disabled={rerunMutation.isPending}
-              onClick={() => rerunMutation.mutate()}
+              onClick={() => openRerunModal()}
               className="shrink-0"
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
-              <span>{rerunMutation.isPending ? '建立中…' : '重跑任務'}</span>
+              <span>重跑任務</span>
             </Button>
           </section>
         ) : null}
@@ -601,6 +572,19 @@ export function JobDetailPage() {
                 說話者：{job.diarization_enabled === false ? '已停用（靜音切分）' : speakersText || '預設標籤'}
               </span>
             </div>
+
+            {parentJobId ? (
+              <div className="sm:col-span-3 pt-3 border-t border-border/60 flex items-center gap-2.5 flex-wrap">
+                <span className="text-ui-xs text-text-muted">來源任務</span>
+                <Link
+                  to={`/studio/jobs/${encodeURIComponent(parentJobId)}`}
+                  className="font-mono text-ui-xs text-primary-accent hover:underline"
+                >
+                  {parentJobId}
+                </Link>
+                {rerunStageLabel ? <Badge tone="primary">{rerunStageLabel}</Badge> : null}
+              </div>
+            ) : null}
           </section>
 
           {hasWarnings ? (
@@ -661,6 +645,23 @@ export function JobDetailPage() {
             </div>
 
             <div className="flex items-center gap-2 py-1.5 flex-wrap">
+              {activeTab === 'summary' && availableSet.has('summary') ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={active || isSummarizing || !job.can_resummarize}
+                  title={
+                    !job.can_resummarize
+                      ? (job.resummarize_disabled_reason ?? undefined)
+                      : undefined
+                  }
+                  onClick={() => openRerunModal('summary_only')}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>重新生成總結</span>
+                </Button>
+              ) : null}
+
               {canPreviewCurrentTab && fileQuery.data ? (
                 <Button
                   variant="secondary"
@@ -721,8 +722,8 @@ export function JobDetailPage() {
                     action={
                       <Button
                         variant="primary"
-                        disabled={!job.can_summarize}
-                        onClick={openSummarizeModal}
+                        disabled={!canOpenSummaryModal}
+                        onClick={() => openRerunModal('summary_only')}
                       >
                         重新設定並重試
                       </Button>
@@ -732,15 +733,17 @@ export function JobDetailPage() {
                   <EmptyState
                     title="尚未產生會議總結"
                     description={
-                      !job.can_summarize
-                        ? job.summarize_disabled_reason || '目前無法產生會議總結'
+                      !job.can_summarize && !job.can_resummarize
+                        ? job.summarize_disabled_reason ||
+                          job.resummarize_disabled_reason ||
+                          '目前無法產生會議總結'
                         : '可直接根據現有逐字稿補產會議總結，無須重跑語音辨識。'
                     }
                     action={
                       <Button
                         variant="primary"
-                        disabled={!job.can_summarize}
-                        onClick={openSummarizeModal}
+                        disabled={!canOpenSummaryModal}
+                        onClick={() => openRerunModal('summary_only')}
                       >
                         產生會議總結
                       </Button>
@@ -784,96 +787,63 @@ export function JobDetailPage() {
                 ))}
               </div>
             ) : (
-              <div
-                data-testid="artifact-preview-content"
-                className="text-ui-base text-text-main leading-relaxed space-y-3 [&_h1]:text-page-title [&_h1]:font-semibold [&_h2]:text-ui-title [&_h2]:font-semibold [&_h3]:text-ui-md [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_code]:font-mono [&_code]:text-mono-sm [&_pre]:bg-surface [&_pre]:p-3 [&_pre]:rounded-md [&_pre]:overflow-x-auto"
-              >
-                <MarkdownContent>{fileQuery.data ?? ''}</MarkdownContent>
-              </div>
+              <>
+                {activeTab === 'summary' &&
+                (job.summary_status === 'queued' || job.summary_status === 'running') ? (
+                  <div className="mb-4 rounded-md bg-primary-soft/30 border border-primary/40 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                    <SummaryProgressNotice
+                      status={job.summary_status}
+                      queuePosition={job.summary_queue_position}
+                      llmLoading={job.llm_loading}
+                    />
+                    <span className="text-ui-xs text-text-muted">
+                      新版總結完成後將自動刷新預覽
+                    </span>
+                  </div>
+                ) : null}
+
+                {activeTab === 'summary' && job.summary_status === 'failed' ? (
+                  <div
+                    role="alert"
+                    className="mb-4 rounded-md bg-danger-soft border border-danger/50 px-4 py-3 flex items-center justify-between gap-3 flex-wrap"
+                  >
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-ui-sm font-semibold text-danger">
+                        重新生成會議總結失敗
+                      </span>
+                      <span className="text-ui-xs text-text-main break-words">
+                        {job.summary_error || '產生會議總結時發生錯誤'}
+                      </span>
+                    </div>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!canOpenSummaryModal}
+                      onClick={() => openRerunModal('summary_only')}
+                    >
+                      重新設定並重試
+                    </Button>
+                  </div>
+                ) : null}
+
+                <div
+                  data-testid="artifact-preview-content"
+                  className="text-ui-base text-text-main leading-relaxed space-y-3 [&_h1]:text-page-title [&_h1]:font-semibold [&_h2]:text-ui-title [&_h2]:font-semibold [&_h3]:text-ui-md [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_code]:font-mono [&_code]:text-mono-sm [&_pre]:bg-surface [&_pre]:p-3 [&_pre]:rounded-md [&_pre]:overflow-x-auto"
+                >
+                  <MarkdownContent>{fileQuery.data ?? ''}</MarkdownContent>
+                </div>
+              </>
             )}
           </div>
         </section>
       </div>
 
-      <Modal
-        open={summarizeModalOpen}
-        onClose={() => {
-          if (!summarizeMutation.isPending) {
-            setSummarizeModalOpen(false);
-          }
-        }}
-        title="產生會議總結"
-        footer={
-          <>
-            <Button
-              variant="secondary"
-              size="md"
-              disabled={summarizeMutation.isPending}
-              onClick={() => setSummarizeModalOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              disabled={missingOrBlockedLocalModel || summarizeMutation.isPending}
-              onClick={() =>
-                summarizeMutation.mutate({
-                  summary_llm: draftSummaryLlm || null,
-                  docx: draftDocx,
-                })
-              }
-            >
-              {summarizeMutation.isPending ? '送出中…' : '開始產生'}
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          <LlmSpecSelect
-            label="總結 LLM 服務"
-            value={draftSummaryLlm}
-            onChange={(val) => {
-              summarizeModalTouchedRef.current = true;
-              setDraftSummaryLlm(val);
-              setSummarizeModalError(null);
-            }}
-            providers={providers}
-            privacy={effectivePrivacy}
-            emptyOptionLabel={isLocalOnlyMode ? '（請選擇本機模型）' : '（未指定／沿用系統預設）'}
-            hint={
-              isLocalOnlyMode
-                ? '此任務受僅限本機模式保護，僅可選擇本機模型。'
-                : '未指定且系統未設總結模型時，將退回雲端 agy 服務。'
-            }
-          />
-
-          {isLocalOnlyMode && !draftSummaryLlm ? (
-            <p className="text-ui-xs text-danger">
-              此任務為僅限本機模式，請選擇本機 LLM 服務後再開始產生。
-            </p>
-          ) : null}
-
-          <label className="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer">
-            <input
-              type="checkbox"
-              checked={draftDocx}
-              onChange={(e) => {
-                summarizeModalTouchedRef.current = true;
-                setDraftDocx(e.target.checked);
-              }}
-              className="rounded border-border text-primary focus:ring-primary/30"
-            />
-            <span>同時輸出 Word (.docx)</span>
-          </label>
-
-          {summarizeModalError ? (
-            <p role="alert" className="text-ui-xs text-danger break-words">
-              {summarizeModalError}
-            </p>
-          ) : null}
-        </div>
-      </Modal>
+      <RerunJobModal
+        open={rerunModalOpen}
+        onClose={() => setRerunModalOpen(false)}
+        job={job}
+        initialStage={rerunInitialStage}
+      />
 
       <ConfirmDialog
         open={deleteAudioOpen}
