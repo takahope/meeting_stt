@@ -11,6 +11,7 @@ import {
 } from '../../components/review/ReviewModals';
 import { SegmentEditorPanel } from '../../components/review/SegmentEditorPanel';
 import { SegmentListPanel } from '../../components/review/SegmentListPanel';
+import { useSegmentAudioPlayer } from '../../components/review/useSegmentAudioPlayer';
 import {
   applyTextInsertion,
   buildServerBaseline,
@@ -83,6 +84,7 @@ export function SegmentReviewPage() {
   const doneSet = useMemo(() => new Set(doneIds), [doneIds]);
   const showSpeaker =
     job?.diarization_enabled !== false && segmentsQuery.data?.diarization_backend !== 'none';
+  const hasPlayableAudio = Boolean(job?.has_playable_audio);
 
   // 初次載入段落與草稿、檢查伺服器版本衝突（等待 job 載入完成以取得 timing_engine）
   useEffect(() => {
@@ -220,6 +222,13 @@ export function SegmentReviewPage() {
     selectionRangeRef.current = { start: 0, end: 0, touched: false };
   }, []);
 
+  const audioPlayer = useSegmentAudioPlayer({
+    jobId,
+    hasPlayableAudio,
+    segment: currentSegment,
+    onSelectSegment: handleSelectSegment,
+  });
+
   const handleToggleDone = useCallback(
     (segId: string) => {
       setDoneIds((prev) => {
@@ -297,15 +306,46 @@ export function SegmentReviewPage() {
     [currentInitialText, currentSegId, currentSegment, currentText, updateSegmentText],
   );
 
-  // 全域快捷鍵：J / K / ⌘↵ / ?
+  // 全域快捷鍵：J / K / ⌘↵ / ? 與雙層音訊播放控制
   useEffect(() => {
+    const modalOpen = shortcutModalOpen || resultModalOpen;
+
+    const triggerAudioShortcut = (code: string): boolean => {
+      if (!hasPlayableAudio || modalOpen || !currentSegment) return false;
+      if (code === 'Space') {
+        audioPlayer.togglePlayPause();
+        return true;
+      }
+      if (code === 'KeyR') {
+        audioPlayer.replaySegment();
+        return true;
+      }
+      if (code === 'KeyB') {
+        audioPlayer.seekBackward(2);
+        return true;
+      }
+      if (code === 'KeyL') {
+        audioPlayer.toggleLoop();
+        return true;
+      }
+      return false;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.key === 'Process') return;
 
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        if (!shortcutModalOpen && !resultModalOpen && !conflictDraft && currentSegment) {
+        if (!modalOpen && !conflictDraft && currentSegment) {
           e.preventDefault();
           handleMarkDoneAndNext();
+        }
+        return;
+      }
+
+      // 編輯框內／任意焦點下以 Alt (macOS ⌥) + e.code 控制音訊，防止輸出衍生符號且不干擾 ⌘Space/⌃Space
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
+        if (triggerAudioShortcut(e.code)) {
+          e.preventDefault();
         }
         return;
       }
@@ -319,7 +359,12 @@ export function SegmentReviewPage() {
         return;
       }
 
-      if (shortcutModalOpen || resultModalOpen || segments.length === 0) return;
+      if (modalOpen || segments.length === 0) return;
+
+      if (triggerAudioShortcut(e.code)) {
+        e.preventDefault();
+        return;
+      }
 
       if (e.key === 'j' || e.key === 'J') {
         e.preventDefault();
@@ -346,6 +391,7 @@ export function SegmentReviewPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    audioPlayer,
     conflictDraft,
     currentIndex,
     currentInitialText,
@@ -353,6 +399,7 @@ export function SegmentReviewPage() {
     currentSegment,
     handleMarkDoneAndNext,
     handleSelectSegment,
+    hasPlayableAudio,
     resultModalOpen,
     segments,
     shortcutModalOpen,
@@ -557,8 +604,11 @@ export function SegmentReviewPage() {
             doneSet={doneSet}
             timingEngine={timingEngine}
             showSpeaker={showSpeaker}
+            hasPlayableAudio={hasPlayableAudio}
+            playingSegmentId={audioPlayer.isPlaying ? currentSegId : null}
             onSelect={handleSelectSegment}
             onToggleDone={handleToggleDone}
+            onTogglePlaySegment={audioPlayer.selectAndPlay}
           />
 
           <SegmentEditorPanel
@@ -568,6 +618,8 @@ export function SegmentReviewPage() {
             isDone={doneSet.has(currentSegId)}
             hasNext={currentIndex >= 0 && currentIndex < segments.length - 1}
             showSpeaker={showSpeaker}
+            hasPlayableAudio={hasPlayableAudio}
+            audioPlayer={audioPlayer}
             textareaRef={textareaRef}
             onChangeText={(nextText) =>
               updateSegmentText(currentSegId, currentInitialText, nextText)
@@ -594,8 +646,8 @@ export function SegmentReviewPage() {
       )}
 
       {/* 底部快捷鍵提示列 */}
-      <footer className="h-8 shrink-0 bg-surface border-t border-border px-4 flex items-center justify-between text-ui-xs text-text-muted">
-        <div className="flex items-center gap-4">
+      <footer className="min-h-8 shrink-0 bg-surface border-t border-border px-4 py-1 flex items-center justify-between gap-3 flex-wrap text-ui-xs text-text-muted">
+        <div className="flex items-center gap-3.5 flex-wrap">
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
               J
@@ -610,6 +662,34 @@ export function SegmentReviewPage() {
               ⌘↵
             </kbd>
             <span>標記完成並下一段</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              Space
+            </kbd>
+            <span>/</span>
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              ⌥Space
+            </kbd>
+            <span>播／停</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              R
+            </kbd>
+            <span>重播</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              B
+            </kbd>
+            <span>-2s</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              L
+            </kbd>
+            <span>循環</span>
           </span>
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
@@ -652,6 +732,17 @@ export function SegmentReviewPage() {
         result={finalResult}
         onClose={() => setResultModalOpen(false)}
       />
+
+      {/* 整場逐段審閱共用單一受控音訊元素 */}
+      {hasPlayableAudio ? (
+        <audio
+          ref={audioPlayer.audioRef}
+          src={audioPlayer.audioSrc ?? undefined}
+          preload="metadata"
+          className="hidden"
+          {...audioPlayer.audioEventHandlers}
+        />
+      ) : null}
     </div>
   );
 }

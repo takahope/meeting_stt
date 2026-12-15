@@ -53,6 +53,12 @@ export const defaultHandlers = [
       makeJobSpeakerVoiceprints({ job_id: String(params.jobId) }),
     ),
   ),
+  http.post('/api/v1/jobs/:jobId/audio-token', ({ params }) =>
+    HttpResponse.json({
+      token: `mock-audio-token-${String(params.jobId)}`,
+      expires_in_sec: 600,
+    }),
+  ),
 ];
 
 export const server = setupServer(...defaultHandlers);
