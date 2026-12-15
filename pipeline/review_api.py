@@ -36,8 +36,10 @@ FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 creat
 區域名稱；字串化註記會讓 pydantic 找不到它們。
 """
 
+import contextlib
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -5406,6 +5408,26 @@ def create_app(
             raise ValueError(f"無效的 WAV 音訊檔：{wav_path}")
         return n_frames / float(sr)
 
+    def _extract_clean_clip_from_wav(
+        *,
+        job_id: str,
+        speaker_label: str,
+        wav_path: Path,
+        turns: list[Any],
+    ) -> Path:
+        """從 16 kHz mono WAV 擷取指定說話者之防重疊乾淨片段，快取至任務 speaker_clips 目錄。"""
+        from pipeline.voiceprint.clips import extract_clean_clip_for_speaker  # noqa: PLC0415
+
+        safe_job_id = _validate_vp_id_segment(job_id, "job_id")
+        safe_label = _validate_vp_id_segment(speaker_label, "speaker_label")
+        job_dir = (_effective_jobs_base() / safe_job_id).resolve()
+        clip_out = (job_dir / "speaker_clips" / f"{safe_label}.wav").resolve()
+        if not clip_out.is_relative_to(job_dir):
+            raise HTTPException(status_code=403, detail="說話者音訊路徑越界，拒絕存取")
+        clip_out.parent.mkdir(parents=True, exist_ok=True)
+        extract_clean_clip_for_speaker(wav_path, safe_label, turns, clip_out)
+        return clip_out
+
     def _resolve_job_preview_clip_path(
         job_id: str,
         speaker_label: str,
@@ -5516,8 +5538,10 @@ def create_app(
         body: ImportJobSampleRequest,
         _auth: None = Depends(_check_auth),
     ) -> UploadVoiceprintSampleResponse:
-        """從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫。"""
+        """從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫（無預切檔時按需防重疊擷取）。"""
+        from pipeline.audio import normalized_audio_wav  # noqa: PLC0415
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.voiceprint.clips import InsufficientCleanSpeechError  # noqa: PLC0415
 
         _validate_vp_id_segment(profile_id, "profile_id")
         _validate_vp_id_segment(body.job_id, "job_id")
@@ -5528,12 +5552,13 @@ def create_app(
         j_repo = open_job_repo(j_url)
         try:
             record = j_repo.get_job(body.job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{body.job_id}")
+            if record.get("job_status", "") in ("queued", "running"):
+                raise HTTPException(status_code=409, detail="任務仍在排隊或執行中，無法匯入樣本")
+            playable_audio_path = _resolve_playable_audio_path(record, j_repo)
         finally:
             _close_quietly(j_repo)
-        if record is None:
-            raise HTTPException(status_code=404, detail=f"任務不存在：{body.job_id}")
-        if record.get("job_status", "") in ("queued", "running"):
-            raise HTTPException(status_code=409, detail="任務仍在排隊或執行中，無法匯入樣本")
 
         req_params = _parse_json_dict(record.get("request_params"))
         if body.language is not None:
@@ -5549,11 +5574,42 @@ def create_app(
             preview_clip = _resolve_job_preview_clip_path(
                 body.job_id, body.speaker_label, vp_repo
             )
+            extracted_now = False
             if preview_clip is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"此任務未留存說話者 {body.speaker_label} 的乾淨語音片段，無法匯入",
-                )
+                if playable_audio_path is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"此任務未留存說話者 {body.speaker_label} 的乾淨語音片段"
+                            "且無可播放原始錄音，無法匯入"
+                        ),
+                    )
+                turns, valid_turn_speakers = _read_job_speaker_turns(record)
+                if not turns or body.speaker_label not in valid_turn_speakers:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"此任務缺乏說話者 {body.speaker_label} 的有效段落時間軸，"
+                            "無法擷取乾淨語音片段"
+                        ),
+                    )
+                with normalized_audio_wav(playable_audio_path) as tmp_wav:
+                    try:
+                        preview_clip = _extract_clean_clip_from_wav(
+                            job_id=body.job_id,
+                            speaker_label=body.speaker_label,
+                            wav_path=tmp_wav,
+                            turns=turns,
+                        )
+                    except InsufficientCleanSpeechError as exc:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"說話者 {body.speaker_label} 因乾淨單人語音不足（{exc}），"
+                                "無法匯入聲紋庫"
+                            ),
+                        ) from exc
+                extracted_now = True
 
             created_sample, duration_sec, model_name = _enroll_wav_clip_to_profile(
                 vp_repo,
@@ -5564,6 +5620,35 @@ def create_app(
                 source_job_id=body.job_id,
                 source_speaker_label=body.speaker_label,
             )
+
+            if extracted_now:
+                existing_jsv = vp_repo.get_job_speaker_voiceprint(
+                    body.job_id, body.speaker_label
+                )
+                if existing_jsv is not None:
+                    vp_repo.upsert_job_speaker_voiceprint(
+                        job_id=body.job_id,
+                        speaker_label=body.speaker_label,
+                        status=existing_jsv.status,
+                        matched_profile_id=existing_jsv.matched_profile_id,
+                        score=existing_jsv.score,
+                        margin=existing_jsv.margin,
+                        embedding_model=existing_jsv.embedding_model,
+                        candidates=existing_jsv.candidates,
+                        preview_clip_path=str(preview_clip),
+                        confirmed_to_voiceprint=bool(existing_jsv.confirmed_to_voiceprint),
+                        native_model=existing_jsv.native_model,
+                        native_vector=existing_jsv.native_vector,
+                    )
+                else:
+                    vp_repo.upsert_job_speaker_voiceprint(
+                        job_id=body.job_id,
+                        speaker_label=body.speaker_label,
+                        status="unprocessed",
+                        preview_clip_path=str(preview_clip),
+                        confirmed_to_voiceprint=False,
+                    )
+
             refreshed = vp_repo.get_profile(profile_id)
             assert refreshed is not None
             return UploadVoiceprintSampleResponse(
@@ -6408,6 +6493,14 @@ def create_app(
         "unprocessed": "尚未執行聲紋比對",
     }
 
+    class SpeakerPreviewSegmentOut(BaseModel):
+        """單一說話者代表性試聽段落摘要模型。"""
+
+        segment_id: int
+        start: float
+        end: float
+        text: str
+
     class JobSpeakerVoiceprintOut(BaseModel):
         """單場任務中單一說話者標籤之聲紋狀態模型。"""
 
@@ -6422,6 +6515,8 @@ def create_app(
         reason: str
         candidates: list[VoiceprintCandidateOut] = Field(default_factory=list)
         has_preview_clip: bool = False
+        preview_segments: list[SpeakerPreviewSegmentOut] = Field(default_factory=list)
+        can_enroll_voiceprint: bool = False
         confirmed_to_voiceprint: bool = False
 
     class JobSpeakersVoiceprintsResponse(BaseModel):
@@ -6429,6 +6524,7 @@ def create_app(
 
         job_id: str
         diarization_enabled: bool = True
+        has_playable_audio: bool = False
         speakers: list[JobSpeakerVoiceprintOut] = Field(default_factory=list)
 
     class ConfirmJobSpeakerItem(BaseModel):
@@ -6462,7 +6558,10 @@ def create_app(
         job_id: str,
         record: dict[str, Any],
         vp_repo: Any,
-    ) -> tuple[bool, list[JobSpeakerVoiceprintOut]]:
+        *,
+        j_repo: Any | None = None,
+    ) -> tuple[bool, bool, list[JobSpeakerVoiceprintOut]]:
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
         from pipeline.raw_asr import read_raw_asr, RawAsrValidationError  # noqa: PLC0415
         from pipeline.speakers import parse_display_names  # noqa: PLC0415
 
@@ -6473,16 +6572,35 @@ def create_app(
         if resolved_raw_asr is not None:
             try:
                 raw_data = read_raw_asr(resolved_raw_asr)
-                valid_labels = {seg.speaker for seg in raw_data.segments if seg.speaker}
+                valid_labels = {
+                    seg.speaker.strip()
+                    for seg in raw_data.segments
+                    if seg.speaker and seg.speaker.strip()
+                }
             except (RawAsrValidationError, Exception):
                 pass
+
+        if j_repo is not None:
+            has_playable_audio = _resolve_playable_audio_path(record, j_repo) is not None
+        else:
+            tmp_j_repo = open_job_repo(_effective_jobs_db_url(_resolve_config()))
+            try:
+                has_playable_audio = _resolve_playable_audio_path(record, tmp_j_repo) is not None
+            finally:
+                _close_quietly(tmp_j_repo)
 
         diar_enabled = not (
             req_params.get("diarization") == "none"
             or (raw_data is not None and raw_data.diarization_backend == "none")
         )
         if not diar_enabled:
-            return False, []
+            return False, has_playable_audio, []
+
+        preview_by_speaker, speakers_with_valid_segments = (
+            _select_representative_preview_segments(raw_data, record)
+            if raw_data is not None
+            else ({}, set())
+        )
 
         display_names: dict[str, str] = {}
         if req_params.get("speakers"):
@@ -6501,6 +6619,13 @@ def create_app(
         for lbl in all_labels:
             row = vp_rows.get(lbl)
             preview_ok = _resolve_job_preview_clip_path(job_id, lbl, vp_repo) is not None
+            seg_outs = [
+                SpeakerPreviewSegmentOut(**seg_item)
+                for seg_item in preview_by_speaker.get(lbl, [])
+            ]
+            can_enroll = bool(
+                preview_ok or (has_playable_audio and lbl in speakers_with_valid_segments)
+            )
             if row is not None:
                 cands = [
                     VoiceprintCandidateOut(
@@ -6534,6 +6659,8 @@ def create_app(
                         reason=_VOICEPRINT_STATUS_REASONS.get(status_val, status_val),
                         candidates=cands,
                         has_preview_clip=preview_ok,
+                        preview_segments=seg_outs,
+                        can_enroll_voiceprint=can_enroll,
                         confirmed_to_voiceprint=bool(row.confirmed_to_voiceprint),
                     )
                 )
@@ -6546,10 +6673,12 @@ def create_app(
                         status=status_val,
                         reason=_VOICEPRINT_STATUS_REASONS[status_val],
                         has_preview_clip=preview_ok,
+                        preview_segments=seg_outs,
+                        can_enroll_voiceprint=can_enroll,
                         confirmed_to_voiceprint=False,
                     )
                 )
-        return True, items
+        return True, has_playable_audio, items
 
     @app.get(
         "/api/v1/jobs/{job_id}/speakers/voiceprints",
@@ -6568,19 +6697,22 @@ def create_app(
         j_repo = open_job_repo(_effective_jobs_db_url(cfg))
         try:
             record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+            vp_repo = _open_voiceprint_repo()
+            try:
+                diar_enabled, has_playable_audio, items = _build_job_speaker_voiceprints_list(
+                    job_id, record, vp_repo, j_repo=j_repo
+                )
+            finally:
+                _close_quietly(vp_repo)
         finally:
             _close_quietly(j_repo)
-        if record is None:
-            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
-
-        vp_repo = _open_voiceprint_repo()
-        try:
-            diar_enabled, items = _build_job_speaker_voiceprints_list(job_id, record, vp_repo)
-        finally:
-            _close_quietly(vp_repo)
         return JobSpeakersVoiceprintsResponse(
             job_id=job_id,
             diarization_enabled=diar_enabled,
+            has_playable_audio=has_playable_audio,
             speakers=items,
         )
 
@@ -6645,7 +6777,9 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> ConfirmJobSpeakersResponse:
         """人工確認任務說話者映射、原子重匯出逐字稿／SRT／DOCX 並依勾選將乾淨片段入庫更新聲紋。"""
+        from pipeline.audio import normalized_audio_wav  # noqa: PLC0415
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+        from pipeline.voiceprint.clips import InsufficientCleanSpeechError  # noqa: PLC0415
         from pipeline.voiceprint.repo import _validate_display_name  # noqa: PLC0415
 
         _validate_vp_id_segment(job_id, "job_id")
@@ -6655,6 +6789,7 @@ def create_app(
             lbl = item.speaker_label.strip()
             if not lbl:
                 raise HTTPException(status_code=400, detail="speaker_label 不可為空")
+            _validate_vp_id_segment(lbl, "speaker_label")
             if lbl in seen_labels:
                 raise HTTPException(status_code=400, detail=f"說話者標籤重複：{lbl}")
             seen_labels.add(lbl)
@@ -6664,19 +6799,28 @@ def create_app(
         j_repo = open_job_repo(j_url)
         try:
             record = j_repo.get_job(job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+            if record.get("job_status", "") in ("queued", "running"):
+                raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法確認說話者")
+            playable_audio_path = _resolve_playable_audio_path(record, j_repo)
         finally:
             _close_quietly(j_repo)
-        if record is None:
-            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
-        if record.get("job_status", "") in ("queued", "running"):
-            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法確認說話者")
 
         req_params_parsed = _parse_json_dict(record.get("request_params"))
         default_lang = _normalize_job_sample_language(req_params_parsed.get("language"), strict=False)
 
+        turns_cache: tuple[list[Any], set[str]] | None = None
+
+        def _get_turns() -> tuple[list[Any], set[str]]:
+            nonlocal turns_cache
+            if turns_cache is None:
+                turns_cache = _read_job_speaker_turns(record)
+            return turns_cache
+
         vp_repo = _open_voiceprint_repo()
         try:
-            # 1. 前置驗證所有項目（profile 存在性、新建名稱合法性、語言與預覽片段存在性）
+            # 1. 前置驗證所有項目（profile 存在性、新建名稱合法性、語言與預覽片段／按需擷取資格）
             resolved_plan: list[dict[str, Any]] = []
             speaker_updates: dict[str, str] = {}
 
@@ -6715,10 +6859,17 @@ def create_app(
 
                 preview_clip = _resolve_job_preview_clip_path(job_id, lbl, vp_repo)
                 if item.add_to_voiceprint and preview_clip is None:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"說話者 {lbl} 未留存乾淨預覽片段，無法加入聲紋庫",
-                    )
+                    if playable_audio_path is None:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"說話者 {lbl} 未留存乾淨預覽片段且任務無可播放原始錄音，無法加入聲紋庫",
+                        )
+                    _, valid_turn_labels = _get_turns()
+                    if lbl not in valid_turn_labels:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"說話者 {lbl} 未留存乾淨預覽片段且缺乏段落時間軸，無法加入聲紋庫",
+                        )
 
                 sample_lang = (
                     _normalize_job_sample_language(item.language, strict=True)
@@ -6753,67 +6904,100 @@ def create_app(
                 job_id, speaker_updates, allow_duplicate_names=True
             )
 
-            # 3. 依計畫就地新建 Profile、寫入樣本＋向量＋重算原型、更新任務聲紋狀態
+            # 3. 依計畫就地新建 Profile、按需防重疊擷取並寫入樣本＋向量＋重算原型、更新任務聲紋狀態
             created_profiles: list[VoiceprintProfileOut] = []
             created_by_name: dict[str, Any] = {}
             enrolled_sample_ids: list[str] = []
 
-            for entry in resolved_plan:
-                lbl = entry["label"]
-                target_pid = entry["profile_id"]
-                if target_pid is None and entry["new_profile_name"] is not None:
-                    np_name = entry["new_profile_name"]
-                    if np_name in created_by_name:
-                        target_pid = created_by_name[np_name].profile_id
-                    else:
-                        new_prof = vp_repo.create_profile(np_name, entry["new_profile_notes"])
-                        created_by_name[np_name] = new_prof
-                        created_profiles.append(_vp_profile_to_out(new_prof))
-                        target_pid = new_prof.profile_id
+            needs_on_demand = any(
+                entry["add_to_voiceprint"] and entry["preview_clip"] is None
+                for entry in resolved_plan
+            )
+            turns_for_extract: list[Any] = _get_turns()[0] if needs_on_demand else []
+            wav_ctx = (
+                normalized_audio_wav(playable_audio_path)
+                if needs_on_demand and playable_audio_path is not None
+                else contextlib.nullcontext(None)
+            )
 
-                existing_jsv = vp_repo.get_job_speaker_voiceprint(job_id, lbl)
-                enrolled_now = False
-                if entry["add_to_voiceprint"] and target_pid is not None:
-                    created_sample, _, _ = _enroll_wav_clip_to_profile(
-                        vp_repo,
-                        profile_id=target_pid,
-                        source_wav=entry["preview_clip"],
-                        source_type="job_confirmed",
-                        language=entry["language"],
-                        source_job_id=job_id,
-                        source_speaker_label=lbl,
+            with wav_ctx as shared_wav:
+                for entry in resolved_plan:
+                    lbl = entry["label"]
+                    target_pid = entry["profile_id"]
+                    if target_pid is None and entry["new_profile_name"] is not None:
+                        np_name = entry["new_profile_name"]
+                        if np_name in created_by_name:
+                            target_pid = created_by_name[np_name].profile_id
+                        else:
+                            new_prof = vp_repo.create_profile(np_name, entry["new_profile_notes"])
+                            created_by_name[np_name] = new_prof
+                            created_profiles.append(_vp_profile_to_out(new_prof))
+                            target_pid = new_prof.profile_id
+
+                    existing_jsv = vp_repo.get_job_speaker_voiceprint(job_id, lbl)
+                    enrolled_now = False
+                    clip_for_enroll: Path | None = entry["preview_clip"]
+
+                    if entry["add_to_voiceprint"] and target_pid is not None:
+                        if clip_for_enroll is None:
+                            assert shared_wav is not None
+                            try:
+                                clip_for_enroll = _extract_clean_clip_from_wav(
+                                    job_id=job_id,
+                                    speaker_label=lbl,
+                                    wav_path=shared_wav,
+                                    turns=turns_for_extract,
+                                )
+                                entry["preview_clip"] = clip_for_enroll
+                            except InsufficientCleanSpeechError as exc:
+                                warnings_list.append(
+                                    f"說話者 {lbl} 因乾淨單人語音不足（{exc}），未能加入聲紋庫"
+                                )
+                                clip_for_enroll = None
+
+                        if clip_for_enroll is not None:
+                            created_sample, _, _ = _enroll_wav_clip_to_profile(
+                                vp_repo,
+                                profile_id=target_pid,
+                                source_wav=clip_for_enroll,
+                                source_type="job_confirmed",
+                                language=entry["language"],
+                                source_job_id=job_id,
+                                source_speaker_label=lbl,
+                            )
+                            enrolled_sample_ids.append(created_sample.sample_id)
+                            enrolled_now = True
+
+                    vp_repo.upsert_job_speaker_voiceprint(
+                        job_id=job_id,
+                        speaker_label=lbl,
+                        status="human_confirmed",
+                        matched_profile_id=target_pid,
+                        score=existing_jsv.score if existing_jsv else None,
+                        margin=existing_jsv.margin if existing_jsv else None,
+                        embedding_model=existing_jsv.embedding_model if existing_jsv else None,
+                        candidates=existing_jsv.candidates if existing_jsv else [],
+                        preview_clip_path=(
+                            str(entry["preview_clip"])
+                            if entry["preview_clip"] is not None
+                            else (existing_jsv.preview_clip_path if existing_jsv else None)
+                        ),
+                        confirmed_to_voiceprint=bool(
+                            (existing_jsv.confirmed_to_voiceprint if existing_jsv else False)
+                            or enrolled_now
+                        ),
+                        native_model=existing_jsv.native_model if existing_jsv else None,
+                        native_vector=existing_jsv.native_vector if existing_jsv else None,
                     )
-                    enrolled_sample_ids.append(created_sample.sample_id)
-                    enrolled_now = True
-
-                vp_repo.upsert_job_speaker_voiceprint(
-                    job_id=job_id,
-                    speaker_label=lbl,
-                    status="human_confirmed",
-                    matched_profile_id=target_pid,
-                    score=existing_jsv.score if existing_jsv else None,
-                    margin=existing_jsv.margin if existing_jsv else None,
-                    embedding_model=existing_jsv.embedding_model if existing_jsv else None,
-                    candidates=existing_jsv.candidates if existing_jsv else [],
-                    preview_clip_path=(
-                        str(entry["preview_clip"])
-                        if entry["preview_clip"] is not None
-                        else (existing_jsv.preview_clip_path if existing_jsv else None)
-                    ),
-                    confirmed_to_voiceprint=bool(
-                        (existing_jsv.confirmed_to_voiceprint if existing_jsv else False)
-                        or enrolled_now
-                    ),
-                    native_model=existing_jsv.native_model if existing_jsv else None,
-                    native_vector=existing_jsv.native_vector if existing_jsv else None,
-                )
 
             j_repo2 = open_job_repo(j_url)
             try:
                 updated_record = j_repo2.get_job(job_id) or record
+                _, _, vp_items = _build_job_speaker_voiceprints_list(
+                    job_id, updated_record, vp_repo, j_repo=j_repo2
+                )
             finally:
                 _close_quietly(j_repo2)
-            _, vp_items = _build_job_speaker_voiceprints_list(job_id, updated_record, vp_repo)
 
             return ConfirmJobSpeakersResponse(
                 job_id=job_id,
@@ -7522,6 +7706,276 @@ def _find_latest_summary(base_dir: Path, stem: str, ext: str) -> Path | None:
             best_idx = idx
             best_path = entry
     return best_path
+
+
+def _normalize_preview_text(raw_text: str | None, max_len: int = 80) -> str:
+    """壓縮換行與連續空白為單行，並截短至 ``max_len`` 字元以內（超出加 ``…``）。"""
+    if not raw_text:
+        return ""
+    collapsed = re.sub(r"\s+", " ", raw_text).strip()
+    if not collapsed:
+        return ""
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 1].rstrip() + "…"
+
+
+def _compute_interval_overlap_ratio(
+    start: float,
+    end: float,
+    other_intervals: list[tuple[float, float]],
+) -> float:
+    """計算指定時間區間與其他說話者時間區間之聯集重疊比例（0.0–1.0）。"""
+    duration = end - start
+    if duration <= 0.0 or not other_intervals:
+        return 0.0
+    clipped: list[tuple[float, float]] = []
+    for os_start, os_end in other_intervals:
+        if os_end <= start or os_start >= end:
+            continue
+        clipped.append((max(start, os_start), min(end, os_end)))
+    if not clipped:
+        return 0.0
+    clipped.sort()
+    merged_start, merged_end = clipped[0]
+    overlap_sec = 0.0
+    for cs, ce in clipped[1:]:
+        if cs <= merged_end:
+            merged_end = max(merged_end, ce)
+        else:
+            overlap_sec += merged_end - merged_start
+            merged_start, merged_end = cs, ce
+    overlap_sec += merged_end - merged_start
+    return min(1.0, max(0.0, overlap_sec / duration))
+
+
+def _resolve_segment_preview_text(
+    seg: Any,
+    *,
+    timing_engine: str,
+    final_texts: dict[str, str],
+    human_texts: dict[str, str],
+    llm_texts: dict[str, str],
+) -> str:
+    """依「定稿文字 → LLM 校正文字 → timing_engine 原文 → 首個非空引擎原文」取得單行摘要。"""
+    sid = str(seg.segment_id)
+    for mapping in (final_texts, human_texts, llm_texts):
+        candidate = _normalize_preview_text(mapping.get(sid))
+        if candidate:
+            return candidate
+
+    results = getattr(seg, "results", {}) or {}
+    if timing_engine and timing_engine in results:
+        res = results[timing_engine]
+        if res is not None and not getattr(res, "error", None):
+            candidate = _normalize_preview_text(getattr(res, "text", None))
+            if candidate:
+                return candidate
+
+    for res in results.values():
+        if res is not None and not getattr(res, "error", None):
+            candidate = _normalize_preview_text(getattr(res, "text", None))
+            if candidate:
+                return candidate
+
+    return ""
+
+
+def _pick_dispersed_from_pool(
+    pool: list[dict[str, Any]],
+    count: int,
+) -> list[dict[str, Any]]:
+    """從同一品質層級的候選段落中兼顧時序分散與品質分數挑選最多 ``count`` 筆。"""
+    if len(pool) <= count or count <= 0:
+        return list(pool[:count])
+
+    by_time = sorted(pool, key=lambda item: (item["start"], item["segment_id"]))
+    min_start = by_time[0]["start"]
+    max_start = by_time[-1]["start"]
+    if max_start <= min_start:
+        return sorted(pool, key=lambda item: item["quality_key"])[:count]
+
+    buckets: list[list[dict[str, Any]]] = [[] for _ in range(count)]
+    span = max_start - min_start
+    for item in by_time:
+        idx = min(count - 1, int(((item["start"] - min_start) / span) * count))
+        buckets[idx].append(item)
+
+    chosen: list[dict[str, Any]] = []
+    chosen_ids: set[int] = set()
+    for bucket in buckets:
+        if not bucket:
+            continue
+        best = min(bucket, key=lambda item: item["quality_key"])
+        chosen.append(best)
+        chosen_ids.add(best["segment_id"])
+
+    if len(chosen) < count:
+        remaining = [
+            item
+            for item in sorted(pool, key=lambda item: item["quality_key"])
+            if item["segment_id"] not in chosen_ids
+        ]
+        chosen.extend(remaining[: count - len(chosen)])
+
+    return chosen
+
+
+def _select_representative_preview_segments(
+    raw_data: Any,
+    record: dict[str, Any],
+    *,
+    max_segments: int = 5,
+) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    """從 ``raw_asr`` 挑選每位說話者最多 5 段具代表性且低重疊的試聽段落。
+
+    回傳 ``(speaker_label -> [segment_dict, ...], speakers_with_valid_segments)``。
+    """
+    if raw_data is None:
+        return {}, set()
+
+    req_params_raw = record.get("request_params")
+    req_params: dict[str, Any] = {}
+    if isinstance(req_params_raw, str) and req_params_raw.strip():
+        try:
+            parsed = json.loads(req_params_raw)
+            if isinstance(parsed, dict):
+                req_params = parsed
+        except Exception:
+            pass
+    elif isinstance(req_params_raw, dict):
+        req_params = req_params_raw
+    timing_engine = str(req_params.get("timing_engine") or "cohere")
+
+    final_texts = _parse_llm_corrected_segments(record.get("final_transcript_text"))
+    human_texts = _parse_llm_corrected_segments(record.get("human_final_text"))
+    llm_texts = _parse_llm_corrected_segments(record.get("llm_corrected_text"))
+
+    segs_by_speaker: dict[str, list[Any]] = {}
+    intervals_by_speaker: dict[str, list[tuple[float, float]]] = {}
+    for seg in getattr(raw_data, "segments", []):
+        speaker = (getattr(seg, "speaker", None) or "").strip()
+        start_val = getattr(seg, "start", None)
+        end_val = getattr(seg, "end", None)
+        if not speaker or start_val is None or end_val is None:
+            continue
+        s_f = float(start_val)
+        e_f = float(end_val)
+        if not (math.isfinite(s_f) and math.isfinite(e_f) and e_f > s_f):
+            continue
+        segs_by_speaker.setdefault(speaker, []).append(seg)
+        intervals_by_speaker.setdefault(speaker, []).append((s_f, e_f))
+
+    valid_speakers = set(segs_by_speaker.keys())
+    selected_by_speaker: dict[str, list[dict[str, Any]]] = {}
+
+    for speaker, segs in segs_by_speaker.items():
+        other_intervals = [
+            iv
+            for other_lbl, ivs in intervals_by_speaker.items()
+            if other_lbl != speaker
+            for iv in ivs
+        ]
+
+        candidates: list[dict[str, Any]] = []
+        for seg in segs:
+            s_f = float(seg.start)
+            e_f = float(seg.end)
+            duration = e_f - s_f
+            overlap_ratio = _compute_interval_overlap_ratio(s_f, e_f, other_intervals)
+            clean_duration = duration * (1.0 - overlap_ratio)
+            text_val = _resolve_segment_preview_text(
+                seg,
+                timing_engine=timing_engine,
+                final_texts=final_texts,
+                human_texts=human_texts,
+                llm_texts=llm_texts,
+            )
+
+            if overlap_ratio <= 1e-6 and 2.5 <= duration <= 15.0:
+                tier = 0
+            elif overlap_ratio <= 1e-6 and duration > 15.0:
+                tier = 1
+            elif overlap_ratio <= 0.20 and clean_duration >= 2.5:
+                tier = 2
+            elif overlap_ratio < 0.85:
+                tier = 3
+            else:
+                tier = 4
+
+            quality_key = (
+                tier,
+                0 if text_val else 1,
+                round(overlap_ratio, 4),
+                -min(clean_duration, 15.0),
+                -clean_duration,
+                s_f,
+                int(seg.segment_id),
+            )
+            candidates.append(
+                {
+                    "segment_id": int(seg.segment_id),
+                    "start": s_f,
+                    "end": e_f,
+                    "text": text_val,
+                    "tier": tier,
+                    "quality_key": quality_key,
+                }
+            )
+
+        if len(candidates) <= max_segments:
+            picked = list(candidates)
+        else:
+            picked = []
+            for tier_id in range(5):
+                need = max_segments - len(picked)
+                if need <= 0:
+                    break
+                tier_pool = [c for c in candidates if c["tier"] == tier_id]
+                if not tier_pool:
+                    continue
+                picked.extend(_pick_dispersed_from_pool(tier_pool, need))
+
+        picked.sort(key=lambda item: (item["start"], item["segment_id"]))
+        selected_by_speaker[speaker] = [
+            {
+                "segment_id": item["segment_id"],
+                "start": item["start"],
+                "end": item["end"],
+                "text": item["text"],
+            }
+            for item in picked[:max_segments]
+        ]
+
+    return selected_by_speaker, valid_speakers
+
+
+def _read_job_speaker_turns(record: dict[str, Any]) -> tuple[list[Any], set[str]]:
+    """從任務 ``raw_asr.json`` 讀取全場有效說話區間（供防重疊乾淨片段擷取使用）。"""
+    from pipeline.models import SpeakerTurn  # noqa: PLC0415
+    from pipeline.raw_asr import RawAsrValidationError, read_raw_asr  # noqa: PLC0415
+
+    resolved_raw_asr = _resolve_job_raw_asr_path(record)
+    if resolved_raw_asr is None:
+        return [], set()
+    try:
+        raw_data = read_raw_asr(resolved_raw_asr)
+    except (RawAsrValidationError, Exception):
+        return [], set()
+
+    turns: list[SpeakerTurn] = []
+    valid_speakers: set[str] = set()
+    for seg in raw_data.segments:
+        speaker = (seg.speaker or "").strip()
+        if not speaker:
+            continue
+        s_f = float(seg.start)
+        e_f = float(seg.end)
+        if not (math.isfinite(s_f) and math.isfinite(e_f) and e_f > s_f):
+            continue
+        turns.append(SpeakerTurn(speaker=speaker, start=s_f, end=e_f))
+        valid_speakers.add(speaker)
+    return turns, valid_speakers
 
 
 def _resolve_job_raw_asr_path(record: dict[str, Any]) -> Path | None:

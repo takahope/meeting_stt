@@ -100,6 +100,7 @@ beforeEach(() => {
       HttpResponse.json({
         job_id: String(params.jobId),
         diarization_enabled: true,
+        has_playable_audio: false,
         speakers: [],
       } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
     ),
@@ -3475,6 +3476,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           HttpResponse.json({
             job_id: 'job-vp-1',
             diarization_enabled: true,
+            has_playable_audio: false,
             speakers: [
               {
                 speaker_label: 'SPEAKER_00',
@@ -3495,6 +3497,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                   },
                 ],
                 has_preview_clip: true,
+                can_enroll_voiceprint: true,
                 confirmed_to_voiceprint: false,
               },
               {
@@ -3516,6 +3519,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                   },
                 ],
                 has_preview_clip: false,
+                can_enroll_voiceprint: false,
                 confirmed_to_voiceprint: false,
               },
               {
@@ -3530,6 +3534,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                 reason: '候選差距過小',
                 candidates: [],
                 has_preview_clip: true,
+                can_enroll_voiceprint: true,
                 confirmed_to_voiceprint: false,
               },
             ],
@@ -3643,6 +3648,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           HttpResponse.json({
             job_id: 'job-vp-ops',
             diarization_enabled: true,
+            has_playable_audio: false,
             speakers: [
               {
                 speaker_label: 'SPEAKER_00',
@@ -3663,6 +3669,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                   },
                 ],
                 has_preview_clip: true,
+                can_enroll_voiceprint: true,
                 confirmed_to_voiceprint: false,
               },
               {
@@ -3677,6 +3684,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                 reason: '人工已確認',
                 candidates: [],
                 has_preview_clip: false,
+                can_enroll_voiceprint: false,
                 confirmed_to_voiceprint: false,
               },
               {
@@ -3691,6 +3699,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                 reason: '尚無聲紋人物',
                 candidates: [],
                 has_preview_clip: true,
+                can_enroll_voiceprint: true,
                 confirmed_to_voiceprint: false,
               },
             ],
@@ -3802,6 +3811,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
             },
           ],
           has_preview_clip: true,
+          can_enroll_voiceprint: true,
           confirmed_to_voiceprint: confirmed,
         },
         {
@@ -3816,6 +3826,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           reason: confirmed ? '人工已確認' : '尚無聲紋人物',
           candidates: [],
           has_preview_clip: true,
+          can_enroll_voiceprint: true,
           confirmed_to_voiceprint: confirmed,
         },
         {
@@ -3830,6 +3841,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           reason: confirmed ? '人工已確認' : '尚未執行聲紋比對',
           candidates: [],
           has_preview_clip: true,
+          can_enroll_voiceprint: true,
           confirmed_to_voiceprint: false,
         },
         {
@@ -3844,6 +3856,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           reason: confirmed ? '人工已確認' : '尚未執行聲紋比對',
           candidates: [],
           has_preview_clip: false,
+          can_enroll_voiceprint: false,
           confirmed_to_voiceprint: false,
         },
       ];
@@ -3895,6 +3908,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           HttpResponse.json({
             job_id: 'job-vp-confirm',
             diarization_enabled: true,
+            has_playable_audio: false,
             speakers: buildVoiceprints(),
           } satisfies Schemas['JobSpeakersVoiceprintsResponse']),
         ),
@@ -4049,6 +4063,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           HttpResponse.json({
             job_id: 'job-vp-err',
             diarization_enabled: true,
+            has_playable_audio: false,
             speakers: [
               {
                 speaker_label: 'SPEAKER_00',
@@ -4057,6 +4072,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                 reason: '尚無聲紋人物',
                 candidates: [],
                 has_preview_clip: true,
+                can_enroll_voiceprint: true,
                 confirmed_to_voiceprint: false,
               },
             ],
@@ -4111,6 +4127,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           HttpResponse.json({
             job_id: 'job-vp-auth',
             diarization_enabled: true,
+            has_playable_audio: false,
             speakers: [
               {
                 speaker_label: 'SPEAKER_00',
@@ -4119,6 +4136,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                 reason: '尚無聲紋人物',
                 candidates: [],
                 has_preview_clip: true,
+                can_enroll_voiceprint: true,
                 confirmed_to_voiceprint: false,
               },
             ],
