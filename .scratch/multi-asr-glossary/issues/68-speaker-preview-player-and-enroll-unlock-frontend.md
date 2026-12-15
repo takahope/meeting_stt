@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 67
 
@@ -34,3 +34,7 @@
 - 新增 `web/src/components/voiceprints/SpeakerPreviewPlayer.tsx`：共用精簡單行試聽列元件，依 `preview_segments` + `hasPlayableAudio`、`has_preview_clip` 切換代表段落試聽、`<AuthorizedAudio>` 乾淨入庫片段預覽（「聽乾淨入庫片段」／「切回代表段落」）與無音訊提示，支援「下一段 (1/N)」循環切換與行內錯誤重試鈕。
 - 更新 `web/src/components/jobs/JobSpeakersVoiceprintPanel.tsx`、`web/src/components/voiceprints/ProfileDetailPanel.tsx`、`web/src/test/factories.ts`、`web/src/pages/studio/__tests__/jobs-and-dashboard.test.tsx` 與 `web/src/pages/studio/__tests__/voiceprints.test.tsx`。
 - 驗證結果：`npm --prefix web test` 10 個測試檔共 144 項測試全數通過；`npm --prefix web run build`（`tsc --noEmit && vite build`）建置通過。
+- 雙軸審查修正與全量結案驗證（整合分支 `feat/speaker-preview-and-enroll`，commit `882ffc9`）：
+  - 依雙軸審查修正跨模式雙向播放互斥（「聽乾淨入庫片段」`<AuthorizedAudio>` 與代表段落互停）、聲紋庫歷史匯入切換說話者立即暫停前一位音訊、無錄音無片段提示文案對齊「此任務無可播放原始錄音且無可用預覽片段」，並抽出共用 `web/src/components/audio/audioUtils.ts` 與 `AudioSeekSlider.tsx` 消除重複程式碼，補齊回歸測試。
+  - `.venv/bin/pytest -m "not mac" -q` → **1294 passed, 17 skipped, 6 deselected**（`0 failed`）。
+  - `npm --prefix web test` → **10 test files / 146 tests passed**；`npm --prefix web run build` → 通過。

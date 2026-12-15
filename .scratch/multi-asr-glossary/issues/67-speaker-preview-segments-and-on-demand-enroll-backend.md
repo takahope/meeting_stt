@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** —
 
@@ -38,3 +38,8 @@
 - 於 `pipeline/review_api.py` 新增模組層級代表段落挑選與摘要正規化 helper（`_normalize_preview_text`、`_compute_interval_overlap_ratio`、`_resolve_segment_preview_text`、`_pick_dispersed_from_pool`、`_select_representative_preview_segments`、`_read_job_speaker_turns`），以及應用內共用按需擷取 helper `_extract_clean_clip_from_wav`。
 - 文字摘要依序優先採用任務 `final_transcript_text`／`human_final_text`（JSON 段落字典）→ `llm_corrected_text` → `timing_engine` 原文 → 首個非空引擎原文，壓縮空白換行並截短至 80 字元以內（含 `…`）。
 - 同步更新 `docs/api/openapi.json`、`web/src/api/schema.d.ts`、`web/src/test/factories.ts` 與 `web/src/pages/studio/__tests__/jobs-and-dashboard.test.tsx` 內嵌型別檢查 mock，確保 `tsc --noEmit`、`schema-sync.test.ts`、全量前端測試與建置皆通過。
+- 雙軸審查修正與全量結案驗證（整合分支 `feat/speaker-preview-and-enroll`，commit `882ffc9`）：
+  - 依雙軸審查將 `_parse_json_dict` 提昇至模組層級共用，並於 `_compute_interval_overlap_ratio` 復用 `pipeline.voiceprint.clips._merge_intervals` 消除重複程式碼。
+  - `.venv/bin/pytest -m "not mac" -q` → **1294 passed, 17 skipped, 6 deselected**（`0 failed`）。
+  - `npm --prefix web test` → **10 test files / 146 tests passed**；`npm --prefix web run build` → 通過。
+  - 本機三筆真實任務（`8db02d3c`、`f668004a`、`85642559`）實測 `GET /speakers/voiceprints` 皆回傳 `has_playable_audio=True`、8 位說話者各有 5 段 `preview_segments` 且 `can_enroll_voiceprint=True`。
