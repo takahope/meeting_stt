@@ -204,8 +204,8 @@ export function SegmentListPanel({
                     type="button"
                     aria-label={
                       isRowPlaying
-                        ? `暫停第 ${seg.segment_id} 段錄音`
-                        : `播放第 ${seg.segment_id} 段錄音`
+                        ? `暫停第 #${seg.segment_id} 段錄音`
+                        : `播放第 #${seg.segment_id} 段錄音`
                     }
                     aria-pressed={isRowPlaying}
                     data-playing={isRowPlaying ? 'true' : undefined}

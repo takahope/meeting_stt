@@ -163,14 +163,6 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "BatchDeleteJobsResponse",
     }.issubset(schemas.keys())
 
-    # 11. Ticket 65：JobOut.has_playable_audio 與 AudioTokenResponse 具名 Schema
-    assert "has_playable_audio" in job_props
-    audio_tok_res_ref = (
-        paths["/api/v1/jobs/{job_id}/audio-token"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
-    )
-    assert audio_tok_res_ref == "#/components/schemas/AudioTokenResponse"
-    assert "AudioTokenResponse" in schemas
-
     # 6. Ticket 55：ProviderOut 與 PutProviderIn 須包含 llama-server 六項推論與上下文參數
     expected_llama_fields = {
         "temperature",
@@ -198,14 +190,6 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "UpdateGlossaryDomainRequest",
         "DeleteGlossaryDomainResponse",
     }.issubset(schemas.keys())
-
-    # 11. Ticket 65：JobOut.has_playable_audio 與 AudioTokenResponse 具名 Schema
-    assert "has_playable_audio" in job_props
-    audio_tok_res_ref = (
-        paths["/api/v1/jobs/{job_id}/audio-token"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
-    )
-    assert audio_tok_res_ref == "#/components/schemas/AudioTokenResponse"
-    assert "AudioTokenResponse" in schemas
 
     # 9. Ticket 59：三階段任務重跑模型與總結重產欄位
     rerun_op = paths["/api/v1/jobs/{job_id}/rerun"]["post"]

@@ -8,7 +8,7 @@ export const PLAYBACK_RATE_STORAGE_KEY = 'review-audio-playback-rate';
 export const AUTOPLAY_NEXT_STORAGE_KEY = 'review-audio-autoplay-on-next';
 
 const BUFFER_SECONDS = 0.25;
-const END_THRESHOLD_SECONDS = 0.02;
+const END_THRESHOLD_SECONDS = 0.05;
 
 export interface SegmentClipWindow {
   clipStart: number;
@@ -35,46 +35,43 @@ export function computeSegmentClipWindow(
   return { clipStart, clipEnd };
 }
 
-function loadStoredPlaybackRate(): PlaybackRate {
-  if (typeof window === 'undefined') return 1;
+function readStorageString(key: string): string | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY);
-    if (!raw) return 1;
-    const parsed = Number(raw);
-    if ((PLAYBACK_RATES as readonly number[]).includes(parsed)) {
-      return parsed as PlaybackRate;
-    }
+    return window.localStorage.getItem(key);
   } catch {
-    // 忽略儲存區讀取錯誤
+    return null;
   }
-  return 1;
+}
+
+function writeStorageString(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // 忽略儲存區寫入錯誤
+  }
+}
+
+function loadStoredPlaybackRate(): PlaybackRate {
+  const raw = readStorageString(PLAYBACK_RATE_STORAGE_KEY);
+  if (!raw) return 1;
+  const parsed = Number(raw);
+  return (PLAYBACK_RATES as readonly number[]).includes(parsed)
+    ? (parsed as PlaybackRate)
+    : 1;
 }
 
 function saveStoredPlaybackRate(rate: PlaybackRate): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, String(rate));
-  } catch {
-    // 忽略儲存區寫入錯誤
-  }
+  writeStorageString(PLAYBACK_RATE_STORAGE_KEY, String(rate));
 }
 
 function loadStoredAutoPlayOnNext(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.localStorage.getItem(AUTOPLAY_NEXT_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
+  return readStorageString(AUTOPLAY_NEXT_STORAGE_KEY) === 'true';
 }
 
 function saveStoredAutoPlayOnNext(enabled: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(AUTOPLAY_NEXT_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch {
-    // 忽略儲存區寫入錯誤
-  }
+  writeStorageString(AUTOPLAY_NEXT_STORAGE_KEY, enabled ? 'true' : 'false');
 }
 
 export interface UseSegmentAudioPlayerOptions {
@@ -302,7 +299,8 @@ export function useSegmentAudioPlayer({
     }
   }, [audioSrc, isClipPlayable, safePlay]);
 
-  // 切換段落時的音訊對齊與自動開播／暫停控制
+  // 切換段落時的音訊對齊與自動開播／暫停控制（直接複用 clipWindow）
+  const { clipStart: currentClipStart } = clipWindow;
   useEffect(() => {
     if (!segment || !hasPlayableAudio) {
       prevSegmentIdRef.current = null;
@@ -310,34 +308,30 @@ export function useSegmentAudioPlayer({
     }
 
     const segId = String(segment.segment_id);
-    const { clipStart } =
-      segment.start != null && segment.end != null
-        ? computeSegmentClipWindow(segment.start, segment.end, mediaDuration)
-        : { clipStart: 0 };
     const prevId = prevSegmentIdRef.current;
     prevSegmentIdRef.current = segId;
 
     if (pendingImmediatePlaySegIdRef.current === segId) {
       pendingImmediatePlaySegIdRef.current = null;
-      seekTo(clipStart);
+      seekTo(currentClipStart);
       safePlay();
       return;
     }
 
     if (prevId === null) {
-      seekTo(clipStart);
+      seekTo(currentClipStart);
       return;
     }
 
     if (prevId !== segId) {
-      seekTo(clipStart);
+      seekTo(currentClipStart);
       if (autoPlayOnNextRef.current) {
         safePlay();
       } else {
         pausePlayback();
       }
     }
-  }, [hasPlayableAudio, mediaDuration, pausePlayback, safePlay, seekTo, segment]);
+  }, [currentClipStart, hasPlayableAudio, pausePlayback, safePlay, seekTo, segment]);
 
   // 元件卸載時確保暫停播放（React 19 卸載會先清空 ref，故保留最近掛載的 DOM 參照）
   const lastAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -532,39 +526,73 @@ export function useSegmentAudioPlayer({
     setAudioError('音訊載入失敗，請確認錄音檔案或點擊重試');
   }, []);
 
-  return {
-    audioRef,
-    audioSrc,
-    isLoadingToken,
-    audioError,
-    isPlaying,
-    currentTime,
-    mediaDuration,
-    clipStart: clipWindow.clipStart,
-    clipEnd: clipWindow.clipEnd,
-    clipDuration,
-    relativeTime,
-    isClipPlayable,
-    playbackRate,
-    isLooping,
-    autoPlayOnNext,
-    togglePlayPause,
-    replaySegment,
-    seekBackward,
-    seekRelativeProgress,
-    setPlaybackRate,
-    cyclePlaybackRate,
-    toggleLoop,
-    toggleAutoPlayOnNext,
-    selectAndPlay,
-    retryAudio,
-    audioEventHandlers: {
+  const audioEventHandlers = useMemo(
+    () => ({
       onLoadedMetadata,
       onTimeUpdate,
       onPlay,
       onPause,
       onEnded,
       onError,
-    },
-  };
+    }),
+    [onLoadedMetadata, onTimeUpdate, onPlay, onPause, onEnded, onError],
+  );
+
+  return useMemo(
+    () => ({
+      audioRef,
+      audioSrc,
+      isLoadingToken,
+      audioError,
+      isPlaying,
+      currentTime,
+      mediaDuration,
+      clipStart: clipWindow.clipStart,
+      clipEnd: clipWindow.clipEnd,
+      clipDuration,
+      relativeTime,
+      isClipPlayable,
+      playbackRate,
+      isLooping,
+      autoPlayOnNext,
+      togglePlayPause,
+      replaySegment,
+      seekBackward,
+      seekRelativeProgress,
+      setPlaybackRate,
+      cyclePlaybackRate,
+      toggleLoop,
+      toggleAutoPlayOnNext,
+      selectAndPlay,
+      retryAudio,
+      audioEventHandlers,
+    }),
+    [
+      audioError,
+      audioEventHandlers,
+      audioSrc,
+      autoPlayOnNext,
+      clipDuration,
+      clipWindow.clipEnd,
+      clipWindow.clipStart,
+      currentTime,
+      cyclePlaybackRate,
+      isClipPlayable,
+      isLoadingToken,
+      isLooping,
+      isPlaying,
+      mediaDuration,
+      playbackRate,
+      relativeTime,
+      replaySegment,
+      retryAudio,
+      seekBackward,
+      seekRelativeProgress,
+      selectAndPlay,
+      setPlaybackRate,
+      toggleAutoPlayOnNext,
+      toggleLoop,
+      togglePlayPause,
+    ],
+  );
 }

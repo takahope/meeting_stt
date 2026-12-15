@@ -2729,6 +2729,28 @@ def create_app(
 
         return {"deleted": True, "job_id": job_id}
 
+    # ── 共用任務與可播放錄音載入 helper ────────────────────────────────────
+
+    def _load_job_and_playable_audio(
+        job_id: str,
+    ) -> tuple[dict[str, Any] | None, Path | None]:
+        """讀取任務紀錄並解析可播放的原始錄音路徑，確保關閉 repo 連線。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+            audio_path = (
+                _resolve_playable_audio_path(record, j_repo)
+                if record is not None
+                else None
+            )
+            return record, audio_path
+        finally:
+            _close_quietly(j_repo)
+
     # ── GET /api/v1/jobs/{id}/audio ───────────────────────────────────────
 
     @app.get(
@@ -2746,22 +2768,8 @@ def create_app(
         token: str | None = Query(default=None, description="短效單任務音訊存取票券"),
     ) -> Any:
         """串流任務的可播放原始錄音（支援 HTTP Range 206 與安全回溯父任務）。"""
-        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
-
         _check_audio_stream_auth(job_id, request, token)
-
-        cfg = _resolve_config()
-        j_url = _effective_jobs_db_url(cfg)
-        j_repo = open_job_repo(j_url)
-        try:
-            record = j_repo.get_job(job_id)
-            audio_path = (
-                _resolve_playable_audio_path(record, j_repo)
-                if record is not None
-                else None
-            )
-        finally:
-            _close_quietly(j_repo)
+        record, audio_path = _load_job_and_playable_audio(job_id)
 
         if record is None or audio_path is None:
             raise HTTPException(status_code=404, detail=f"找不到任務的可播放原始錄音：{job_id}")
@@ -2788,20 +2796,7 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> AudioTokenResponse:
         """簽發綁定單一任務的短效音訊存取票券（供啟用金鑰時瀏覽器 <audio> 串流使用）。"""
-        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
-
-        cfg = _resolve_config()
-        j_url = _effective_jobs_db_url(cfg)
-        j_repo = open_job_repo(j_url)
-        try:
-            record = j_repo.get_job(job_id)
-            audio_path = (
-                _resolve_playable_audio_path(record, j_repo)
-                if record is not None
-                else None
-            )
-        finally:
-            _close_quietly(j_repo)
+        record, audio_path = _load_job_and_playable_audio(job_id)
 
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")

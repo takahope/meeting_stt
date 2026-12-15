@@ -229,6 +229,17 @@ export function SegmentReviewPage() {
     onSelectSegment: handleSelectSegment,
   });
 
+  // 解構穩定的播控回呼與非高頻狀態，避免 timeupdate 更新 currentTime 時重綁全域鍵盤監聽器
+  const {
+    isClipPlayable,
+    isLoadingToken,
+    audioError,
+    togglePlayPause,
+    replaySegment,
+    seekBackward,
+    toggleLoop,
+  } = audioPlayer;
+
   const handleToggleDone = useCallback(
     (segId: string) => {
       setDoneIds((prev) => {
@@ -311,21 +322,30 @@ export function SegmentReviewPage() {
     const modalOpen = shortcutModalOpen || resultModalOpen;
 
     const triggerAudioShortcut = (code: string): boolean => {
-      if (!hasPlayableAudio || modalOpen || !currentSegment) return false;
+      if (
+        !hasPlayableAudio ||
+        modalOpen ||
+        !currentSegment ||
+        !isClipPlayable ||
+        isLoadingToken ||
+        audioError
+      ) {
+        return false;
+      }
       if (code === 'Space') {
-        audioPlayer.togglePlayPause();
+        togglePlayPause();
         return true;
       }
       if (code === 'KeyR') {
-        audioPlayer.replaySegment();
+        replaySegment();
         return true;
       }
       if (code === 'KeyB') {
-        audioPlayer.seekBackward(2);
+        seekBackward(2);
         return true;
       }
       if (code === 'KeyL') {
-        audioPlayer.toggleLoop();
+        toggleLoop();
         return true;
       }
       return false;
@@ -391,7 +411,7 @@ export function SegmentReviewPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    audioPlayer,
+    audioError,
     conflictDraft,
     currentIndex,
     currentInitialText,
@@ -400,9 +420,15 @@ export function SegmentReviewPage() {
     handleMarkDoneAndNext,
     handleSelectSegment,
     hasPlayableAudio,
+    isClipPlayable,
+    isLoadingToken,
+    replaySegment,
     resultModalOpen,
+    seekBackward,
     segments,
     shortcutModalOpen,
+    toggleLoop,
+    togglePlayPause,
     updateSegmentText,
   ]);
 
@@ -677,17 +703,29 @@ export function SegmentReviewPage() {
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
               R
             </kbd>
+            <span>/</span>
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              ⌥R
+            </kbd>
             <span>重播</span>
           </span>
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
               B
             </kbd>
+            <span>/</span>
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              ⌥B
+            </kbd>
             <span>-2s</span>
           </span>
           <span className="inline-flex items-center gap-1">
             <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
               L
+            </kbd>
+            <span>/</span>
+            <kbd className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-[10px] text-text-main">
+              ⌥L
             </kbd>
             <span>循環</span>
           </span>
