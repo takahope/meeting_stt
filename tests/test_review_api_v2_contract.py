@@ -18,6 +18,9 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     # Ticket 41：音訊上傳
     ("POST", "/api/v1/recordings"),
     ("DELETE", "/api/v1/jobs/{job_id}/audio"),
+    # Ticket 65：逐段審閱錄音串流與短效存取票券
+    ("GET", "/api/v1/jobs/{job_id}/audio"),
+    ("POST", "/api/v1/jobs/{job_id}/audio-token"),
     ("GET", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/{job_id}"),
     ("DELETE", "/api/v1/jobs/{job_id}"),
@@ -160,6 +163,14 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "BatchDeleteJobsResponse",
     }.issubset(schemas.keys())
 
+    # 11. Ticket 65：JobOut.has_playable_audio 與 AudioTokenResponse 具名 Schema
+    assert "has_playable_audio" in job_props
+    audio_tok_res_ref = (
+        paths["/api/v1/jobs/{job_id}/audio-token"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    )
+    assert audio_tok_res_ref == "#/components/schemas/AudioTokenResponse"
+    assert "AudioTokenResponse" in schemas
+
     # 6. Ticket 55：ProviderOut 與 PutProviderIn 須包含 llama-server 六項推論與上下文參數
     expected_llama_fields = {
         "temperature",
@@ -187,6 +198,14 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "UpdateGlossaryDomainRequest",
         "DeleteGlossaryDomainResponse",
     }.issubset(schemas.keys())
+
+    # 11. Ticket 65：JobOut.has_playable_audio 與 AudioTokenResponse 具名 Schema
+    assert "has_playable_audio" in job_props
+    audio_tok_res_ref = (
+        paths["/api/v1/jobs/{job_id}/audio-token"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    )
+    assert audio_tok_res_ref == "#/components/schemas/AudioTokenResponse"
+    assert "AudioTokenResponse" in schemas
 
     # 9. Ticket 59：三階段任務重跑模型與總結重產欄位
     rerun_op = paths["/api/v1/jobs/{job_id}/rerun"]["post"]
@@ -230,6 +249,14 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         "ConfirmJobSpeakersResponse",
     }.issubset(schemas.keys())
 
+    # 11. Ticket 65：JobOut.has_playable_audio 與 AudioTokenResponse 具名 Schema
+    assert "has_playable_audio" in job_props
+    audio_tok_res_ref = (
+        paths["/api/v1/jobs/{job_id}/audio-token"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    )
+    assert audio_tok_res_ref == "#/components/schemas/AudioTokenResponse"
+    assert "AudioTokenResponse" in schemas
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""
@@ -245,7 +272,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 52 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 54 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -272,6 +299,9 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     # Ticket 41：音訊上傳
     ("POST", "/api/v1/recordings", "/api/v1/recordings", {"files": {"audio": ("a.m4a", b"", "audio/mp4")}}),
     ("DELETE", "/api/v1/jobs/{job_id}/audio", "/api/v1/jobs/test-job-id/audio", {}),
+    # Ticket 65：逐段審閱錄音串流與短效存取票券
+    ("GET", "/api/v1/jobs/{job_id}/audio", "/api/v1/jobs/test-job-id/audio", {}),
+    ("POST", "/api/v1/jobs/{job_id}/audio-token", "/api/v1/jobs/test-job-id/audio-token", {}),
     ("GET", "/api/v1/jobs", "/api/v1/jobs", {}),
     ("GET", "/api/v1/jobs/{job_id}", "/api/v1/jobs/test-job-id", {}),
     ("DELETE", "/api/v1/jobs/{job_id}", "/api/v1/jobs/test-job-id", {}),
@@ -330,7 +360,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 52 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 54 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -340,7 +370,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 52
+    assert len(tested_v1) == 54
 
 
 @pytest.mark.parametrize(

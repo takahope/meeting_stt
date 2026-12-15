@@ -30,6 +30,25 @@
         "title": "AppliedCorrectionOut",
         "type": "object"
       },
+      "AudioTokenResponse": {
+        "description": "短效單任務音訊存取票券回應模型。",
+        "properties": {
+          "expires_in_sec": {
+            "title": "Expires In Sec",
+            "type": "integer"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "expires_in_sec"
+        ],
+        "title": "AudioTokenResponse",
+        "type": "object"
+      },
       "BatchDeleteJobsRequest": {
         "description": "批次刪除任務請求模型。",
         "properties": {
@@ -1685,6 +1704,11 @@
           "has_audio": {
             "default": false,
             "title": "Has Audio",
+            "type": "boolean"
+          },
+          "has_playable_audio": {
+            "default": false,
+            "title": "Has Playable Audio",
             "type": "boolean"
           },
           "job_id": {
@@ -6040,6 +6064,122 @@
           }
         ],
         "summary": "Delete Job Audio"
+      },
+      "get": {
+        "description": "串流任務的可播放原始錄音（支援 HTTP Range 206 與安全回溯父任務）。",
+        "operationId": "get_job_audio_api_v1_jobs__job_id__audio_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "短效單任務音訊存取票券",
+            "in": "query",
+            "name": "token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "短效單任務音訊存取票券",
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Job Audio Api V1 Jobs  Job Id  Audio Get"
+                }
+              }
+            },
+            "description": "任務原始錄音串流（支援 HTTP Range 206）"
+          },
+          "206": {
+            "description": "部分音訊位元組範圍內容"
+          },
+          "401": {
+            "description": "未授權或票券無效／已過期"
+          },
+          "404": {
+            "description": "任務或可播放錄音不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Job Audio"
+      }
+    },
+    "/api/v1/jobs/{job_id}/audio-token": {
+      "post": {
+        "description": "簽發綁定單一任務的短效音訊存取票券（供啟用金鑰時瀏覽器 <audio> 串流使用）。",
+        "operationId": "create_job_audio_token_api_v1_jobs__job_id__audio_token_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "任務無可播放的原始錄音"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Job Audio Token"
       }
     },
     "/api/v1/jobs/{job_id}/eval": {

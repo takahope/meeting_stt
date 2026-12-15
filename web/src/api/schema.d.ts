@@ -299,7 +299,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Job Audio
+         * @description 串流任務的可播放原始錄音（支援 HTTP Range 206 與安全回溯父任務）。
+         */
+        get: operations["get_job_audio_api_v1_jobs__job_id__audio_get"];
         put?: never;
         post?: never;
         /**
@@ -310,6 +314,26 @@ export interface paths {
          *         ``{deleted: true, job_id: "..."}``
          */
         delete: operations["delete_job_audio_api_v1_jobs__job_id__audio_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/audio-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Job Audio Token
+         * @description 簽發綁定單一任務的短效音訊存取票券（供啟用金鑰時瀏覽器 <audio> 串流使用）。
+         */
+        post: operations["create_job_audio_token_api_v1_jobs__job_id__audio_token_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -938,6 +962,16 @@ export interface components {
             correction_source: string;
             /** Wrong Span */
             wrong_span: string;
+        };
+        /**
+         * AudioTokenResponse
+         * @description 短效單任務音訊存取票券回應模型。
+         */
+        AudioTokenResponse: {
+            /** Expires In Sec */
+            expires_in_sec: number;
+            /** Token */
+            token: string;
         };
         /**
          * BatchDeleteJobsRequest
@@ -1709,6 +1743,11 @@ export interface components {
              * @default false
              */
             has_audio: boolean;
+            /**
+             * Has Playable Audio
+             * @default false
+             */
+            has_playable_audio: boolean;
             /** Job Id */
             job_id: string;
             /** Job Status */
@@ -3547,6 +3586,61 @@ export interface operations {
             };
         };
     };
+    get_job_audio_api_v1_jobs__job_id__audio_get: {
+        parameters: {
+            query?: {
+                /** @description 短效單任務音訊存取票券 */
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 任務原始錄音串流（支援 HTTP Range 206） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 部分音訊位元組範圍內容 */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 未授權或票券無效／已過期 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務或可播放錄音不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_job_audio_api_v1_jobs__job_id__audio_delete: {
         parameters: {
             query?: never;
@@ -3577,6 +3671,51 @@ export interface operations {
                 content?: never;
             };
             /** @description 任務仍在等待/執行中，無法刪除音訊 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_job_audio_token_api_v1_jobs__job_id__audio_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioTokenResponse"];
+                };
+            };
+            /** @description 任務不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 任務無可播放的原始錄音 */
             409: {
                 headers: {
                     [name: string]: unknown;

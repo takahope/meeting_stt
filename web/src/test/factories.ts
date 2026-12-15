@@ -43,6 +43,7 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     kind: 'recording',
     audio_duration_sec: 1200,
     has_audio: true,
+    has_playable_audio: true,
     stage: null,
     stage_progress: null,
     stage_started_at: null,

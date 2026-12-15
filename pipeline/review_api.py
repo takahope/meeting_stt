@@ -36,14 +36,17 @@ FastAPI 需在執行期解析端點參數型別，而 UploadFile 等是在 creat
 區域名稱；字串化註記會讓 pydantic 找不到它們。
 """
 
+import hmac
 import json
 import os
 import queue
 import re
+import secrets
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid as _uuid_module
 from dataclasses import dataclass
@@ -424,7 +427,7 @@ def create_app(
 
         _bg_thread = threading.Thread(target=_bg_worker, daemon=True, name="job-worker")
         _bg_thread.start()
-    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status  # noqa: PLC0415
+    from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
     from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
@@ -462,6 +465,8 @@ def create_app(
         kind: str = "raw_asr"
         audio_duration_sec: float | None = None
         has_audio: bool = False
+        # ticket 65 新增欄位（含安全回溯父任務之可播放錄音狀態）
+        has_playable_audio: bool = False
         # ticket 42 新增欄位
         stage: str | None = None
         stage_progress: dict[str, Any] | None = None
@@ -526,6 +531,12 @@ def create_app(
 
         job_id: str
         job_status: Literal["queued"]
+
+    class AudioTokenResponse(BaseModel):
+        """短效單任務音訊存取票券回應模型。"""
+
+        token: str
+        expires_in_sec: int
 
     class DeleteJobResponse(BaseModel):
         """單筆刪除任務回應模型。"""
@@ -1018,6 +1029,164 @@ def create_app(
 
     def _effective_jobs_base() -> Path:
         return jobs_base_dir or _default_jobs_base()
+
+    _MAX_AUDIO_PARENT_DEPTH = 8
+    _AUDIO_TOKEN_TTL_SEC = 600
+    _AUDIO_MEDIA_TYPES: dict[str, str] = {
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+    }
+    _audio_tokens_lock = threading.Lock()
+    _audio_tokens: dict[str, tuple[str, float]] = {}
+
+    def _audio_clock() -> float:
+        return status_clock() if status_clock is not None else time.monotonic()
+
+    def _prune_expired_audio_tokens(now: float) -> None:
+        """清理所有已過期的短效音訊存取票券（須於持有 _audio_tokens_lock 時呼叫）。"""
+        expired_keys = [tok for tok, (_, exp) in _audio_tokens.items() if exp <= now]
+        for tok in expired_keys:
+            _audio_tokens.pop(tok, None)
+
+    def _issue_audio_token(job_id: str) -> tuple[str, int]:
+        """為指定任務簽發綁定單一 job_id 的短效隨機不透明音訊存取票券。"""
+        now = _audio_clock()
+        tok = secrets.token_urlsafe(32)
+        expires_at = now + _AUDIO_TOKEN_TTL_SEC
+        with _audio_tokens_lock:
+            _prune_expired_audio_tokens(now)
+            _audio_tokens[tok] = (job_id, expires_at)
+        return tok, _AUDIO_TOKEN_TTL_SEC
+
+    def _verify_audio_token(token: str, job_id: str) -> bool:
+        """驗證短效音訊存取票券是否有效、未過期且嚴格綁定指定 job_id。"""
+        if not token:
+            return False
+        now = _audio_clock()
+        with _audio_tokens_lock:
+            _prune_expired_audio_tokens(now)
+            entry = _audio_tokens.get(token)
+            if entry is None:
+                return False
+            bound_job_id, expires_at = entry
+            if expires_at <= now:
+                _audio_tokens.pop(token, None)
+                return False
+            return hmac.compare_digest(bound_job_id, job_id)
+
+    def _check_audio_stream_auth(
+        job_id: str,
+        request: Request,
+        token: str | None,
+    ) -> None:
+        """驗證 GET /audio 存取權限（無金鑰開放；有金鑰時接受 Bearer 或綁定該任務之短效票券）。"""
+        if not _api_key:
+            return
+
+        auth_header = request.headers.get("authorization") or ""
+        scheme, _, param = auth_header.partition(" ")
+        bearer_ok = (
+            scheme.lower() == "bearer"
+            and bool(param.strip())
+            and hmac.compare_digest(param.strip(), _api_key)
+        )
+        if bearer_ok:
+            return
+
+        if token is not None and _verify_audio_token(token, job_id):
+            return
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="需要有效的 Bearer token（SERVICE_API_KEY）或短效音訊存取票券",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    def _extract_parent_job_id(record: dict[str, Any]) -> str | None:
+        """從任務記錄的 request_params 解析 parent_job_id（無效或空白時回傳 None）。"""
+        raw_params = record.get("request_params")
+        params: Any = raw_params
+        if isinstance(raw_params, str):
+            try:
+                params = json.loads(raw_params)
+            except (json.JSONDecodeError, ValueError):
+                return None
+        if not isinstance(params, dict):
+            return None
+        pid = params.get("parent_job_id")
+        if not isinstance(pid, str):
+            return None
+        stripped = pid.strip()
+        return stripped or None
+
+    def _validate_job_audio_path(raw_path: Any) -> Path | None:
+        """驗證單一任務音訊路徑位於受管理目錄內、副檔名合法且為一般檔案。"""
+        from pipeline.audio import SUPPORTED_EXTENSIONS  # noqa: PLC0415
+
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        candidate = Path(raw_path)
+        if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            return None
+        try:
+            base_resolved = _effective_jobs_base().resolve()
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        if not resolved.is_relative_to(base_resolved):
+            return None
+        if resolved.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
+
+    def _resolve_playable_audio_path(
+        record: dict[str, Any],
+        j_repo: Any,
+        *,
+        cache: dict[str, dict[str, Any] | None] | None = None,
+    ) -> Path | None:
+        """解析任務可播放的原始錄音路徑。
+
+        優先檢核本任務 ``audio_path``；若無自有錄音（例如 ``from_fusion`` 重跑子任務），
+        沿 ``request_params['parent_job_id']`` 向上回溯（防循環參照、最多 8 層），
+        找到第一個仍存在於受管理目錄內的合法錄音檔。
+        """
+        own_raw = record.get("audio_path")
+        if isinstance(own_raw, str) and own_raw.strip():
+            own_resolved = _validate_job_audio_path(own_raw)
+            if own_resolved is not None:
+                return own_resolved
+            # 本任務已明確記錄 audio_path 但不合規或不存在時，不靜默回溯父任務
+            return None
+
+        visited: set[str] = set()
+        cur_id = record.get("job_id")
+        if isinstance(cur_id, str) and cur_id:
+            visited.add(cur_id)
+
+        parent_id = _extract_parent_job_id(record)
+        for _ in range(_MAX_AUDIO_PARENT_DEPTH):
+            if not parent_id or parent_id in visited:
+                break
+            visited.add(parent_id)
+            if cache is not None and parent_id in cache:
+                parent_record = cache[parent_id]
+            else:
+                parent_record = j_repo.get_job(parent_id)
+                if cache is not None:
+                    cache[parent_id] = parent_record
+            if parent_record is None:
+                break
+            resolved = _validate_job_audio_path(parent_record.get("audio_path"))
+            if resolved is not None:
+                return resolved
+            parent_id = _extract_parent_job_id(parent_record)
+
+        return None
 
     _vp_extractor_lock = threading.Lock()
     _vp_extractor_cache: list[Any] = [voiceprint_extractor]
@@ -2560,6 +2729,88 @@ def create_app(
 
         return {"deleted": True, "job_id": job_id}
 
+    # ── GET /api/v1/jobs/{id}/audio ───────────────────────────────────────
+
+    @app.get(
+        "/api/v1/jobs/{job_id}/audio",
+        responses={
+            200: {"description": "任務原始錄音串流（支援 HTTP Range 206）"},
+            206: {"description": "部分音訊位元組範圍內容"},
+            401: {"description": "未授權或票券無效／已過期"},
+            404: {"description": "任務或可播放錄音不存在"},
+        },
+    )
+    def get_job_audio(
+        job_id: str,
+        request: Request,
+        token: str | None = Query(default=None, description="短效單任務音訊存取票券"),
+    ) -> Any:
+        """串流任務的可播放原始錄音（支援 HTTP Range 206 與安全回溯父任務）。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        _check_audio_stream_auth(job_id, request, token)
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+            audio_path = (
+                _resolve_playable_audio_path(record, j_repo)
+                if record is not None
+                else None
+            )
+        finally:
+            _close_quietly(j_repo)
+
+        if record is None or audio_path is None:
+            raise HTTPException(status_code=404, detail=f"找不到任務的可播放原始錄音：{job_id}")
+
+        media_type = _AUDIO_MEDIA_TYPES.get(audio_path.suffix.lower())
+        if media_type is None:
+            raise HTTPException(status_code=404, detail=f"找不到任務的可播放原始錄音：{job_id}")
+
+        headers = {"Content-Disposition": _content_disposition(audio_path.name, download=False)}
+        return FileResponse(audio_path, media_type=media_type, headers=headers)
+
+    # ── POST /api/v1/jobs/{id}/audio-token ────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/audio-token",
+        response_model=AudioTokenResponse,
+        responses={
+            404: {"description": "任務不存在"},
+            409: {"description": "任務無可播放的原始錄音"},
+        },
+    )
+    def create_job_audio_token(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> AudioTokenResponse:
+        """簽發綁定單一任務的短效音訊存取票券（供啟用金鑰時瀏覽器 <audio> 串流使用）。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+            audio_path = (
+                _resolve_playable_audio_path(record, j_repo)
+                if record is not None
+                else None
+            )
+        finally:
+            _close_quietly(j_repo)
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+        if audio_path is None:
+            raise HTTPException(status_code=409, detail="此任務無可播放的原始錄音")
+
+        tok, ttl = _issue_audio_token(job_id)
+        return AudioTokenResponse(token=tok, expires_in_sec=ttl)
+
     def _delete_single_job(j_url: str, job_id: str) -> tuple[bool, int, str | None]:
         """安全刪除單筆任務；回傳 ``(ok, http_status_if_failed, reason)``。"""
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
@@ -2849,11 +3100,25 @@ def create_app(
                 limit=limit,
                 offset=offset,
             )
+            lookup_cache: dict[str, dict[str, Any] | None] = {
+                r["job_id"]: r for r in rows if r.get("job_id")
+            }
+            playable_map = {
+                r["job_id"]: (_resolve_playable_audio_path(r, j_repo, cache=lookup_cache) is not None)
+                for r in rows
+                if r.get("job_id")
+            }
         finally:
             _close_quietly(j_repo)
 
+        out_jobs: list[JobOut] = []
+        for r in rows:
+            item = _with_live_job_fields(_sanitize_job(r))
+            item["has_playable_audio"] = playable_map.get(r.get("job_id", ""), False)
+            out_jobs.append(JobOut(**item))
+
         return JobListResponse(
-            jobs=[JobOut(**_with_live_job_fields(_sanitize_job(r))) for r in rows],
+            jobs=out_jobs,
             total=total,
             limit=limit,
             offset=offset,
@@ -2871,13 +3136,20 @@ def create_app(
         _, j_repo = _open_repos(cfg)
         try:
             record = j_repo.get_job(job_id)
+            has_playable = (
+                _resolve_playable_audio_path(record, j_repo) is not None
+                if record is not None
+                else False
+            )
         finally:
             _close_quietly(j_repo)
 
         if record is None:
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
-        return JobOut(**_with_live_job_fields(_sanitize_job(record)))
+        item = _with_live_job_fields(_sanitize_job(record))
+        item["has_playable_audio"] = has_playable
+        return JobOut(**item)
 
     # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
 
