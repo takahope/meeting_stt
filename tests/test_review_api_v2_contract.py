@@ -241,6 +241,16 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     assert audio_tok_res_ref == "#/components/schemas/AudioTokenResponse"
     assert "AudioTokenResponse" in schemas
 
+    # 12. Ticket 67：說話者代表試聽段落、可入庫資格與可播放錄音狀態欄位
+    assert "SpeakerPreviewSegmentOut" in schemas
+    assert {"segment_id", "start", "end", "text"}.issubset(
+        schemas["SpeakerPreviewSegmentOut"]["properties"].keys()
+    )
+    assert {"preview_segments", "can_enroll_voiceprint"}.issubset(
+        schemas["JobSpeakerVoiceprintOut"]["properties"].keys()
+    )
+    assert "has_playable_audio" in schemas["JobSpeakersVoiceprintsResponse"]["properties"]
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""

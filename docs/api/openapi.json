@@ -2076,6 +2076,11 @@
       "JobSpeakerVoiceprintOut": {
         "description": "單場任務中單一說話者標籤之聲紋狀態模型。",
         "properties": {
+          "can_enroll_voiceprint": {
+            "default": false,
+            "title": "Can Enroll Voiceprint",
+            "type": "boolean"
+          },
           "candidates": {
             "items": {
               "$ref": "#/components/schemas/VoiceprintCandidateOut"
@@ -2148,6 +2153,13 @@
             ],
             "title": "Matched Profile Id"
           },
+          "preview_segments": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerPreviewSegmentOut"
+            },
+            "title": "Preview Segments",
+            "type": "array"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -2186,6 +2198,11 @@
           "diarization_enabled": {
             "default": true,
             "title": "Diarization Enabled",
+            "type": "boolean"
+          },
+          "has_playable_audio": {
+            "default": false,
+            "title": "Has Playable Audio",
             "type": "boolean"
           },
           "job_id": {
@@ -4052,6 +4069,35 @@
           "base_url"
         ],
         "title": "SettingsPresetOut",
+        "type": "object"
+      },
+      "SpeakerPreviewSegmentOut": {
+        "description": "單一說話者代表性試聽段落摘要模型。",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "segment_id": {
+            "title": "Segment Id",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment_id",
+          "start",
+          "end",
+          "text"
+        ],
+        "title": "SpeakerPreviewSegmentOut",
         "type": "object"
       },
       "SummarizeJobAcceptedResponse": {
@@ -7598,7 +7644,7 @@
     },
     "/api/v1/voiceprints/profiles/{profile_id}/samples/from-job": {
       "post": {
-        "description": "從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫。",
+        "description": "從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫（無預切檔時按需防重疊擷取）。",
         "operationId": "import_voiceprint_sample_from_job_api_v1_voiceprints_profiles__profile_id__samples_from_job_post",
         "parameters": [
           {

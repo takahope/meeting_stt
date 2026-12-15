@@ -319,9 +319,22 @@ export function makeVoiceprintSettings(
   };
 }
 
+export function makeSpeakerPreviewSegment(
+  overrides: Partial<Schemas['SpeakerPreviewSegmentOut']> = {},
+): Schemas['SpeakerPreviewSegmentOut'] {
+  return {
+    segment_id: 0,
+    start: 1.0,
+    end: 5.5,
+    text: '各位同仁大家好，今天我們討論資安演練計畫。',
+    ...overrides,
+  };
+}
+
 export function makeJobSpeakerVoiceprint(
   overrides: Partial<Schemas['JobSpeakerVoiceprintOut']> = {},
 ): Schemas['JobSpeakerVoiceprintOut'] {
+  const hasPreviewClip = overrides.has_preview_clip ?? true;
   return {
     speaker_label: 'SPEAKER_00',
     display_name: null,
@@ -333,7 +346,9 @@ export function makeJobSpeakerVoiceprint(
     embedding_model: 'campplus_zh_en_advanced',
     reason: '相似度低於門檻',
     candidates: [],
-    has_preview_clip: true,
+    has_preview_clip: hasPreviewClip,
+    preview_segments: [],
+    can_enroll_voiceprint: hasPreviewClip,
     confirmed_to_voiceprint: false,
     ...overrides,
   };
@@ -345,6 +360,7 @@ export function makeJobSpeakerVoiceprints(
   return {
     job_id: 'job-demo-001',
     diarization_enabled: true,
+    has_playable_audio: true,
     speakers: [
       makeJobSpeakerVoiceprint({
         speaker_label: 'SPEAKER_00',

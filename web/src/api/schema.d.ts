@@ -812,7 +812,7 @@ export interface paths {
         put?: never;
         /**
          * Import Voiceprint Sample From Job
-         * @description 從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫。
+         * @description 從已完成任務的指定說話者匯入乾淨語音樣本至人物聲紋庫（無預切檔時按需防重疊擷取）。
          */
         post: operations["import_voiceprint_sample_from_job_api_v1_voiceprints_profiles__profile_id__samples_from_job_post"];
         delete?: never;
@@ -1846,6 +1846,11 @@ export interface components {
          * @description 單場任務中單一說話者標籤之聲紋狀態模型。
          */
         JobSpeakerVoiceprintOut: {
+            /**
+             * Can Enroll Voiceprint
+             * @default false
+             */
+            can_enroll_voiceprint: boolean;
             /** Candidates */
             candidates?: components["schemas"]["VoiceprintCandidateOut"][];
             /**
@@ -1868,6 +1873,8 @@ export interface components {
             matched_display_name?: string | null;
             /** Matched Profile Id */
             matched_profile_id?: string | null;
+            /** Preview Segments */
+            preview_segments?: components["schemas"]["SpeakerPreviewSegmentOut"][];
             /** Reason */
             reason: string;
             /** Score */
@@ -1887,6 +1894,11 @@ export interface components {
              * @default true
              */
             diarization_enabled: boolean;
+            /**
+             * Has Playable Audio
+             * @default false
+             */
+            has_playable_audio: boolean;
             /** Job Id */
             job_id: string;
             /** Speakers */
@@ -2512,6 +2524,20 @@ export interface components {
             id: string;
             /** Label */
             label: string;
+        };
+        /**
+         * SpeakerPreviewSegmentOut
+         * @description 單一說話者代表性試聽段落摘要模型。
+         */
+        SpeakerPreviewSegmentOut: {
+            /** End */
+            end: number;
+            /** Segment Id */
+            segment_id: number;
+            /** Start */
+            start: number;
+            /** Text */
+            text: string;
         };
         /**
          * SummarizeJobAcceptedResponse

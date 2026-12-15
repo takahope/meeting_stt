@@ -1038,4 +1038,776 @@ def test_confirm_merge_duplicate_names_then_rename_single_label_precisely(
     assert "[林副理] 第二段其實是林副理發言" in srt_text
 
 
+# ── Ticket 67：代表段落挑選與按需乾淨片段入庫 ──────────────────────────────
+
+
+def test_job_speakers_voiceprints_selects_preview_segments_and_unlocks_legacy_and_fusion(
+    tmp_path: Path,
+) -> None:
+    """舊錄音任務與 from_fusion 子任務應回傳 has_playable_audio、can_enroll_voiceprint 與 <=5 段代表段落。"""
+    import json
+    import uuid
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.voiceprint.repo import open_voiceprint_repo
+
+    client, ctx = _make_vp_app(tmp_path)
+
+    parent_id = str(uuid.uuid4())
+    parent_dir = ctx["jobs_dir"] / parent_id
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    parent_audio = _write_wav_file(parent_dir / "meeting.wav", duration_sec=4.0, freq=220.0)
+
+    long_llm_text = "這是一段非常長而且包含許多專有名詞的會議發言內容" + "測" * 80
+    raw_payload = {
+        "schema_version": 1,
+        "recording": "meeting.wav",
+        "language": "zh",
+        "diarization_backend": "nemotron3",
+        "segments": [
+            # 重疊段（應被較乾淨的段落取代）
+            {
+                "segment_id": 0,
+                "start": 0.0,
+                "end": 5.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "完全重疊段落零", "error": None}},
+            },
+            {
+                "segment_id": 100,
+                "start": 0.0,
+                "end": 5.0,
+                "speaker": "SPEAKER_01",
+                "results": {"cohere": {"text": "與零號重疊", "error": None}},
+            },
+            {
+                "segment_id": 1,
+                "start": 10.0,
+                "end": 14.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "完全重疊段落一", "error": None}},
+            },
+            {
+                "segment_id": 101,
+                "start": 10.0,
+                "end": 14.0,
+                "speaker": "SPEAKER_01",
+                "results": {"cohere": {"text": "與一號重疊", "error": None}},
+            },
+            # 短促語助詞（< 2.5 秒，應靠後）
+            {
+                "segment_id": 2,
+                "start": 20.0,
+                "end": 20.6,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "嗯", "error": None}},
+            },
+            {
+                "segment_id": 3,
+                "start": 25.0,
+                "end": 25.8,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "對啊", "error": None}},
+            },
+            # 6 段清晰無重疊且分散於不同時段的發話
+            {
+                "segment_id": 4,
+                "start": 30.0,
+                "end": 36.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "原文四", "error": None}},
+            },
+            {
+                "segment_id": 5,
+                "start": 40.0,
+                "end": 45.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "原文五", "error": None}},
+            },
+            {
+                "segment_id": 6,
+                "start": 150.0,
+                "end": 156.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "原文六", "error": None}},
+            },
+            {
+                "segment_id": 7,
+                "start": 300.0,
+                "end": 305.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "計時引擎原文七", "error": None}},
+            },
+            {
+                "segment_id": 8,
+                "start": 450.0,
+                "end": 456.0,
+                "speaker": "SPEAKER_00",
+                "results": {
+                    "cohere": {"text": None, "error": "timeout"},
+                    "breeze": {"text": "備援引擎原文八", "error": None},
+                },
+            },
+            {
+                "segment_id": 9,
+                "start": 580.0,
+                "end": 586.0,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "原文九", "error": None}},
+            },
+        ],
+    }
+    # 故意存成舊任務常見之 <audio_stem>_raw_asr.json，DB 記錄為 raw_asr.json 驗證統一解析
+    actual_raw_path = parent_dir / "meeting_raw_asr.json"
+    actual_raw_path.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+
+    j_repo = open_job_repo(ctx["j_url"])
+    j_repo.create_job(
+        parent_id,
+        audio_uri="meeting.wav",
+        domain_tag="資安",
+        raw_asr_path=str(parent_dir / "raw_asr.json"),
+        audio_path=str(parent_audio),
+        job_status="human_reviewed",
+        request_params=json.dumps({"language": "zh", "timing_engine": "cohere"}),
+    )
+    j_repo.update_llm_corrected_text(
+        parent_id,
+        {"4": "LLM 四", "5": "LLM 五", "6": long_llm_text, "9": "LLM 九"},
+    )
+    j_repo.update_final_text(
+        parent_id,
+        json.dumps({"4": "  定稿\n第一行  \t 第二行  "}, ensure_ascii=False),
+    )
+
+    # from_fusion 子任務：無自有 audio_path，透過 parent_job_id 回溯父任務錄音
+    child_id = str(uuid.uuid4())
+    child_dir = ctx["jobs_dir"] / child_id
+    child_dir.mkdir(parents=True, exist_ok=True)
+    child_raw_path = child_dir / "child_raw_asr.json"
+    child_raw_path.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+    j_repo.create_job(
+        child_id,
+        audio_uri="meeting.wav",
+        domain_tag="資安",
+        kind="raw_asr",
+        raw_asr_path=str(child_raw_path),
+        audio_path=None,
+        job_status="llm_done",
+        request_params=json.dumps(
+            {"language": "zh", "timing_engine": "cohere", "parent_job_id": parent_id}
+        ),
+    )
+    j_repo.update_llm_corrected_text(child_id, {"6": long_llm_text})
+
+    # 無錄音且無預切檔之任務（其中 SPEAKER_01 刻意給一張預切檔驗證 has_preview_clip 仍可入庫）
+    no_audio_id = str(uuid.uuid4())
+    no_audio_dir = ctx["jobs_dir"] / no_audio_id
+    no_audio_dir.mkdir(parents=True, exist_ok=True)
+    no_audio_raw = no_audio_dir / "raw_asr.json"
+    no_audio_raw.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+    _write_wav_file(no_audio_dir / "speaker_clips" / "SPEAKER_01.wav", duration_sec=3.0)
+    j_repo.create_job(
+        no_audio_id,
+        audio_uri="missing.wav",
+        domain_tag="資安",
+        kind="raw_asr",
+        raw_asr_path=str(no_audio_raw),
+        audio_path=None,
+        job_status="llm_done",
+        request_params=json.dumps({"language": "zh", "timing_engine": "cohere"}),
+    )
+    j_repo.close()
+
+    # 1. 驗證舊任務
+    p_resp = client.get(f"/api/v1/jobs/{parent_id}/speakers/voiceprints")
+    assert p_resp.status_code == 200, p_resp.text
+    p_body = p_resp.json()
+    assert p_body["has_playable_audio"] is True
+    p_by_lbl = {s["speaker_label"]: s for s in p_body["speakers"]}
+
+    spk0 = p_by_lbl["SPEAKER_00"]
+    assert spk0["has_preview_clip"] is False
+    assert spk0["can_enroll_voiceprint"] is True
+    segs0 = spk0["preview_segments"]
+    assert len(segs0) == 5
+    # 必須排除重疊段 (0, 1) 與極短語助詞 (2, 3)
+    picked_ids = [s["segment_id"] for s in segs0]
+    assert set(picked_ids).isdisjoint({0, 1, 2, 3})
+    # 按時間順序回傳
+    assert [s["start"] for s in segs0] == sorted(s["start"] for s in segs0)
+    # 分散挑選應橫跨會議早期與後期
+    assert segs0[0]["start"] <= 50.0
+    assert segs0[-1]["start"] >= 450.0
+
+    by_seg_id = {s["segment_id"]: s for s in segs0}
+    if 4 in by_seg_id:
+        assert by_seg_id[4]["text"] == "定稿 第一行 第二行"
+    if 6 in by_seg_id:
+        assert len(by_seg_id[6]["text"]) <= 80
+        assert by_seg_id[6]["text"].endswith("…")
+    if 7 in by_seg_id:
+        assert by_seg_id[7]["text"] == "計時引擎原文七"
+    if 8 in by_seg_id:
+        assert by_seg_id[8]["text"] == "備援引擎原文八"
+
+    # SPEAKER_01 在 raw_asr 僅有重疊段，但只要有有效段落與可播放錄音，can_enroll_voiceprint 為 True（待 confirm/from-job 檢查門檻）
+    assert p_by_lbl["SPEAKER_01"]["can_enroll_voiceprint"] is True
+    assert len(p_by_lbl["SPEAKER_01"]["preview_segments"]) == 2
+
+    # 2. 驗證 from_fusion 子任務
+    c_resp = client.get(f"/api/v1/jobs/{child_id}/speakers/voiceprints")
+    assert c_resp.status_code == 200, c_resp.text
+    c_body = c_resp.json()
+    assert c_body["has_playable_audio"] is True
+    c_by_lbl = {s["speaker_label"]: s for s in c_body["speakers"]}
+    assert c_by_lbl["SPEAKER_00"]["has_preview_clip"] is False
+    assert c_by_lbl["SPEAKER_00"]["can_enroll_voiceprint"] is True
+    assert len(c_by_lbl["SPEAKER_00"]["preview_segments"]) == 5
+
+    # 3. 驗證無可播放錄音任務
+    na_resp = client.get(f"/api/v1/jobs/{no_audio_id}/speakers/voiceprints")
+    assert na_resp.status_code == 200, na_resp.text
+    na_body = na_resp.json()
+    assert na_body["has_playable_audio"] is False
+    na_by_lbl = {s["speaker_label"]: s for s in na_body["speakers"]}
+    assert na_by_lbl["SPEAKER_00"]["has_preview_clip"] is False
+    assert na_by_lbl["SPEAKER_00"]["can_enroll_voiceprint"] is False
+    assert na_by_lbl["SPEAKER_01"]["has_preview_clip"] is True
+    assert na_by_lbl["SPEAKER_01"]["can_enroll_voiceprint"] is True
+
+
+def _write_multi_speaker_wav(
+    path: Path,
+    segments: list[tuple[float, float]],
+    *,
+    sample_rate: int = 16000,
+    amp: int = 8000,
+) -> Path:
+    """依 [(duration_sec, freq_hz), ...] 寫入真實多說話者 16 kHz mono PCM WAV。"""
+    import array
+
+    pcm = array.array("h")
+    for dur_sec, freq in segments:
+        n = int(round(dur_sec * sample_rate))
+        if freq <= 0:
+            pcm.extend([0] * n)
+        else:
+            for i in range(n):
+                pcm.append(int(amp * math.sin(2.0 * math.pi * freq * i / sample_rate)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return path
+
+
+def test_confirm_on_demand_extraction_shares_single_wav_and_handles_partial_quality_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """from_fusion／舊任務於 confirm 按需擷取應共用一次轉檔、清理暫存檔，並在單一說話者不足門檻時部分成功＋警告。"""
+    import contextlib
+    import json
+    import uuid
+    import pipeline.audio as audio_mod
+    from pipeline.glossary.repo import open_job_repo
+
+    client, ctx = _make_vp_app(tmp_path)
+    p_existing = client.post(
+        "/api/v1/voiceprints/profiles", json={"display_name": "張組長"}
+    ).json()["profile_id"]
+
+    parent_id = str(uuid.uuid4())
+    parent_dir = ctx["jobs_dir"] / parent_id
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    # 音訊設計（13.0 秒）：
+    # [0.0, 3.5): SPEAKER_00 獨享 (220Hz, 3.5s) -> 達標
+    # [3.5, 7.0): SPEAKER_01 獨享 (660Hz, 3.5s) -> 達標
+    # [7.0, 10.0): SPEAKER_02 與 SPEAKER_03 完全重疊 (440Hz, 3.0s) -> 乾淨語音為 0，應被拒絕
+    # [10.0, 11.2): SPEAKER_04 獨享僅 1.2 秒 (< 1.5s 門檻) -> 應被拒絕
+    # [11.2, 13.0): SPEAKER_05 僅改名不入庫 (1.8s)
+    parent_audio = _write_multi_speaker_wav(
+        parent_dir / "meeting.wav",
+        [
+            (3.5, 220.0),
+            (3.5, 660.0),
+            (3.0, 440.0),
+            (1.2, 440.0),
+            (1.8, 440.0),
+        ],
+    )
+
+    raw_payload = {
+        "schema_version": 1,
+        "recording": "meeting.wav",
+        "language": "zh",
+        "diarization_backend": "nemotron3",
+        "segments": [
+            {
+                "segment_id": 0,
+                "start": 0.0,
+                "end": 3.5,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "零號報告", "error": None}},
+            },
+            {
+                "segment_id": 1,
+                "start": 3.5,
+                "end": 7.0,
+                "speaker": "SPEAKER_01",
+                "results": {"cohere": {"text": "一號補充", "error": None}},
+            },
+            {
+                "segment_id": 2,
+                "start": 7.0,
+                "end": 10.0,
+                "speaker": "SPEAKER_02",
+                "results": {"cohere": {"text": "重疊發言二", "error": None}},
+            },
+            {
+                "segment_id": 3,
+                "start": 7.0,
+                "end": 10.0,
+                "speaker": "SPEAKER_03",
+                "results": {"cohere": {"text": "重疊發言三", "error": None}},
+            },
+            {
+                "segment_id": 4,
+                "start": 10.0,
+                "end": 11.2,
+                "speaker": "SPEAKER_04",
+                "results": {"cohere": {"text": "太短", "error": None}},
+            },
+            {
+                "segment_id": 5,
+                "start": 11.2,
+                "end": 13.0,
+                "speaker": "SPEAKER_05",
+                "results": {"cohere": {"text": "來賓發言", "error": None}},
+            },
+        ],
+    }
+
+    child_id = str(uuid.uuid4())
+    child_dir = ctx["jobs_dir"] / child_id
+    child_dir.mkdir(parents=True, exist_ok=True)
+    child_raw = child_dir / "child_raw_asr.json"
+    child_raw.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+    transcript_path = child_dir / "meeting_transcript.md"
+    transcript_path.write_text(
+        f"<!-- meeting-job: {child_id} -->\n"
+        "**[00:00:00,000 - 00:00:03,500] [SPEAKER_00]**\n零號報告\n\n"
+        "**[00:00:03,500 - 00:00:07,000] [SPEAKER_01]**\n一號補充\n\n"
+        "**[00:00:07,000 - 00:00:10,000] [SPEAKER_02]**\n重疊發言二\n\n"
+        "**[00:00:10,000 - 00:00:11,200] [SPEAKER_04]**\n太短\n\n"
+        "**[00:00:11,200 - 00:00:13,000] [SPEAKER_05]**\n來賓發言\n",
+        encoding="utf-8",
+    )
+    srt_path = child_dir / "meeting.srt"
+    srt_path.write_text(
+        "1\n00:00:00,000 --> 00:00:03,500\n[SPEAKER_00] 零號報告\n\n"
+        "2\n00:00:03,500 --> 00:00:07,000\n[SPEAKER_01] 一號補充\n",
+        encoding="utf-8",
+    )
+
+    j_repo = open_job_repo(ctx["j_url"])
+    j_repo.create_job(
+        parent_id,
+        audio_uri="meeting.wav",
+        domain_tag="資安",
+        audio_path=str(parent_audio),
+        job_status="llm_done",
+        request_params=json.dumps({"language": "zh"}),
+    )
+    j_repo.create_job(
+        child_id,
+        audio_uri="meeting.wav",
+        domain_tag="資安",
+        kind="raw_asr",
+        raw_asr_path=str(child_raw),
+        audio_path=None,
+        job_status="llm_done",
+        request_params=json.dumps(
+            {"language": "zh", "timing_engine": "cohere", "parent_job_id": parent_id}
+        ),
+    )
+    j_repo.update_transcript_path(child_id, str(transcript_path))
+    j_repo.update_llm_corrected_text(
+        child_id,
+        {
+            "0": "零號報告",
+            "1": "一號補充",
+            "2": "重疊發言二",
+            "4": "太短",
+            "5": "來賓發言",
+        },
+    )
+    j_repo.close()
+
+    real_norm = audio_mod.normalized_audio_wav
+    norm_calls: list[Path] = []
+    yielded_tmps: list[Path] = []
+
+    @contextlib.contextmanager
+    def _spied_normalized_audio_wav(input_path: Path):
+        norm_calls.append(Path(input_path))
+        with real_norm(input_path) as tmp_wav:
+            yielded_tmps.append(Path(tmp_wav))
+            yield tmp_wav
+
+    monkeypatch.setattr(audio_mod, "normalized_audio_wav", _spied_normalized_audio_wav)
+
+    resp = client.post(
+        f"/api/v1/jobs/{child_id}/speakers/confirm",
+        json={
+            "speakers": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "new_profile_name": "王經理",
+                    "add_to_voiceprint": True,
+                },
+                {
+                    "speaker_label": "SPEAKER_01",
+                    "new_profile_name": "李主任",
+                    "add_to_voiceprint": True,
+                },
+                {
+                    "speaker_label": "SPEAKER_02",
+                    "profile_id": p_existing,
+                    "add_to_voiceprint": True,
+                },
+                {
+                    "speaker_label": "SPEAKER_04",
+                    "profile_id": p_existing,
+                    "display_name": "短語者",
+                    "add_to_voiceprint": True,
+                },
+                {
+                    "speaker_label": "SPEAKER_05",
+                    "display_name": "來賓",
+                    "add_to_voiceprint": False,
+                },
+            ]
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    # 1. 同批多位待擷取說話者只轉檔一次，且暫存檔退出即刪除
+    assert len(norm_calls) == 1
+    assert len(yielded_tmps) == 1
+    assert not yielded_tmps[0].exists()
+
+    # 2. 全部顯示名稱與重匯出不受影響
+    assert body["speakers"] == {
+        "SPEAKER_00": "王經理",
+        "SPEAKER_01": "李主任",
+        "SPEAKER_02": "張組長",
+        "SPEAKER_04": "短語者",
+        "SPEAKER_05": "來賓",
+    }
+    assert "transcript" in body["re_exported_kinds"]
+    assert "srt" in body["re_exported_kinds"]
+    md_after = transcript_path.read_text(encoding="utf-8")
+    assert "[王經理]**" in md_after
+    assert "[李主任]**" in md_after
+    assert "[張組長]**" in md_after
+    assert "[短語者]**" in md_after
+    assert "[來賓]**" in md_after
+
+    # 3. 僅達標的 SPEAKER_00 與 SPEAKER_01 入庫，未達標者未污染既有 Profile
+    assert len(body["enrolled_sample_ids"]) == 2
+    assert len(body["created_profiles"]) == 2
+    assert client.get(f"/api/v1/voiceprints/profiles/{p_existing}").json()["sample_count"] == 0
+    assert (child_dir / "speaker_clips" / "SPEAKER_00.wav").is_file()
+    assert (child_dir / "speaker_clips" / "SPEAKER_01.wav").is_file()
+    assert not (child_dir / "speaker_clips" / "SPEAKER_02.wav").exists()
+    assert not (child_dir / "speaker_clips" / "SPEAKER_04.wav").exists()
+    assert client.get(f"/api/v1/jobs/{child_id}/speakers/SPEAKER_00/audio").status_code == 200
+
+    # 4. warnings 明確指出未達標說話者，且 confirmed_to_voiceprint 正確
+    warnings_joined = "\n".join(body["warnings"])
+    assert "SPEAKER_02" in warnings_joined
+    assert "SPEAKER_04" in warnings_joined
+    vp_by_lbl = {s["speaker_label"]: s for s in body["voiceprints"]}
+    assert vp_by_lbl["SPEAKER_00"]["confirmed_to_voiceprint"] is True
+    assert vp_by_lbl["SPEAKER_00"]["has_preview_clip"] is True
+    assert vp_by_lbl["SPEAKER_01"]["confirmed_to_voiceprint"] is True
+    assert vp_by_lbl["SPEAKER_01"]["has_preview_clip"] is True
+    assert vp_by_lbl["SPEAKER_02"]["confirmed_to_voiceprint"] is False
+    assert vp_by_lbl["SPEAKER_02"]["has_preview_clip"] is False
+    assert vp_by_lbl["SPEAKER_04"]["confirmed_to_voiceprint"] is False
+    assert vp_by_lbl["SPEAKER_04"]["has_preview_clip"] is False
+    assert vp_by_lbl["SPEAKER_05"]["confirmed_to_voiceprint"] is False
+
+    # 5. 已有快取片段後再次確認入庫，不應重複呼叫 normalized_audio_wav
+    p_wang = next(
+        p["profile_id"] for p in body["created_profiles"] if p["display_name"] == "王經理"
+    )
+    again_resp = client.post(
+        f"/api/v1/jobs/{child_id}/speakers/confirm",
+        json={
+            "speakers": [
+                {
+                    "speaker_label": "SPEAKER_00",
+                    "profile_id": p_wang,
+                    "add_to_voiceprint": True,
+                }
+            ]
+        },
+    )
+    assert again_resp.status_code == 200, again_resp.text
+    assert len(norm_calls) == 1
+
+    # 6. raw_asr 中不存在時間軸的說話者勾選 add_to_voiceprint=True → 400
+    missing_lbl_resp = client.post(
+        f"/api/v1/jobs/{child_id}/speakers/confirm",
+        json={
+            "speakers": [
+                {
+                    "speaker_label": "SPEAKER_99",
+                    "profile_id": p_wang,
+                    "add_to_voiceprint": True,
+                }
+            ]
+        },
+    )
+    assert missing_lbl_resp.status_code == 400
+
+
+def test_import_sample_from_job_on_demand_extraction_caching_and_quality_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """from-job 應支援舊任務與 from_fusion 子任務按需防重疊擷取、快取不覆蓋已確認狀態，並於不達標或無音訊時回 400。"""
+    import contextlib
+    import json
+    import uuid
+    import pipeline.audio as audio_mod
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.voiceprint.repo import open_voiceprint_repo
+
+    client, ctx = _make_vp_app(tmp_path)
+    p_target = client.post(
+        "/api/v1/voiceprints/profiles", json={"display_name": "吳總監"}
+    ).json()["profile_id"]
+    p_other = client.post(
+        "/api/v1/voiceprints/profiles", json={"display_name": "陳經理"}
+    ).json()["profile_id"]
+
+    parent_id = str(uuid.uuid4())
+    parent_dir = ctx["jobs_dir"] / parent_id
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    parent_audio = _write_multi_speaker_wav(
+        parent_dir / "legacy.wav",
+        [
+            (3.5, 220.0),  # SPEAKER_00
+            (3.5, 660.0),  # SPEAKER_01
+            (3.0, 440.0),  # SPEAKER_02 + SPEAKER_03 overlap
+            (1.2, 440.0),  # SPEAKER_04 too short
+        ],
+    )
+    raw_payload = {
+        "schema_version": 1,
+        "recording": "legacy.wav",
+        "language": "zh",
+        "diarization_backend": "nemotron3",
+        "segments": [
+            {
+                "segment_id": 0,
+                "start": 0.0,
+                "end": 3.5,
+                "speaker": "SPEAKER_00",
+                "results": {"cohere": {"text": "段落零", "error": None}},
+            },
+            {
+                "segment_id": 1,
+                "start": 3.5,
+                "end": 7.0,
+                "speaker": "SPEAKER_01",
+                "results": {"cohere": {"text": "段落一", "error": None}},
+            },
+            {
+                "segment_id": 2,
+                "start": 7.0,
+                "end": 10.0,
+                "speaker": "SPEAKER_02",
+                "results": {"cohere": {"text": "段落二", "error": None}},
+            },
+            {
+                "segment_id": 3,
+                "start": 7.0,
+                "end": 10.0,
+                "speaker": "SPEAKER_03",
+                "results": {"cohere": {"text": "段落三", "error": None}},
+            },
+            {
+                "segment_id": 4,
+                "start": 10.0,
+                "end": 11.2,
+                "speaker": "SPEAKER_04",
+                "results": {"cohere": {"text": "段落四", "error": None}},
+            },
+        ],
+    }
+    legacy_raw = parent_dir / "legacy_raw_asr.json"
+    legacy_raw.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+
+    child_id = str(uuid.uuid4())
+    child_dir = ctx["jobs_dir"] / child_id
+    child_dir.mkdir(parents=True, exist_ok=True)
+    child_raw = child_dir / "child_raw_asr.json"
+    child_raw.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+
+    no_audio_id = str(uuid.uuid4())
+    no_audio_dir = ctx["jobs_dir"] / no_audio_id
+    no_audio_dir.mkdir(parents=True, exist_ok=True)
+    no_audio_raw = no_audio_dir / "raw_asr.json"
+    no_audio_raw.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
+
+    j_repo = open_job_repo(ctx["j_url"])
+    j_repo.create_job(
+        parent_id,
+        audio_uri="legacy.wav",
+        domain_tag="資安",
+        raw_asr_path=str(parent_dir / "raw_asr.json"),
+        audio_path=str(parent_audio),
+        job_status="llm_done",
+        request_params=json.dumps({"language": "zh"}),
+    )
+    j_repo.create_job(
+        child_id,
+        audio_uri="legacy.wav",
+        domain_tag="資安",
+        kind="raw_asr",
+        raw_asr_path=str(child_raw),
+        audio_path=None,
+        job_status="llm_done",
+        request_params=json.dumps({"language": "zh", "parent_job_id": parent_id}),
+    )
+    j_repo.create_job(
+        no_audio_id,
+        audio_uri="missing.wav",
+        domain_tag="資安",
+        kind="raw_asr",
+        raw_asr_path=str(no_audio_raw),
+        audio_path=None,
+        job_status="llm_done",
+        request_params=json.dumps({"language": "zh"}),
+    )
+    j_repo.close()
+
+    # child_id 的 SPEAKER_00 已有人工確認狀態與分數（但尚未切 preview_clip）
+    vp_repo = open_voiceprint_repo(ctx["vp_url"], clips_dir=ctx["vp_clips"])
+    vp_repo.upsert_job_speaker_voiceprint(
+        job_id=child_id,
+        speaker_label="SPEAKER_00",
+        status="human_confirmed",
+        matched_profile_id=p_target,
+        score=0.91,
+        margin=0.22,
+        embedding_model=CAMPPLUS_MODEL_NAME,
+        confirmed_to_voiceprint=True,
+        preview_clip_path=None,
+    )
+    vp_repo.close()
+
+    real_norm = audio_mod.normalized_audio_wav
+    norm_calls: list[Path] = []
+    yielded_tmps: list[Path] = []
+
+    @contextlib.contextmanager
+    def _spied_norm(input_path: Path):
+        norm_calls.append(Path(input_path))
+        with real_norm(input_path) as tmp_wav:
+            yielded_tmps.append(Path(tmp_wav))
+            yield tmp_wav
+
+    monkeypatch.setattr(audio_mod, "normalized_audio_wav", _spied_norm)
+
+    # 1. from_fusion 子任務首次匯入 SPEAKER_00 → 按需擷取 + 回填 preview_clip_path + 不覆蓋確認狀態與分數
+    imp_child = client.post(
+        f"/api/v1/voiceprints/profiles/{p_target}/samples/from-job",
+        json={"job_id": child_id, "speaker_label": "SPEAKER_00"},
+    )
+    assert imp_child.status_code == 201, imp_child.text
+    assert len(norm_calls) == 1
+    assert not yielded_tmps[0].exists()
+    cached_child_clip = child_dir / "speaker_clips" / "SPEAKER_00.wav"
+    assert cached_child_clip.is_file()
+    assert client.get(f"/api/v1/jobs/{child_id}/speakers/SPEAKER_00/audio").status_code == 200
+
+    vp_repo2 = open_voiceprint_repo(ctx["vp_url"], clips_dir=ctx["vp_clips"])
+    jsv_child = vp_repo2.get_job_speaker_voiceprint(child_id, "SPEAKER_00")
+    vp_repo2.close()
+    assert jsv_child is not None
+    assert jsv_child.preview_clip_path == str(cached_child_clip.resolve())
+    assert jsv_child.status == "human_confirmed"
+    assert jsv_child.matched_profile_id == p_target
+    assert jsv_child.score == pytest.approx(0.91)
+    assert jsv_child.margin == pytest.approx(0.22)
+    assert jsv_child.confirmed_to_voiceprint is True
+
+    # 2. 再次匯入同一位說話者應沿用快取片段，不再轉檔
+    imp_child_again = client.post(
+        f"/api/v1/voiceprints/profiles/{p_target}/samples/from-job",
+        json={"job_id": child_id, "speaker_label": "SPEAKER_00"},
+    )
+    assert imp_child_again.status_code == 201, imp_child_again.text
+    assert len(norm_calls) == 1
+
+    # 3. 舊錄音任務無 job_speaker_voiceprints 列時匯入 SPEAKER_01 → 成功並寫入快取記錄
+    imp_legacy = client.post(
+        f"/api/v1/voiceprints/profiles/{p_other}/samples/from-job",
+        json={"job_id": parent_id, "speaker_label": "SPEAKER_01"},
+    )
+    assert imp_legacy.status_code == 201, imp_legacy.text
+    assert len(norm_calls) == 2
+    assert not yielded_tmps[1].exists()
+    assert (parent_dir / "speaker_clips" / "SPEAKER_01.wav").is_file()
+    parent_vps = {
+        s["speaker_label"]: s
+        for s in client.get(f"/api/v1/jobs/{parent_id}/speakers/voiceprints").json()["speakers"]
+    }
+    assert parent_vps["SPEAKER_01"]["has_preview_clip"] is True
+
+    # 4. 品質門檻失敗（全重疊 / 過短）或無可播放錄音／時間軸 → 400，且絕不污染聲紋庫
+    before_target_count = client.get(f"/api/v1/voiceprints/profiles/{p_target}").json()["sample_count"]
+    before_other_count = client.get(f"/api/v1/voiceprints/profiles/{p_other}").json()["sample_count"]
+
+    overlap_err = client.post(
+        f"/api/v1/voiceprints/profiles/{p_other}/samples/from-job",
+        json={"job_id": child_id, "speaker_label": "SPEAKER_02"},
+    )
+    assert overlap_err.status_code == 400
+    assert "語音" in overlap_err.json()["detail"] or "重疊" in overlap_err.json()["detail"]
+
+    short_err = client.post(
+        f"/api/v1/voiceprints/profiles/{p_other}/samples/from-job",
+        json={"job_id": child_id, "speaker_label": "SPEAKER_04"},
+    )
+    assert short_err.status_code == 400
+
+    no_timeline_err = client.post(
+        f"/api/v1/voiceprints/profiles/{p_other}/samples/from-job",
+        json={"job_id": child_id, "speaker_label": "SPEAKER_99"},
+    )
+    assert no_timeline_err.status_code == 400
+
+    no_audio_err = client.post(
+        f"/api/v1/voiceprints/profiles/{p_other}/samples/from-job",
+        json={"job_id": no_audio_id, "speaker_label": "SPEAKER_00"},
+    )
+    assert no_audio_err.status_code == 400
+
+    assert client.get(f"/api/v1/voiceprints/profiles/{p_target}").json()["sample_count"] == before_target_count
+    assert client.get(f"/api/v1/voiceprints/profiles/{p_other}").json()["sample_count"] == before_other_count
+    assert all(not p.exists() for p in yielded_tmps)
+
+
+
+
+
 
