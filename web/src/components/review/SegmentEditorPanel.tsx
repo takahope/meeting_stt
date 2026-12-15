@@ -2,6 +2,8 @@ import { useRef, useMemo, useState, type RefObject } from 'react';
 import { ArrowRight, Check, RotateCcw, User } from 'lucide-react';
 import type { Schemas } from '../../api/client';
 import { Button } from '../ui/Button';
+import { SegmentAudioBar } from './SegmentAudioBar';
+import type { SegmentAudioPlayerController } from './useSegmentAudioPlayer';
 import { formatTimeRange, getSpeakerLabel, splitTextWithCorrections } from './reviewUtils';
 
 interface SegmentEditorPanelProps {
@@ -11,6 +13,8 @@ interface SegmentEditorPanelProps {
   isDone: boolean;
   hasNext: boolean;
   showSpeaker?: boolean;
+  hasPlayableAudio: boolean;
+  audioPlayer: SegmentAudioPlayerController;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onChangeText: (nextText: string) => void;
   onRevert: () => void;
@@ -25,6 +29,8 @@ export function SegmentEditorPanel({
   isDone,
   hasNext,
   showSpeaker = true,
+  hasPlayableAudio,
+  audioPlayer,
   textareaRef,
   onChangeText,
   onRevert,
@@ -102,6 +108,9 @@ export function SegmentEditorPanel({
           </Button>
         </div>
       </div>
+
+      {/* 段落音訊播放列（位於工具列正下方、編輯框正上方） */}
+      <SegmentAudioBar hasPlayableAudio={hasPlayableAudio} player={audioPlayer} />
 
       {/* 編輯主體 */}
       <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">

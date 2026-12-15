@@ -12,10 +12,14 @@ export function ShortcutHelpModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const shortcuts = [
+  const shortcuts: Array<{ keys: string[]; altKeys?: string[]; desc: string }> = [
     { keys: ['J'], desc: '切換到下一段（焦點不在輸入框時）' },
     { keys: ['K'], desc: '切換到上一段（焦點不在輸入框時）' },
     { keys: ['⌘', '↵'], desc: '標記目前段落為已完成並跳到下一段（編輯框內亦有效）' },
+    { keys: ['Space'], altKeys: ['⌥', 'Space'], desc: '播放／暫停目前段落錄音（框外單鍵／編輯框內 ⌥）' },
+    { keys: ['R'], altKeys: ['⌥', 'R'], desc: '從段首重播目前段落（框外單鍵／編輯框內 ⌥）' },
+    { keys: ['B'], altKeys: ['⌥', 'B'], desc: '倒退 2 秒（框外單鍵／編輯框內 ⌥）' },
+    { keys: ['L'], altKeys: ['⌥', 'L'], desc: '切換單段循環播放（框外單鍵／編輯框內 ⌥）' },
     { keys: ['1', '2', '3'], desc: '將對應引擎原文帶入定稿區（焦點不在輸入框時）' },
     { keys: ['?'], desc: '開啟或關閉快捷鍵說明（焦點不在輸入框時）' },
   ];
@@ -25,7 +29,7 @@ export function ShortcutHelpModal({
       open={open}
       onClose={onClose}
       title="快捷鍵說明"
-      maxWidthClass="max-w-md"
+      maxWidthClass="max-w-lg"
       footer={
         <Button variant="primary" size="sm" onClick={onClose}>
           關閉
@@ -48,6 +52,19 @@ export function ShortcutHelpModal({
                   {keyLabel}
                 </kbd>
               ))}
+              {item.altKeys ? (
+                <>
+                  <span className="text-text-muted text-ui-xs px-0.5">/</span>
+                  {item.altKeys.map((keyLabel, idx) => (
+                    <kbd
+                      key={`alt-${keyLabel}-${idx}`}
+                      className="px-1.5 py-0.5 bg-canvas border border-border rounded-[4px] font-mono text-ui-xs text-text-main"
+                    >
+                      {keyLabel}
+                    </kbd>
+                  ))}
+                </>
+              ) : null}
             </span>
           </div>
         ))}

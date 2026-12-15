@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Pause, Play } from 'lucide-react';
 import type { Schemas } from '../../api/client';
 import { formatTimeRange, getInitialSegmentText, getSpeakerLabel } from './reviewUtils';
 
@@ -12,8 +12,11 @@ interface SegmentListPanelProps {
   doneSet: Set<string>;
   timingEngine?: string | null;
   showSpeaker?: boolean;
+  hasPlayableAudio?: boolean;
+  playingSegmentId?: string | null;
   onSelect: (segId: string) => void;
   onToggleDone: (segId: string) => void;
+  onTogglePlaySegment?: (segment: Schemas['JobSegmentOut']) => void;
 }
 
 export function SegmentListPanel({
@@ -23,8 +26,11 @@ export function SegmentListPanel({
   doneSet,
   timingEngine,
   showSpeaker = true,
+  hasPlayableAudio = false,
+  playingSegmentId = null,
   onSelect,
   onToggleDone,
+  onTogglePlaySegment,
 }: SegmentListPanelProps) {
   const [filter, setFilter] = useState<ListFilter>('all');
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -122,6 +128,7 @@ export function SegmentListPanel({
             const isModified = currentText !== initialText;
             const isDone = doneSet.has(segId);
             const isActive = segId === selectedId;
+            const isRowPlaying = hasPlayableAudio && playingSegmentId === segId;
             const speakerLabel = getSpeakerLabel(seg);
             const correctionCount = seg.applied_corrections.length;
 
@@ -192,6 +199,35 @@ export function SegmentListPanel({
                   ) : null}
                 </button>
 
+                {hasPlayableAudio ? (
+                  <button
+                    type="button"
+                    aria-label={
+                      isRowPlaying
+                        ? `暫停第 ${seg.segment_id} 段錄音`
+                        : `播放第 ${seg.segment_id} 段錄音`
+                    }
+                    aria-pressed={isRowPlaying}
+                    data-playing={isRowPlaying ? 'true' : undefined}
+                    title={isRowPlaying ? '暫停播放' : '播放此段錄音'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onTogglePlaySegment?.(seg);
+                    }}
+                    className={`mt-0.5 w-6 h-6 rounded-full shrink-0 flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      isRowPlaying
+                        ? 'bg-primary text-on-primary shadow-sm'
+                        : 'text-text-muted hover:text-primary-accent hover:bg-surface-elevated'
+                    }`}
+                  >
+                    {isRowPlaying ? (
+                      <Pause className="w-3 h-3" aria-hidden="true" />
+                    ) : (
+                      <Play className="w-3 h-3 translate-x-[0.5px]" aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
+
                 {/* 圓形勾選圖示（保留 role=checkbox 語意供輔助科技與測試使用） */}
                 <div
                   role="checkbox"
@@ -202,6 +238,7 @@ export function SegmentListPanel({
                   onKeyDown={(e) => {
                     if (e.key === ' ' || e.key === 'Enter') {
                       e.preventDefault();
+                      e.stopPropagation();
                       onToggleDone(segId);
                     }
                   }}

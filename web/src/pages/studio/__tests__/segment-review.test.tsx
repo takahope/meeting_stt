@@ -1,8 +1,9 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
-import type { Schemas } from '../../../api/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setStoredApiKey, type Schemas } from '../../../api/client';
+import { computeSegmentClipWindow } from '../../../components/review/useSegmentAudioPlayer';
 import { makeJob } from '../../../test/factories';
 import { server } from '../../../test/msw';
 import { renderAppAt } from '../../../test/render';
@@ -543,5 +544,486 @@ describe('Ticket 34 逐段審閱與定稿 (/studio/jobs/:id/review)', () => {
     expect(within(listSection).getByText('00:10–00:25')).toBeInTheDocument();
     expect(within(listSection).queryByText('SPEAKER_00')).not.toBeInTheDocument();
     expect(within(editorSection).queryByText('SPEAKER_00')).not.toBeInTheDocument();
+  });
+});
+
+describe('Ticket 66 逐段審閱頁段落音訊播放列、清單快速播放與校稿快捷鍵', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function mockMediaElement() {
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() => Promise.resolve());
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => {});
+    return { playSpy, pauseSpy };
+  }
+
+  it('computeSegmentClipWindow 正確計算前後 0.25s 緩衝並受 0 與 mediaDuration 邊界約束', () => {
+    expect(computeSegmentClipWindow(0.1, 3.0, null)).toEqual({
+      clipStart: 0,
+      clipEnd: 3.25,
+    });
+    expect(computeSegmentClipWindow(252, 285, 285.1)).toEqual({
+      clipStart: 251.75,
+      clipEnd: 285.1,
+    });
+    expect(computeSegmentClipWindow(10, 20, 1200)).toEqual({
+      clipStart: 9.75,
+      clipEnd: 20.25,
+    });
+  });
+
+  it('渲染段落音訊播放列，支援 0.25s 緩衝起播、相對進度條點擊跳轉、倒退 2 秒下限與重播本段', async () => {
+    const user = userEvent.setup();
+    const { playSpy, pauseSpy } = mockMediaElement();
+    setupReviewHandlers();
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const editorSection = await screen.findByRole('region', { name: '定稿編輯區' });
+    const audioEl = document.querySelector('audio') as HTMLAudioElement | null;
+    expect(audioEl).not.toBeNull();
+    expect(audioEl?.getAttribute('src')).toBe(`/api/v1/jobs/${JOB_ID}/audio`);
+
+    // 相對時間初始為 00:00 / 00:33（251.75s ~ 285.25s = 33.5s）
+    expect(within(editorSection).getByText('00:00 / 00:33')).toBeInTheDocument();
+
+    // 播放本段：從 clipStart = 251.75 開始播放
+    const playBtn = within(editorSection).getByRole('button', { name: '播放本段' });
+    await user.click(playBtn);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(audioEl!.currentTime).toBeCloseTo(251.75, 2);
+    expect(within(editorSection).getByRole('button', { name: '暫停播放' })).toBeInTheDocument();
+
+    // 點擊相對進度條 50% 位置 -> 跳轉至 251.75 + 33.5 * 0.5 = 268.50
+    const slider = within(editorSection).getByRole('slider', { name: /本段.*進度/ });
+    vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 200,
+      bottom: 12,
+      width: 200,
+      height: 12,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent.click(slider, { clientX: 100 });
+    expect(audioEl!.currentTime).toBeCloseTo(268.5, 2);
+
+    // 倒退 2 秒 -> 266.50；接近段首再倒退下限不低於 clipStart (251.75)
+    const backBtn = within(editorSection).getByRole('button', { name: '倒退 2 秒' });
+    await user.click(backBtn);
+    expect(audioEl!.currentTime).toBeCloseTo(266.5, 2);
+
+    audioEl!.currentTime = 252.5;
+    fireEvent(audioEl!, new Event('timeupdate'));
+    await user.click(backBtn);
+    expect(audioEl!.currentTime).toBeCloseTo(251.75, 2);
+
+    // 暫停後再點擊重播本段 -> 跳回 clipStart 并呼叫 play
+    await user.click(within(editorSection).getByRole('button', { name: '暫停播放' }));
+    expect(pauseSpy).toHaveBeenCalled();
+
+    audioEl!.currentTime = 260;
+    await user.click(within(editorSection).getByRole('button', { name: '重播本段' }));
+    expect(audioEl!.currentTime).toBeCloseTo(251.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('has_playable_audio 為 false 時呈現單行無音訊提示條且不顯示播放控制或清單播放鈕', async () => {
+    let tokenRequested = false;
+    server.use(
+      http.post(`/api/v1/jobs/${JOB_ID}/audio-token`, () => {
+        tokenRequested = true;
+        return HttpResponse.json({ token: 'unexpected', expires_in_sec: 600 });
+      }),
+    );
+    setupReviewHandlers(
+      makeSegmentsResponse(),
+      makeJob({
+        job_id: JOB_ID,
+        title: '外部匯入任務',
+        has_audio: false,
+        has_playable_audio: false,
+      }),
+    );
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const editorSection = await screen.findByRole('region', { name: '定稿編輯區' });
+    const listSection = screen.getByRole('region', { name: '段落清單' });
+
+    expect(
+      within(editorSection).getByText(/未保留原始錄音|無法播放音訊/),
+    ).toBeInTheDocument();
+    expect(document.querySelector('audio')).toBeNull();
+    expect(within(editorSection).queryByRole('button', { name: '播放本段' })).not.toBeInTheDocument();
+    expect(within(listSection).queryByRole('button', { name: /播放第/ })).not.toBeInTheDocument();
+    expect(tokenRequested).toBe(false);
+  });
+
+  it('倍速切換與切段自動播持久化於 localStorage，Loop 關閉時停於段尾再播重頭，開啟時自動循環，卸載自動暫停', async () => {
+    const user = userEvent.setup();
+    const { playSpy, pauseSpy } = mockMediaElement();
+    setupReviewHandlers();
+
+    const firstRender = renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+    const editorSection = await screen.findByRole('region', { name: '定稿編輯區' });
+    const audioEl = document.querySelector('audio') as HTMLAudioElement;
+
+    // 預設 1.0x，切換至 1.25x 與切段自動播開啟
+    const rateBtn = within(editorSection).getByRole('button', { name: /播放倍速/ });
+    expect(rateBtn).toHaveTextContent('1.0x');
+    await user.click(rateBtn);
+    expect(rateBtn).toHaveTextContent('1.25x');
+    expect(audioEl.playbackRate).toBe(1.25);
+
+    const autoPlayBtn = within(editorSection).getByRole('button', { name: '切段自動播' });
+    expect(autoPlayBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(autoPlayBtn);
+    expect(autoPlayBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 重新掛載後從 localStorage 還原 1.25x 與切段自動播開啟
+    firstRender.unmount();
+
+    const secondRender = renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+    const editorSection2 = await screen.findByRole('region', { name: '定稿編輯區' });
+    const audioEl2 = document.querySelector('audio') as HTMLAudioElement;
+    expect(within(editorSection2).getByRole('button', { name: /播放倍速/ })).toHaveTextContent(
+      '1.25x',
+    );
+    expect(
+      within(editorSection2).getByRole('button', { name: '切段自動播' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    // 初始載入不自動播
+    expect(playSpy).not.toHaveBeenCalled();
+
+    // 開始播放第 1 段（clipStart = 251.75, clipEnd = 285.25）
+    await user.click(within(editorSection2).getByRole('button', { name: '播放本段' }));
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(audioEl2.playbackRate).toBe(1.25);
+
+    // Loop 關閉時到達 clipEnd -> 自動暫停停駐段尾
+    pauseSpy.mockClear();
+    audioEl2.currentTime = 285.25;
+    fireEvent(audioEl2, new Event('timeupdate'));
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(audioEl2.currentTime).toBeCloseTo(285.25, 2);
+    expect(within(editorSection2).getByRole('button', { name: '播放本段' })).toBeInTheDocument();
+
+    // 在段尾再次按播放 -> 自動跳回 clipStart (251.75) 並開播
+    await user.click(within(editorSection2).getByRole('button', { name: '播放本段' }));
+    expect(audioEl2.currentTime).toBeCloseTo(251.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+
+    // 開啟單段循環（Loop）-> 到達 clipEnd 不暫停，直接跳回 clipStart 續播
+    const loopBtn = within(editorSection2).getByRole('button', { name: '單段循環' });
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(loopBtn);
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'true');
+
+    pauseSpy.mockClear();
+    audioEl2.currentTime = 285.3;
+    fireEvent(audioEl2, new Event('timeupdate'));
+    expect(pauseSpy).not.toHaveBeenCalled();
+    expect(audioEl2.currentTime).toBeCloseTo(251.75, 2);
+    expect(within(editorSection2).getByRole('button', { name: '暫停播放' })).toBeInTheDocument();
+
+    // 播放中卸載元件會自動呼叫 pause() 清理
+    pauseSpy.mockClear();
+    secondRender.unmount();
+    expect(pauseSpy).toHaveBeenCalled();
+  });
+
+  it('左側段落清單快速播放鈕支援選段即播與同段暫停，並驗證切段自動播搭配 J / K / ⌘↵', async () => {
+    const user = userEvent.setup();
+    const { playSpy, pauseSpy } = mockMediaElement();
+    setupReviewHandlers();
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const listSection = await screen.findByRole('region', { name: '段落清單' });
+    const editorSection = screen.getByRole('region', { name: '定稿編輯區' });
+    const audioEl = document.querySelector('audio') as HTMLAudioElement;
+    const editor = within(editorSection).getByLabelText('定稿編輯內容') as HTMLTextAreaElement;
+
+    // 切段自動播預設關閉：點擊第 2 段文字列僅切段並對齊 clipStart (287.75)，不自動播放
+    await user.click(within(listSection).getByRole('button', { name: /#2/ }));
+    expect(editor.value).toBe('VPN 雙因素認證下週一上線。');
+    expect(audioEl.currentTime).toBeCloseTo(287.75, 2);
+    expect(playSpy).not.toHaveBeenCalled();
+
+    // 點擊第 3 段的清單快速播放鈕 -> 即使切段自動播關閉，仍立即選取第 3 段並從 319.75 開播
+    const quickPlay3 = within(listSection).getByRole('button', { name: '播放第 3 段錄音' });
+    await user.click(quickPlay3);
+    expect(editor.value).toBe('請法遵稽核單位確認紀錄匯出。');
+    expect(audioEl.currentTime).toBeCloseTo(319.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // 正在播放第 3 段時，該列按鈕變為「暫停第 3 段錄音」，再點一次即暫停
+    const quickPause3 = within(listSection).getByRole('button', { name: '暫停第 3 段錄音' });
+    expect(quickPause3).toHaveAttribute('aria-pressed', 'true');
+    pauseSpy.mockClear();
+    await user.click(quickPause3);
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(within(listSection).getByRole('button', { name: '播放第 3 段錄音' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+
+    // 點擊第 1 段文字列回到第 1 段（切段自動播仍關閉 -> 暫停在 251.75）
+    await user.click(within(listSection).getByRole('button', { name: /#1/ }));
+    expect(audioEl.currentTime).toBeCloseTo(251.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // 開啟「切段自動播」後，測試 J / K / ⌘↵ 皆自動開播新段
+    await user.click(within(editorSection).getByRole('button', { name: '切段自動播' }));
+    playSpy.mockClear();
+
+    // 讓焦點離開按鈕並按 J 切換到第 2 段 -> 自動開播 287.75
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await user.keyboard('j');
+    expect(editor.value).toBe('VPN 雙因素認證下週一上線。');
+    expect(audioEl.currentTime).toBeCloseTo(287.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // 按 K 切回第 1 段 -> 自動開播 251.75
+    await user.keyboard('k');
+    expect(editor.value).toBe('各位早，今天資安週會報告零信任架構進度。');
+    expect(audioEl.currentTime).toBeCloseTo(251.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+
+    // 在編輯框內按 ⌘↵ 標記完成並跳至第 2 段 -> 自動開播 287.75
+    await user.click(editor);
+    await user.keyboard('{Meta>}{Enter}{/Meta}');
+    expect(editor.value).toBe('VPN 雙因素認證下週一上線。');
+    expect(audioEl.currentTime).toBeCloseTo(287.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('雙層音訊快捷鍵：編輯框外單鍵、編輯框內 ⌥+e.code、防干擾 isComposing/⌘Space 與 ? 說明彈窗同步更新', async () => {
+    const user = userEvent.setup();
+    const { playSpy, pauseSpy } = mockMediaElement();
+    setupReviewHandlers();
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const editorSection = await screen.findByRole('region', { name: '定稿編輯區' });
+    const editor = within(editorSection).getByLabelText('定稿編輯內容') as HTMLTextAreaElement;
+    const audioEl = document.querySelector('audio') as HTMLAudioElement;
+    const loopBtn = within(editorSection).getByRole('button', { name: '單段循環' });
+
+    // 1. 編輯框外單鍵：Space 播/停、B 倒退 2s、R 重播、L 循環
+    await user.keyboard(' ');
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(within(editorSection).getByRole('button', { name: '暫停播放' })).toBeInTheDocument();
+
+    audioEl.currentTime = 260;
+    await user.keyboard('b');
+    expect(audioEl.currentTime).toBeCloseTo(258, 2);
+
+    await user.keyboard('r');
+    expect(audioEl.currentTime).toBeCloseTo(251.75, 2);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.keyboard('l');
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await user.keyboard(' ');
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+    // 2. 焦點在編輯框內：單鍵 r/b/l/Space 正常輸入文字，不觸發播放器
+    await user.click(editor);
+    const originalText = editor.value;
+    await user.keyboard('rbl ');
+    expect(editor.value).toBe(`${originalText}rbl `);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 3. 編輯框內 ⌥ + e.code（模擬 macOS Option 衍生字元 key 如 ®/∫/¬，並檢查 preventDefault）
+    const altSpaceEvt = new KeyboardEvent('keydown', {
+      key: '\u00a0',
+      code: 'Space',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      editor.dispatchEvent(altSpaceEvt);
+    });
+    expect(altSpaceEvt.defaultPrevented).toBe(true);
+    expect(playSpy).toHaveBeenCalledTimes(3);
+
+    audioEl.currentTime = 265;
+    const altBEvt = new KeyboardEvent('keydown', {
+      key: '∫',
+      code: 'KeyB',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      editor.dispatchEvent(altBEvt);
+    });
+    expect(altBEvt.defaultPrevented).toBe(true);
+    expect(audioEl.currentTime).toBeCloseTo(263, 2);
+
+    const altREvt = new KeyboardEvent('keydown', {
+      key: '®',
+      code: 'KeyR',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      editor.dispatchEvent(altREvt);
+    });
+    expect(altREvt.defaultPrevented).toBe(true);
+    expect(audioEl.currentTime).toBeCloseTo(251.75, 2);
+
+    const altLEvt = new KeyboardEvent('keydown', {
+      key: '¬',
+      code: 'KeyL',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      editor.dispatchEvent(altLEvt);
+    });
+    expect(altLEvt.defaultPrevented).toBe(true);
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // 4. 不可干擾 ⌘Space / ⌃Space 與 isComposing 中文組字
+    const metaSpaceEvt = new KeyboardEvent('keydown', {
+      key: ' ',
+      code: 'Space',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const ctrlSpaceEvt = new KeyboardEvent('keydown', {
+      key: ' ',
+      code: 'Space',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const composingEvt = new KeyboardEvent('keydown', {
+      key: ' ',
+      code: 'Space',
+      altKey: true,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    const playCallsBefore = playSpy.mock.calls.length;
+    const pauseCallsBefore = pauseSpy.mock.calls.length;
+    act(() => {
+      editor.dispatchEvent(metaSpaceEvt);
+      editor.dispatchEvent(ctrlSpaceEvt);
+      editor.dispatchEvent(composingEvt);
+    });
+    expect(metaSpaceEvt.defaultPrevented).toBe(false);
+    expect(ctrlSpaceEvt.defaultPrevented).toBe(false);
+    expect(composingEvt.defaultPrevented).toBe(false);
+    expect(playSpy).toHaveBeenCalledTimes(playCallsBefore);
+    expect(pauseSpy).toHaveBeenCalledTimes(pauseCallsBefore);
+
+    // 5. 開啟 ? 說明 Modal 時停用音訊快捷鍵，且說明內容與頁尾提示列含雙層播放鍵
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveTextContent(/Space/);
+    expect(footer).toHaveTextContent(/⌥Space/);
+
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await user.keyboard('?');
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Space');
+    expect(dialog).toHaveTextContent('⌥');
+    expect(dialog).toHaveTextContent(/播放／暫停|播放/);
+    expect(dialog).toHaveTextContent(/重播/);
+    expect(dialog).toHaveTextContent(/倒退 2 秒/);
+    expect(dialog).toHaveTextContent(/循環/);
+
+    // Modal 開啟時按 Alt+Space 不應觸發播放控制
+    const modalAltSpace = new KeyboardEvent('keydown', {
+      key: ' ',
+      code: 'Space',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(modalAltSpace);
+    });
+    expect(playSpy).toHaveBeenCalledTimes(playCallsBefore);
+    expect(pauseSpy).toHaveBeenCalledTimes(pauseCallsBefore);
+  });
+
+  it('已設定 SERVICE_API_KEY 時換發短效票券（URL 不暴露主金鑰），audio 錯誤時自動換發一次，再失敗提供手動重試', async () => {
+    const user = userEvent.setup();
+    mockMediaElement();
+    setStoredApiKey('super-secret-master-key');
+
+    let tokenRequestCount = 0;
+    let lastAuthHeader: string | null = null;
+    server.use(
+      http.post(`/api/v1/jobs/${JOB_ID}/audio-token`, ({ request }) => {
+        tokenRequestCount += 1;
+        lastAuthHeader = request.headers.get('authorization');
+        return HttpResponse.json({
+          token: `short-token-${tokenRequestCount}`,
+          expires_in_sec: 600,
+        });
+      }),
+    );
+    setupReviewHandlers();
+
+    renderAppAt([`/studio/jobs/${JOB_ID}/review`]);
+
+    const editorSection = await screen.findByRole('region', { name: '定稿編輯區' });
+    await waitFor(() => {
+      const audioEl = document.querySelector('audio');
+      expect(audioEl?.getAttribute('src')).toBe(
+        `/api/v1/jobs/${JOB_ID}/audio?token=short-token-1`,
+      );
+    });
+    expect(lastAuthHeader).toBe('Bearer super-secret-master-key');
+    expect(document.querySelector('audio')?.getAttribute('src')).not.toContain(
+      'super-secret-master-key',
+    );
+
+    // 第一次 audio error -> 自動重新換發票券一次，暫不顯示錯誤
+    const audioEl = document.querySelector('audio') as HTMLAudioElement;
+    fireEvent(audioEl, new Event('error'));
+    await waitFor(() => {
+      expect(tokenRequestCount).toBe(2);
+      expect(audioEl.getAttribute('src')).toBe(
+        `/api/v1/jobs/${JOB_ID}/audio?token=short-token-2`,
+      );
+    });
+    expect(within(editorSection).queryByRole('alert')).not.toBeInTheDocument();
+
+    // 第二次 audio error -> 不再自動重試，顯示錯誤與手動「重試」按鈕
+    fireEvent(audioEl, new Event('error'));
+    const alertBox = await within(editorSection).findByRole('alert');
+    expect(alertBox).toHaveTextContent(/音訊載入失敗|請.*重試/);
+    expect(tokenRequestCount).toBe(2);
+
+    // 點擊手動「重試」-> 再次換發 short-token-3 並清除錯誤
+    await user.click(within(alertBox).getByRole('button', { name: '重試' }));
+    await waitFor(() => {
+      expect(tokenRequestCount).toBe(3);
+      expect(audioEl.getAttribute('src')).toBe(
+        `/api/v1/jobs/${JOB_ID}/audio?token=short-token-3`,
+      );
+    });
+    expect(within(editorSection).queryByRole('alert')).not.toBeInTheDocument();
   });
 });
