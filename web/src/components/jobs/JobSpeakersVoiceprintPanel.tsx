@@ -3,10 +3,10 @@ import { useEffect, useState } from 'react';
 import { ApiError, type Schemas } from '../../api/client';
 import { Badge, type BadgeTone } from '../ui/Badge';
 import { Button } from '../ui/Button';
-import { AuthorizedAudio } from '../voiceprints/AuthorizedAudio';
+import { SpeakerPreviewPlayer } from '../voiceprints/SpeakerPreviewPlayer';
+import { useSpeakerPreviewAudio } from '../voiceprints/useSpeakerPreviewAudio';
 import {
   formatVoiceprintModelLabel,
-  jobSpeakerAudioUrl,
   useConfirmJobSpeakersMutation,
   useJobSpeakersVoiceprintsQuery,
   useVoiceprintProfilesQuery,
@@ -112,10 +112,11 @@ function getEnrollEligibility(
   sp: Schemas['JobSpeakerVoiceprintOut'],
   draft: SpeakerDraft,
 ): { canEnroll: boolean; disabledReason: string | null } {
-  if (!sp.has_preview_clip) {
+  const canEnrollFromAudio = sp.can_enroll_voiceprint ?? sp.has_preview_clip;
+  if (!canEnrollFromAudio) {
     return {
       canEnroll: false,
-      disabledReason: '無可用乾淨預覽片段，無法加入聲紋庫',
+      disabledReason: '此任務無可播放錄音或預覽片段，無法加入聲紋庫',
     };
   }
   const hasTarget =
@@ -221,6 +222,12 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
   const speakers = data?.speakers ?? [];
   const profiles = profilesQuery.data?.profiles ?? [];
   const profilesLoaded = profilesQuery.isSuccess;
+  const hasPlayableAudio = Boolean(data?.has_playable_audio);
+
+  const previewAudio = useSpeakerPreviewAudio({
+    jobId: job.job_id,
+    hasPlayableAudio,
+  });
 
   useEffect(() => {
     setDrafts({});
@@ -317,13 +324,22 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
       aria-label="說話者與聲紋確認"
       className="rounded-md bg-surface border border-border p-4 flex flex-col gap-3.5"
     >
+      <audio
+        ref={previewAudio.audioRef}
+        preload="metadata"
+        src={previewAudio.audioSrc ?? undefined}
+        {...previewAudio.audioEventHandlers}
+        className="hidden"
+        aria-hidden="true"
+      />
+
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2">
           <AudioLines className="w-4 h-4 text-primary-accent shrink-0" aria-hidden="true" />
           <h2 className="text-ui-md font-semibold text-text-main">說話者與聲紋確認</h2>
         </div>
         <span className="text-ui-xs text-text-muted">
-          試聽乾淨片段、核對聲紋比對結果並可選擇入庫更新
+          試聽代表段落或乾淨片段、核對聲紋比對結果並可選擇入庫更新
         </span>
       </div>
 
@@ -334,7 +350,6 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
             buildInitialDraft(sp, profiles, profilesLoaded, defaultLang);
           const badge = getStatusBadge(sp.status, sp.reason);
           const modelLabel = sp.embedding_model ? formatVoiceprintModelLabel(sp.embedding_model) : null;
-          const audioSrc = jobSpeakerAudioUrl(job.job_id, sp.speaker_label);
           const { canEnroll, disabledReason } = getEnrollEligibility(sp, draft);
           const isChecked = canEnroll && draft.addToVoiceprint;
           const isExisting = isTargetExistingProfile(draft.target);
@@ -370,14 +385,14 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
               </div>
 
               <div className="flex items-center gap-3 flex-wrap">
-                {sp.has_preview_clip ? (
-                  <AuthorizedAudio
-                    src={audioSrc}
-                    ariaLabel={`${sp.speaker_label} 乾淨語音預覽`}
-                  />
-                ) : (
-                  <span className="text-ui-xs text-text-muted">無可用預覽片段</span>
-                )}
+                <SpeakerPreviewPlayer
+                  jobId={job.job_id}
+                  speakerLabel={sp.speaker_label}
+                  hasPlayableAudio={hasPlayableAudio}
+                  hasPreviewClip={sp.has_preview_clip}
+                  previewSegments={sp.preview_segments ?? []}
+                  controller={previewAudio}
+                />
 
                 {sp.candidates && sp.candidates.length > 0 ? (
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -612,7 +627,14 @@ export function JobSpeakersVoiceprintPanel({ job }: JobSpeakersVoiceprintPanelPr
               {lastResult.enrolled_sample_ids?.length ?? 0} 筆
             </div>
             {(lastResult.warnings?.length ?? 0) > 0 ? (
-              <div className="text-amber-text">提醒：{lastResult.warnings!.join('；')}</div>
+              <div className="mt-1 rounded border border-amber-line/50 bg-amber-bg/40 px-2.5 py-1.5 text-amber-text flex flex-col gap-1">
+                <span className="font-medium">入庫與處理提醒：</span>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {lastResult.warnings!.map((warning, idx) => (
+                    <li key={`${idx}-${warning}`}>{warning}</li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
           </div>
         ) : null}
