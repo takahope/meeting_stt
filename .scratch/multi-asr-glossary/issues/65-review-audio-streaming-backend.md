@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** —
 
@@ -40,3 +40,7 @@
   - `PYTHONPATH=/Users/kih/Documents/meeting_stt/.claude/worktrees/ticket-65 /Users/kih/Documents/meeting_stt/.venv/bin/python -m pytest tests/test_review_api_v2_job_audio.py tests/test_review_api_v2_contract.py tests/test_review_api_v2_jobs.py tests/test_review_api_v2_recording.py -v` → **104 passed**
   - `npm --prefix web test -- src/api/__tests__/schema-sync.test.ts` → **1 passed**（另完整 `npm --prefix web test` 10 files / 131 tests passed）
   - `npx --prefix web tsc --noEmit`（`./node_modules/.bin/tsc --noEmit`）→ **0 errors**
+- 雙軸審查修正與全量結案驗證（整合分支 `feat/review-segment-audio-playback`，commit `6ad03cc`）：
+  - 依雙軸審查抽出共用 `_load_job_and_playable_audio(job_id)` helper 並移除 `test_review_api_v2_contract.py` 重複斷言區塊。
+  - `.venv/bin/pytest -m "not mac" -q` → **1288 passed, 17 skipped, 6 deselected**（`0 failed`）。
+  - `npm --prefix web test` → **10 test files / 139 tests passed**；`npm --prefix web run build` → 通過。

@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** 65
 
@@ -35,3 +35,7 @@
 - 新增 `web/src/components/review/useSegmentAudioPlayer.ts` 與 `web/src/components/review/SegmentAudioBar.tsx`，以單一受控 `<audio>` ref 共用整場串流網址；保留 React 19 卸載前 DOM 參照以確保離開審閱頁時確實呼叫 `pause()`。
 - `useSegmentAudioPlayer` 於 `getStoredApiKey()` 有值時透過 `POST /api/v1/jobs/{job_id}/audio-token` 換發短效 `?token=` 串流網址（`<audio>` 發生 `error` 時自動重新換票一次，再失敗則呈現錯誤與手動「重試」鈕）；`has_playable_audio` 為 `false` 時不建立 `<audio>` 亦不請求票券端點。
 - 已執行 `npm --prefix web test`（10 個測試檔、138 個測試案例全數通過，含 Ticket 66 新增 7 個整合測試與 `schema-sync.test.ts`）與 `npm --prefix web run build`（`tsc --noEmit` 與 `vite build` 皆通過）。
+- 雙軸審查修正與全量結案驗證（整合分支 `feat/review-segment-audio-playback`，commit `6ad03cc`）：
+  - 依雙軸審查將 `END_THRESHOLD_SECONDS` 調整為 `0.05`、抽出共用 `localStorage` helper、穩定 `keydown` listener 依賴並加上 `!isLoadingToken && !audioError` 快捷鍵防護、頁尾提示列補全 `R / ⌥R`・`B / ⌥B`・`L / ⌥L`、左側清單按鈕 `aria-label` 對齊 `播放第 #N 段錄音`／`暫停第 #N 段錄音`，並於 `segment-review.test.tsx` 補齊回歸測試。
+  - `.venv/bin/pytest -m "not mac" -q` → **1288 passed, 17 skipped, 6 deselected**（`0 failed`）。
+  - `npm --prefix web test` → **10 test files / 139 tests passed**（`segment-review.test.tsx` 18 項全過）；`npm --prefix web run build` → 通過。
