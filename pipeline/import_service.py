@@ -267,7 +267,7 @@ def run_import_raw(
                 job_id,
                 audio_uri=raw_asr.recording,
                 domain_tag=request.domain,
-                raw_asr_path=str(request.raw_asr_path),
+                raw_asr_path=str(request.raw_asr_path.resolve()),
             )
             created_job = True
     except Exception as exc:

@@ -414,7 +414,7 @@ def test_from_fusion_rerun_via_api_streams_parent_recording(
     def _fake_transcribe(audio_path, output_dir=None, **kwargs):
         out_dir = Path(output_dir) if output_dir else Path(audio_path).parent
         out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / "raw_asr.json"
+        out = out_dir / f"{Path(audio_path).stem}_raw_asr.json"
         out.write_bytes(raw_bytes)
         return out
 
@@ -443,6 +443,31 @@ def test_from_fusion_rerun_via_api_streams_parent_recording(
     assert up_resp.status_code == 202, up_resp.text
     parent_id = up_resp.json()["job_id"]
 
+    # 驗證轉錄完成後 DB raw_asr_path 已回寫為實際的 audio_raw_asr.json，且段落時間戳與產物清單皆完整
+    from pipeline.glossary.repo import open_job_repo
+
+    repo_check = open_job_repo(j_url)
+    try:
+        parent_rec = repo_check.get_job(parent_id)
+    finally:
+        repo_check.close()
+    assert parent_rec is not None
+    expected_raw_asr = (jobs_base / parent_id / "audio_raw_asr.json").resolve()
+    assert Path(parent_rec["raw_asr_path"]).resolve() == expected_raw_asr
+    assert expected_raw_asr.is_file()
+
+    segs_resp = client.get(f"/api/v1/jobs/{parent_id}/segments")
+    assert segs_resp.status_code == 200, segs_resp.text
+    segs = segs_resp.json()["segments"]
+    assert len(segs) == 1
+    assert segs[0]["start"] == 0.0
+    assert segs[0]["end"] == 1.5
+
+    job_detail = client.get(f"/api/v1/jobs/{parent_id}").json()
+    assert "raw_asr" in job_detail["available_files"]
+    raw_file_resp = client.get(f"/api/v1/jobs/{parent_id}/files/raw_asr")
+    assert raw_file_resp.status_code == 200
+
     rerun_resp = client.post(
         f"/api/v1/jobs/{parent_id}/rerun",
         json={"stage": "from_fusion", "no_correction": True, "no_summary": True},
@@ -463,6 +488,182 @@ def test_from_fusion_rerun_via_api_streams_parent_recording(
     tok_resp = client.post(f"/api/v1/jobs/{child_id}/audio-token")
     assert tok_resp.status_code == 200
     assert tok_resp.json()["expires_in_sec"] == 600
+
+    # from_audio 重跑亦應正確回寫新任務的 raw_asr_path 與有效段落時間戳
+    rerun_audio_resp = client.post(
+        f"/api/v1/jobs/{parent_id}/rerun",
+        json={"stage": "from_audio", "no_correction": True, "no_summary": True},
+    )
+    assert rerun_audio_resp.status_code == 202, rerun_audio_resp.text
+    child_audio_id = rerun_audio_resp.json()["job_id"]
+    repo_check2 = open_job_repo(j_url)
+    try:
+        child_audio_rec = repo_check2.get_job(child_audio_id)
+    finally:
+        repo_check2.close()
+    assert child_audio_rec is not None
+    expected_child_raw = (jobs_base / child_audio_id / "audio_raw_asr.json").resolve()
+    assert Path(child_audio_rec["raw_asr_path"]).resolve() == expected_child_raw
+    assert expected_child_raw.is_file()
+    child_segs = client.get(f"/api/v1/jobs/{child_audio_id}/segments").json()["segments"]
+    assert child_segs[0]["start"] == 0.0 and child_segs[0]["end"] == 1.5
+
+
+def test_legacy_raw_asr_path_fallback_for_recording_and_relative_cli_jobs(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """舊任務若 DB raw_asr_path 錯指向 raw_asr.json（實際為 audio_raw_asr.json）或為相對路徑，讀取端點應安全回退解析。"""
+    from pipeline.glossary.repo import open_job_repo
+
+    make_client, j_url, jobs_base, tmp_path = isolated_env
+    monkeypatch.delenv("SERVICE_API_KEY", raising=False)
+
+    raw_payload = json.dumps(
+        {
+            "schema_version": 1,
+            "recording": "meeting.m4a",
+            "language": "zh",
+            "diarization_backend": "nemotron3",
+            "asr_prompts_ref": {},
+            "segments": [
+                {
+                    "segment_id": 1,
+                    "start": 2.5,
+                    "end": 6.0,
+                    "speaker": "SPEAKER_00",
+                    "results": {"cohere": {"text": "回退測試", "words": None, "error": None}},
+                }
+            ],
+            "engines": {"cohere": {"model": "cohere", "runtime": "mlx (mac)", "seconds": 0.4}},
+        },
+        ensure_ascii=False,
+    )
+
+    # 案例 A：舊錄音任務 raw_asr_path 指向不存在的 raw_asr.json，實際檔案是 audio_raw_asr.json
+    rec_dir = jobs_base / "legacy-rec"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    rec_audio = rec_dir / "audio.m4a"
+    rec_audio.write_bytes(b"LEGACY_M4A")
+    (rec_dir / "audio_raw_asr.json").write_text(raw_payload, encoding="utf-8")
+
+    # 案例 B：舊 CLI 任務 raw_asr_path 為相對於 transcript_path.parent 的路徑（../run2/cli_raw_asr.json）
+    run2_dir = tmp_path / "eval_runs" / "run2"
+    run5_dir = tmp_path / "eval_runs" / "run5"
+    run2_dir.mkdir(parents=True, exist_ok=True)
+    run5_dir.mkdir(parents=True, exist_ok=True)
+    (run2_dir / "cli_raw_asr.json").write_text(raw_payload, encoding="utf-8")
+    transcript_file = run5_dir / "cli_transcript.md"
+    transcript_file.write_text("# 逐字稿\n", encoding="utf-8")
+
+    repo = open_job_repo(j_url)
+    try:
+        repo.create_job(
+            "legacy-rec",
+            audio_uri="audio.m4a",
+            domain_tag="資安",
+            raw_asr_path=str(rec_dir / "raw_asr.json"),
+            job_status="llm_done",
+            audio_path=str(rec_audio),
+            kind="recording",
+        )
+        repo.create_job(
+            "legacy-cli",
+            audio_uri="cli.m4a",
+            domain_tag="資安",
+            raw_asr_path="../run2/cli_raw_asr.json",
+            transcript_path=str(transcript_file),
+            job_status="done",
+            kind="raw_asr",
+        )
+    finally:
+        repo.close()
+
+    client = make_client()
+
+    for jid in ("legacy-rec", "legacy-cli"):
+        segs_resp = client.get(f"/api/v1/jobs/{jid}/segments")
+        assert segs_resp.status_code == 200, segs_resp.text
+        segs = segs_resp.json()["segments"]
+        assert len(segs) == 1
+        assert segs[0]["start"] == 2.5
+        assert segs[0]["end"] == 6.0
+
+        detail_resp = client.get(f"/api/v1/jobs/{jid}")
+        assert detail_resp.status_code == 200
+        assert "raw_asr" in detail_resp.json()["available_files"]
+        raw_dl = client.get(f"/api/v1/jobs/{jid}/files/raw_asr")
+        assert raw_dl.status_code == 200
+
+    rerun_resp = client.post(
+        "/api/v1/jobs/legacy-rec/rerun",
+        json={"stage": "from_fusion", "no_correction": True, "no_summary": True},
+    )
+    assert rerun_resp.status_code == 202, rerun_resp.text
+
+
+def test_run_import_raw_persists_resolved_raw_asr_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_import_raw 以相對路徑執行時，應寫入已 resolve 的絕對 raw_asr_path。"""
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.import_service import ImportRawRequest, run_import_raw
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+
+    run2_dir = tmp_path / "run2"
+    run5_dir = tmp_path / "run5"
+    run2_dir.mkdir()
+    run5_dir.mkdir()
+    raw_file = run2_dir / "rel_raw_asr.json"
+    raw_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "recording": "rel.m4a",
+                "language": "zh",
+                "diarization_backend": "none",
+                "asr_prompts_ref": {},
+                "segments": [
+                    {
+                        "segment_id": 0,
+                        "start": 0.0,
+                        "end": 1.0,
+                        "speaker": "SPEAKER_00",
+                        "results": {"cohere": {"text": "相對路徑測試", "words": None, "error": None}},
+                    }
+                ],
+                "engines": {"cohere": {"model": "cohere", "runtime": "mlx (mac)", "seconds": 0.2}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(run5_dir)
+    res = run_import_raw(
+        ImportRawRequest(
+            raw_asr_path=Path("../run2/rel_raw_asr.json"),
+            output_dir=run5_dir,
+            timing_engine="cohere",
+            no_summary=True,
+            no_correction=True,
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            job_id="rel-import-job",
+        )
+    )
+    assert res.exit_code == 0
+
+    repo = open_job_repo(j_url)
+    try:
+        rec = repo.get_job("rel-import-job")
+    finally:
+        repo.close()
+    assert rec is not None
+    stored = Path(rec["raw_asr_path"])
+    assert stored.is_absolute()
+    assert stored == raw_file.resolve()
 
 
 

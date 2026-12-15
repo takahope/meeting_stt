@@ -280,6 +280,18 @@ class TestSqliteJobRepo:
         job = sqlite_job_repo.get_job(job_id)
         assert job["job_status"] == "llm_done"
 
+    def test_update_raw_asr_path(self, sqlite_job_repo):
+        job_id = str(uuid.uuid4())
+        sqlite_job_repo.create_job(
+            job_id,
+            "/tmp/m.m4a",
+            "general",
+            raw_asr_path="/tmp/job/raw_asr.json",
+        )
+        sqlite_job_repo.update_job_raw_asr_path(job_id, "/tmp/job/audio_raw_asr.json")
+        job = sqlite_job_repo.get_job(job_id)
+        assert job["raw_asr_path"] == "/tmp/job/audio_raw_asr.json"
+
     def test_get_nonexistent(self, sqlite_job_repo):
         result = sqlite_job_repo.get_job("nonexistent-id")
         assert result is None

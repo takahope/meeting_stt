@@ -1553,6 +1553,15 @@ def create_app(
                 pre_import_fn(_progress_callback)
             except Exception as exc:
                 pre_error = f"轉錄失敗：{exc}"
+            else:
+                # transcribe_recording 實際寫出的檔名為 <stem>_raw_asr.json，於前置轉錄成功後回寫 DB
+                try:
+                    resolved_raw = str(Path(import_request.raw_asr_path).resolve())
+                    _jr_raw = open_job_repo(jobs_db_url_local)
+                    _jr_raw.update_job_raw_asr_path(job_id, resolved_raw)
+                    _jr_raw.close()
+                except Exception:
+                    pass
 
         # 執行核心業務
         result = None
@@ -1671,7 +1680,7 @@ def create_app(
 
         # ── 階段前置條件檢查（409 / 503，必須在建立任何新目錄前完成）──────────
         orig_audio_path_str: str | None = None
-        orig_raw_asr_str: str | None = None
+        orig_raw_asr_path: Path | None = None
         raw_engines_order: list[str] = []
         raw_asr_diarization: str | None = None
 
@@ -1688,11 +1697,11 @@ def create_app(
                     detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
                 )
         else:
-            orig_raw_asr_str = original.get("raw_asr_path")
-            if not orig_raw_asr_str or not Path(orig_raw_asr_str).is_file():
+            orig_raw_asr_path = _resolve_job_raw_asr_path(original)
+            if orig_raw_asr_path is None:
                 raise HTTPException(status_code=409, detail="原任務的 raw_asr.json 不存在，無法重跑")
             try:
-                parsed_raw_asr = read_raw_asr(Path(orig_raw_asr_str))
+                parsed_raw_asr = read_raw_asr(orig_raw_asr_path)
             except (RawAsrValidationError, ValueError, OSError) as exc:
                 raise HTTPException(status_code=409, detail=f"原任務的 raw_asr.json 格式無效：{exc}") from exc
             raw_asr_diarization = parsed_raw_asr.diarization_backend or None
@@ -1946,12 +1955,12 @@ def create_app(
             except Exception as exc:
                 shutil.rmtree(new_base_dir, ignore_errors=True)
                 raise HTTPException(status_code=500, detail=f"音訊複製失敗：{exc}") from exc
-            new_raw_asr_path = new_base_dir / "raw_asr.json"  # 佔位符；轉錄後才產生
+            new_raw_asr_path = new_base_dir / f"{new_audio_path.stem}_raw_asr.json"  # 佔位符；轉錄後才產生
         else:
-            assert orig_raw_asr_str is not None
+            assert orig_raw_asr_path is not None
             new_raw_asr_path = new_base_dir / "raw_asr.json"
             try:
-                shutil.copy2(orig_raw_asr_str, new_raw_asr_path)
+                shutil.copy2(orig_raw_asr_path, new_raw_asr_path)
             except Exception as exc:
                 shutil.rmtree(new_base_dir, ignore_errors=True)
                 raise HTTPException(status_code=500, detail=f"raw_asr 複製失敗：{exc}") from exc
@@ -2583,7 +2592,7 @@ def create_app(
             "kind": "recording",
         }
         req_params_json = json.dumps(req_params_dict, ensure_ascii=False)
-        raw_asr_path_placeholder = job_dir / "raw_asr.json"
+        raw_asr_path_placeholder = job_dir / f"{audio_dest.stem}_raw_asr.json"
 
         # ── 建立任務記錄（queued）────────────────────────────────────────
         j_url = _effective_jobs_db_url(cfg)
@@ -3240,13 +3249,13 @@ def create_app(
             })
 
         # 讀取 raw_asr.json 取得各引擎原文、時間戳記與說話者
-        raw_asr_path = record.get("raw_asr_path")
+        raw_asr_path = _resolve_job_raw_asr_path(record)
         engine_texts_by_seg: dict[str, dict[str, str | None]] = {}
         timing_by_seg: dict[str, tuple[float, float, str]] = {}  # sid → (start, end, speaker)
         diarization_backend: str | None = None
-        if raw_asr_path:
+        if raw_asr_path is not None:
             try:
-                raw_asr = read_raw_asr(Path(raw_asr_path))
+                raw_asr = read_raw_asr(raw_asr_path)
                 diarization_backend = raw_asr.diarization_backend
                 for seg in raw_asr.segments:
                     sid = str(seg.segment_id)
@@ -3426,14 +3435,16 @@ def create_app(
                         )
                     else:
                         # segments 模式：沿用 raw_asr 時間軸與 request_params.speakers 重新匯出
-                        raw_asr_raw = latest_record.get("raw_asr_path") if latest_record else None
-                        if not raw_asr_raw or not Path(raw_asr_raw).is_file():
+                        resolved_raw_asr = (
+                            _resolve_job_raw_asr_path(latest_record) if latest_record else None
+                        )
+                        if resolved_raw_asr is None:
                             re_export_warnings.append(
                                 "找不到 raw_asr.json，無法重新投影時間軸與匯出逐字稿／字幕"
                             )
                         else:
                             try:
-                                raw_asr = read_raw_asr(Path(raw_asr_raw))
+                                raw_asr = read_raw_asr(resolved_raw_asr)
                             except (RawAsrValidationError, Exception) as exc:
                                 re_export_warnings.append(f"raw_asr.json 讀取失敗，未重新匯出：{exc}")
                                 raw_asr = None
@@ -4102,11 +4113,11 @@ def create_app(
                 status_code=400,
                 detail=f"任務 {job_id} 未關聯有效的 raw_asr.json 檔案",
             )
-        raw_asr_path = Path(raw_asr_path_str)
-        if not raw_asr_path.is_file():
+        raw_asr_path = _resolve_job_raw_asr_path(record)
+        if raw_asr_path is None:
             raise HTTPException(
                 status_code=400,
-                detail=f"找不到任務 {job_id} 的 raw_asr.json 檔案：{raw_asr_path}",
+                detail=f"找不到任務 {job_id} 的 raw_asr.json 檔案：{raw_asr_path_str}",
             )
         try:
             raw_asr = read_raw_asr(raw_asr_path)
@@ -6170,12 +6181,12 @@ def create_app(
             _close_quietly(j_repo)
             raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法重新匯出")
 
-        raw_asr_path_str = record.get("raw_asr_path")
+        resolved_raw_asr = _resolve_job_raw_asr_path(record)
         raw_data = None
         valid_labels: set[str] = set()
-        if raw_asr_path_str and Path(raw_asr_path_str).is_file():
+        if resolved_raw_asr is not None:
             try:
-                raw_data = read_raw_asr(Path(raw_asr_path_str))
+                raw_data = read_raw_asr(resolved_raw_asr)
                 valid_labels = {seg.speaker for seg in raw_data.segments if seg.speaker}
             except (RawAsrValidationError, Exception):
                 pass
@@ -6456,12 +6467,12 @@ def create_app(
         from pipeline.speakers import parse_display_names  # noqa: PLC0415
 
         req_params = _parse_json_dict(record.get("request_params"))
-        raw_asr_path_str = record.get("raw_asr_path")
+        resolved_raw_asr = _resolve_job_raw_asr_path(record)
         raw_data = None
         valid_labels: set[str] = set()
-        if raw_asr_path_str and Path(raw_asr_path_str).is_file():
+        if resolved_raw_asr is not None:
             try:
-                raw_data = read_raw_asr(Path(raw_asr_path_str))
+                raw_data = read_raw_asr(resolved_raw_asr)
                 valid_labels = {seg.speaker for seg in raw_data.segments if seg.speaker}
             except (RawAsrValidationError, Exception):
                 pass
@@ -7513,6 +7524,45 @@ def _find_latest_summary(base_dir: Path, stem: str, ext: str) -> Path | None:
     return best_path
 
 
+def _resolve_job_raw_asr_path(record: dict[str, Any]) -> Path | None:
+    """從任務記錄解析可用的 ``raw_asr.json`` 路徑（含舊錄音／相對路徑回退）。
+
+    解析順序：
+    1. 若 DB 記錄的 ``raw_asr_path`` 指向現存檔案，直接回傳；
+    2. 若為相對路徑且 ``transcript_path`` 存在，嘗試相對於 ``transcript_path.parent`` 解析；
+    3. 舊版錄音任務（建單佔位符錯存為 ``<job_dir>/raw_asr.json``，實際轉錄輸出為
+       ``<job_dir>/<audio_stem>_raw_asr.json``）時，於同目錄檢查對應的 ``*_raw_asr.json``
+       或 ``audio_raw_asr.json``。
+    """
+    raw_asr_raw = record.get("raw_asr_path")
+    if not isinstance(raw_asr_raw, str) or not raw_asr_raw.strip():
+        return None
+    raw_path = Path(raw_asr_raw)
+    if raw_path.is_file():
+        return raw_path
+
+    if not raw_path.is_absolute():
+        transcript_raw = record.get("transcript_path")
+        if isinstance(transcript_raw, str) and transcript_raw.strip():
+            rel_candidate = Path(transcript_raw).parent / raw_path
+            if rel_candidate.is_file():
+                return rel_candidate.resolve()
+
+    if raw_path.name == "raw_asr.json":
+        candidates: list[Path] = []
+        audio_raw = record.get("audio_path")
+        if isinstance(audio_raw, str) and audio_raw.strip():
+            stem = Path(audio_raw).stem
+            if stem:
+                candidates.append(raw_path.parent / f"{stem}_raw_asr.json")
+        candidates.append(raw_path.parent / "audio_raw_asr.json")
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+
+    return None
+
+
 def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
     """依任務記錄推導目前磁碟上存在的白名單產物路徑。
 
@@ -7521,11 +7571,9 @@ def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
     """
     resolved: dict[str, Path] = {}
 
-    raw_asr_raw = record.get("raw_asr_path")
-    if raw_asr_raw:
-        raw_asr_path = Path(raw_asr_raw)
-        if raw_asr_path.is_file():
-            resolved["raw_asr"] = raw_asr_path
+    raw_asr_path = _resolve_job_raw_asr_path(record)
+    if raw_asr_path is not None:
+        resolved["raw_asr"] = raw_asr_path
 
     transcript_raw = record.get("transcript_path")
     if transcript_raw:

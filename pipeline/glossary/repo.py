@@ -779,6 +779,15 @@ class JobRepo(ABC):
         """
 
     @abstractmethod
+    def update_job_raw_asr_path(self, job_id: str, raw_asr_path: str | None) -> None:
+        """更新 raw_asr_path 欄位（例如前置轉錄完成後回寫實際路徑）。
+
+        Args:
+            job_id:       任務 ID。
+            raw_asr_path: 新路徑，或 None（清除）。
+        """
+
+    @abstractmethod
     def update_job_stage(
         self,
         job_id: str,
@@ -2003,6 +2012,13 @@ class _SqliteJobRepo(JobRepo):
         self._conn.execute(
             "UPDATE transcription_jobs SET audio_path=? WHERE job_id=?",
             (audio_path, job_id),
+        )
+        self._conn.commit()
+
+    def update_job_raw_asr_path(self, job_id: str, raw_asr_path: str | None) -> None:
+        self._conn.execute(
+            "UPDATE transcription_jobs SET raw_asr_path=? WHERE job_id=?",
+            (raw_asr_path, job_id),
         )
         self._conn.commit()
 
