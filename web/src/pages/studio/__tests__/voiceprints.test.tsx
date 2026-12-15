@@ -825,4 +825,117 @@ describe('Ticket 63：工作台「聲紋管理」專頁 (/studio/voiceprints)', 
       '該說話者非重疊乾淨語音不足 3 秒，無法建立聲紋樣本',
     );
   });
+
+  it('從歷史任務匯入區播放 SPEAKER_00 代表段落後，切換說話者至 SPEAKER_01 時立即暫停前一位播放', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => {});
+
+    const profile = makeVoiceprintProfile({
+      profile_id: 'vp-switch-01',
+      display_name: '陳副理',
+      sample_count: 0,
+      prototype_models: [],
+    });
+
+    server.use(
+      http.get('/api/v1/voiceprints/profiles', () =>
+        HttpResponse.json({
+          profiles: [profile],
+          total: 1,
+        }),
+      ),
+      http.get('/api/v1/voiceprints/profiles/vp-switch-01', () =>
+        HttpResponse.json(
+          makeVoiceprintProfileDetail({
+            ...profile,
+            samples: [],
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs', () =>
+        HttpResponse.json({
+          jobs: [
+            makeJob({
+              job_id: 'job-switch-01',
+              title: '切換說話者暫停測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+            }),
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      ),
+      http.get('/api/v1/jobs/job-switch-01/speakers/voiceprints', () =>
+        HttpResponse.json(
+          makeJobSpeakerVoiceprints({
+            job_id: 'job-switch-01',
+            has_playable_audio: true,
+            speakers: [
+              makeJobSpeakerVoiceprint({
+                speaker_label: 'SPEAKER_00',
+                display_name: '王經理',
+                has_preview_clip: false,
+                can_enroll_voiceprint: true,
+                preview_segments: [
+                  makeSpeakerPreviewSegment({
+                    segment_id: 1,
+                    start: 3.0,
+                    end: 8.0,
+                    text: '第一位說話者測試片段。',
+                  }),
+                ],
+              }),
+              makeJobSpeakerVoiceprint({
+                speaker_label: 'SPEAKER_01',
+                display_name: '林工程師',
+                has_preview_clip: false,
+                can_enroll_voiceprint: true,
+                preview_segments: [
+                  makeSpeakerPreviewSegment({
+                    segment_id: 2,
+                    start: 15.0,
+                    end: 21.0,
+                    text: '第二位說話者測試片段。',
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ),
+      ),
+    );
+
+    renderAppAt(['/studio/voiceprints']);
+
+    const card = await screen.findByTestId('voiceprint-profile-vp-switch-01');
+    await user.click(within(card).getByRole('button', { name: '樣本與上傳' }));
+    const detailPanel = await within(card).findByTestId('voiceprint-detail-vp-switch-01');
+
+    await user.selectOptions(within(detailPanel).getByLabelText(/來源歷史任務/), 'job-switch-01');
+    const speakerSelect = within(detailPanel).getByLabelText(/說話者標籤/) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(speakerSelect.value).toBe('SPEAKER_00');
+    });
+
+    // 播放 SPEAKER_00 代表段落
+    await user.click(within(detailPanel).getByRole('button', { name: '播放 SPEAKER_00 代表段落' }));
+    expect(
+      within(detailPanel).getByRole('button', { name: '暫停 SPEAKER_00 代表段落' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // 切換至 SPEAKER_01 時立即呼叫 <audio>.pause() 停止前一位說話者播放
+    pauseSpy.mockClear();
+    await user.selectOptions(speakerSelect, 'SPEAKER_01');
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(within(detailPanel).getByText('第二位說話者測試片段。')).toBeInTheDocument();
+    expect(
+      within(detailPanel).getByRole('button', { name: '播放 SPEAKER_01 代表段落' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
 });

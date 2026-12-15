@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
-import { apiRequest, getStoredApiKey, type Schemas } from '../../api/client';
+import { getStoredApiKey, type Schemas } from '../../api/client';
+import {
+  buildDirectJobAudioUrl,
+  computeClipWindow,
+  resolveJobAudioStreamUrl,
+  type ClipWindow,
+} from '../audio/audioUtils';
 
 const PREVIEW_BUFFER_SECONDS = 0.15;
 const END_THRESHOLD_SECONDS = 0.05;
 
-export interface PreviewClipWindow {
-  clipStart: number;
-  clipEnd: number;
-}
+export type PreviewClipWindow = ClipWindow;
 
 /**
  * 計算代表性段落試聽窗格（前後各保留 0.15 秒緩衝，並受 0 與媒體總長邊界夾限）。
@@ -17,15 +20,7 @@ export function computePreviewClipWindow(
   end: number,
   mediaDuration: number | null,
 ): PreviewClipWindow {
-  const safeStart = Number.isFinite(start) ? start : 0;
-  const safeEnd = Number.isFinite(end) ? Math.max(safeStart, end) : safeStart;
-  const clipStart = Math.max(0, safeStart - PREVIEW_BUFFER_SECONDS);
-  const maxBound =
-    mediaDuration != null && Number.isFinite(mediaDuration) && mediaDuration > 0
-      ? mediaDuration
-      : Number.POSITIVE_INFINITY;
-  const clipEnd = Math.min(maxBound, safeEnd + PREVIEW_BUFFER_SECONDS);
-  return { clipStart, clipEnd };
+  return computeClipWindow(start, end, mediaDuration, PREVIEW_BUFFER_SECONDS);
 }
 
 export interface UseSpeakerPreviewAudioOptions {
@@ -37,6 +32,7 @@ export interface SpeakerPreviewAudioController {
   audioRef: React.RefObject<HTMLAudioElement | null>;
   audioSrc: string | null;
   activeSpeakerLabel: string | null;
+  activeCleanSpeakerLabel: string | null;
   activeSegmentId: number | null;
   isPlaying: boolean;
   currentTime: number;
@@ -45,6 +41,7 @@ export interface SpeakerPreviewAudioController {
   audioError: string | null;
   toggleSegmentPlay: (speakerLabel: string, seg: Schemas['SpeakerPreviewSegmentOut']) => void;
   playSegment: (speakerLabel: string, seg: Schemas['SpeakerPreviewSegmentOut']) => void;
+  registerCleanAudioPlay: (speakerLabel: string, audioEl: HTMLAudioElement | null) => void;
   pause: () => void;
   seekRelative: (
     speakerLabel: string,
@@ -78,12 +75,15 @@ export function useSpeakerPreviewAudio({
   const [retryCounter, setRetryCounter] = useState(0);
 
   const [activeSpeakerLabel, setActiveSpeakerLabel] = useState<string | null>(null);
+  const [activeCleanSpeakerLabel, setActiveCleanSpeakerLabel] = useState<string | null>(null);
   const [activeSegmentId, setActiveSegmentId] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
 
   const activeSpeakerLabelRef = useRef<string | null>(null);
+  const activeCleanAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeCleanSpeakerLabelRef = useRef<string | null>(null);
   const activeSegmentIdRef = useRef<number | null>(null);
   const activeSegmentRef = useRef<Schemas['SpeakerPreviewSegmentOut'] | null>(null);
   const isPlayingRef = useRef(false);
@@ -96,9 +96,7 @@ export function useSpeakerPreviewAudio({
 
   const hasStoredKey = Boolean(getStoredApiKey());
   const directAudioUrl =
-    hasPlayableAudio && jobId && !hasStoredKey
-      ? `/api/v1/jobs/${encodeURIComponent(jobId)}/audio`
-      : null;
+    hasPlayableAudio && jobId && !hasStoredKey ? buildDirectJobAudioUrl(jobId) : null;
   const audioSrc = hasPlayableAudio && jobId ? (hasStoredKey ? tokenSrc : directAudioUrl) : null;
 
   // 切換任務或可播放狀態時立即停播並重設控制器狀態
@@ -106,10 +104,15 @@ export function useSpeakerPreviewAudio({
     if (isPlayingRef.current) {
       audioRef.current?.pause();
     }
+    if (activeCleanAudioRef.current) {
+      activeCleanAudioRef.current.pause();
+      activeCleanAudioRef.current = null;
+    }
     autoRetriedTokenRef.current = false;
     pendingSeekRef.current = null;
     pendingPlayOnReadyRef.current = false;
     activeSpeakerLabelRef.current = null;
+    activeCleanSpeakerLabelRef.current = null;
     activeSegmentIdRef.current = null;
     activeSegmentRef.current = null;
     isPlayingRef.current = false;
@@ -117,6 +120,7 @@ export function useSpeakerPreviewAudio({
     mediaDurationRef.current = null;
 
     setActiveSpeakerLabel(null);
+    setActiveCleanSpeakerLabel(null);
     setActiveSegmentId(null);
     setIsPlaying(false);
     setCurrentTime(0);
@@ -144,18 +148,10 @@ export function useSpeakerPreviewAudio({
     setIsLoadingToken(true);
     setAudioError(null);
 
-    void apiRequest<Schemas['AudioTokenResponse']>(
-      `/api/v1/jobs/${encodeURIComponent(jobId)}/audio-token`,
-      {
-        method: 'POST',
-        silentStatuses: [401, 404, 409, 500],
-      },
-    )
-      .then((resp) => {
+    void resolveJobAudioStreamUrl(jobId)
+      .then((url) => {
         if (cancelled) return;
-        setTokenSrc(
-          `/api/v1/jobs/${encodeURIComponent(jobId)}/audio?token=${encodeURIComponent(resp.token)}`,
-        );
+        setTokenSrc(url);
         setAudioError(null);
       })
       .catch((err: unknown) => {
@@ -217,7 +213,7 @@ export function useSpeakerPreviewAudio({
     }
   }, [audioSrc, hasPlayableAudio, jobId]);
 
-  const pause = useCallback(() => {
+  const pauseRepresentative = useCallback(() => {
     pendingPlayOnReadyRef.current = false;
     if (isPlayingRef.current) {
       audioRef.current?.pause();
@@ -225,6 +221,33 @@ export function useSpeakerPreviewAudio({
     isPlayingRef.current = false;
     setIsPlaying(false);
   }, []);
+
+  const pauseCleanAudio = useCallback(() => {
+    if (activeCleanAudioRef.current) {
+      activeCleanAudioRef.current.pause();
+      activeCleanAudioRef.current = null;
+    }
+    activeCleanSpeakerLabelRef.current = null;
+    setActiveCleanSpeakerLabel(null);
+  }, []);
+
+  const pause = useCallback(() => {
+    pauseRepresentative();
+    pauseCleanAudio();
+  }, [pauseCleanAudio, pauseRepresentative]);
+
+  const registerCleanAudioPlay = useCallback(
+    (speakerLabel: string, audioEl: HTMLAudioElement | null) => {
+      pauseRepresentative();
+      if (activeCleanAudioRef.current && activeCleanAudioRef.current !== audioEl) {
+        activeCleanAudioRef.current.pause();
+      }
+      activeCleanAudioRef.current = audioEl;
+      activeCleanSpeakerLabelRef.current = audioEl ? speakerLabel : null;
+      setActiveCleanSpeakerLabel(audioEl ? speakerLabel : null);
+    },
+    [pauseRepresentative],
+  );
 
   // audioSrc 就緒後補上待播放的開播要求
   useEffect(() => {
@@ -251,11 +274,17 @@ export function useSpeakerPreviewAudio({
         lastAudioElRef.current?.pause();
       }
       lastAudioElRef.current = null;
+      if (activeCleanAudioRef.current) {
+        activeCleanAudioRef.current.pause();
+        activeCleanAudioRef.current = null;
+      }
+      activeCleanSpeakerLabelRef.current = null;
     };
   }, []);
 
   const activateAndPlay = useCallback(
     (speakerLabel: string, seg: Schemas['SpeakerPreviewSegmentOut']) => {
+      pauseCleanAudio();
       const { clipStart } = computePreviewClipWindow(
         seg.start,
         seg.end,
@@ -269,7 +298,7 @@ export function useSpeakerPreviewAudio({
       seekTo(clipStart);
       safePlay();
     },
-    [safePlay, seekTo],
+    [pauseCleanAudio, safePlay, seekTo],
   );
 
   const toggleSegmentPlay = useCallback(
@@ -282,9 +311,10 @@ export function useSpeakerPreviewAudio({
 
       if (isSame) {
         if (isPlayingRef.current) {
-          pause();
+          pauseRepresentative();
           return;
         }
+        pauseCleanAudio();
         const { clipStart, clipEnd } = computePreviewClipWindow(
           seg.start,
           seg.end,
@@ -301,7 +331,7 @@ export function useSpeakerPreviewAudio({
 
       activateAndPlay(speakerLabel, seg);
     },
-    [activateAndPlay, hasPlayableAudio, jobId, pause, safePlay, seekTo],
+    [activateAndPlay, hasPlayableAudio, jobId, pauseCleanAudio, pauseRepresentative, safePlay, seekTo],
   );
 
   const playSegment = useCallback(
@@ -389,9 +419,10 @@ export function useSpeakerPreviewAudio({
   }, []);
 
   const onPlay = useCallback(() => {
+    pauseCleanAudio();
     isPlayingRef.current = true;
     setIsPlaying(true);
-  }, []);
+  }, [pauseCleanAudio]);
 
   const onPause = useCallback(() => {
     isPlayingRef.current = false;
@@ -431,6 +462,7 @@ export function useSpeakerPreviewAudio({
       audioRef,
       audioSrc,
       activeSpeakerLabel,
+      activeCleanSpeakerLabel,
       activeSegmentId,
       isPlaying,
       currentTime,
@@ -439,12 +471,14 @@ export function useSpeakerPreviewAudio({
       audioError,
       toggleSegmentPlay,
       playSegment,
+      registerCleanAudioPlay,
       pause,
       seekRelative,
       retryAudio,
       audioEventHandlers,
     }),
     [
+      activeCleanSpeakerLabel,
       activeSegmentId,
       activeSpeakerLabel,
       audioError,
@@ -456,6 +490,7 @@ export function useSpeakerPreviewAudio({
       mediaDuration,
       pause,
       playSegment,
+      registerCleanAudioPlay,
       retryAudio,
       seekRelative,
       toggleSegmentPlay,

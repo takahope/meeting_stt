@@ -1,4 +1,3 @@
-import { useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   Pause,
   Play,
@@ -7,7 +6,7 @@ import {
   SkipBack,
   VolumeX,
 } from 'lucide-react';
-import { formatSeconds } from './reviewUtils';
+import { AudioSeekSlider } from '../audio/AudioSeekSlider';
 import type { SegmentAudioPlayerController } from './useSegmentAudioPlayer';
 
 interface SegmentAudioBarProps {
@@ -16,9 +15,6 @@ interface SegmentAudioBarProps {
 }
 
 export function SegmentAudioBar({ hasPlayableAudio, player }: SegmentAudioBarProps) {
-  const sliderRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
-
   if (!hasPlayableAudio) {
     return (
       <div
@@ -53,58 +49,7 @@ export function SegmentAudioBar({ hasPlayableAudio, player }: SegmentAudioBarPro
   } = player;
 
   const controlsDisabled = !isClipPlayable || isLoadingToken || Boolean(audioError);
-  const progressPct =
-    clipDuration > 0 ? Math.max(0, Math.min(100, (relativeTime / clipDuration) * 100)) : 0;
   const rateLabel = `${playbackRate === 1 ? '1.0' : playbackRate}x`;
-
-  const seekByClientX = (clientX: number) => {
-    const track = sliderRef.current;
-    if (!track || controlsDisabled) return;
-    const rect = track.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = (clientX - rect.left) / rect.width;
-    seekRelativeProgress(ratio);
-  };
-
-  const handleSliderClick = (e: MouseEvent<HTMLDivElement>) => {
-    seekByClientX(e.clientX);
-  };
-
-  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (controlsDisabled) return;
-    draggingRef.current = true;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    seekByClientX(e.clientX);
-  };
-
-  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || controlsDisabled) return;
-    seekByClientX(e.clientX);
-  };
-
-  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
-  };
-
-  const handleSliderKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (controlsDisabled || clipDuration <= 0) return;
-    const stepRatio = Math.min(0.1, 1 / clipDuration);
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      seekRelativeProgress(relativeTime / clipDuration - stepRatio);
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      seekRelativeProgress(relativeTime / clipDuration + stepRatio);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      seekRelativeProgress(0);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      seekRelativeProgress(1);
-    }
-  };
 
   return (
     <div
@@ -154,44 +99,14 @@ export function SegmentAudioBar({ hasPlayableAudio, player }: SegmentAudioBarPro
       </button>
 
       {/* 本段相對時間進度條 */}
-      <div className="flex-1 min-w-[110px] flex items-center gap-2">
-        <div
-          ref={sliderRef}
-          role="slider"
-          tabIndex={controlsDisabled ? -1 : 0}
-          aria-label="本段相對播放進度"
-          aria-valuemin={0}
-          aria-valuemax={Number(clipDuration.toFixed(2))}
-          aria-valuenow={Number(relativeTime.toFixed(2))}
-          aria-valuetext={`${formatSeconds(relativeTime)} / ${formatSeconds(clipDuration)}`}
-          aria-disabled={controlsDisabled}
-          onClick={handleSliderClick}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onKeyDown={handleSliderKeyDown}
-          className={`relative flex-1 h-4 flex items-center select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded ${
-            controlsDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-          }`}
-        >
-          <div className="w-full h-1.5 rounded-full bg-canvas border border-border overflow-hidden">
-            <div
-              className="h-full bg-primary transition-[width] duration-75"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-          <span
-            aria-hidden="true"
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-primary border border-on-primary shadow-sm pointer-events-none"
-            style={{ left: `${progressPct}%` }}
-          />
-        </div>
-
-        <span className="font-mono text-ui-xs text-text-muted tabular-nums whitespace-nowrap shrink-0">
-          {formatSeconds(relativeTime)} / {formatSeconds(clipDuration)}
-        </span>
-      </div>
+      <AudioSeekSlider
+        relativeTime={relativeTime}
+        clipDuration={clipDuration}
+        disabled={controlsDisabled}
+        ariaLabel="本段相對播放進度"
+        onSeekRatio={seekRelativeProgress}
+        className="flex-1 min-w-[110px] flex items-center gap-2"
+      />
 
       {/* 倍速切換 */}
       <button

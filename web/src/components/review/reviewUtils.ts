@@ -1,4 +1,5 @@
 import type { Schemas } from '../../api/client';
+import { formatAudioTime } from '../audio/audioUtils';
 
 export const DRAFT_STORAGE_PREFIX = 'review-draft:';
 
@@ -110,18 +111,7 @@ export function detectDraftConflict(
 }
 
 export function formatSeconds(sec: number | null | undefined): string {
-  if (sec === null || sec === undefined || Number.isNaN(sec)) {
-    return '--:--';
-  }
-  const total = Math.max(0, Math.floor(sec));
-  const hours = Math.floor(total / 3600);
-  const mins = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  if (hours > 0) {
-    return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
-  }
-  return `${pad(mins)}:${pad(secs)}`;
+  return formatAudioTime(sec);
 }
 
 export function formatTimeRange(

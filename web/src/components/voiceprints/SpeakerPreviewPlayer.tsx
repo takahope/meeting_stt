@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, SkipForward } from 'lucide-react';
 import type { Schemas } from '../../api/client';
-import { formatSeconds, formatTimeRange } from '../review/reviewUtils';
+import { AudioSeekSlider } from '../audio/AudioSeekSlider';
+import { formatTimeRange } from '../review/reviewUtils';
 import { AuthorizedAudio } from './AuthorizedAudio';
 import { jobSpeakerAudioUrl } from './api';
 import {
@@ -35,10 +36,26 @@ export function SpeakerPreviewPlayer({
   const [segIndex, setSegIndex] = useState(0);
   const [useCleanClip, setUseCleanClip] = useState(false);
 
-  const sliderRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
+  const prevSpeakerLabelRef = useRef(speakerLabel);
+  const prevJobIdRef = useRef(jobId);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
 
   useEffect(() => {
+    const prevLabel = prevSpeakerLabelRef.current;
+    const prevJobId = prevJobIdRef.current;
+    prevSpeakerLabelRef.current = speakerLabel;
+    prevJobIdRef.current = jobId;
+
+    if (prevJobId === jobId && prevLabel !== speakerLabel) {
+      const ctrl = controllerRef.current;
+      if (
+        ctrl.activeSpeakerLabel === prevLabel ||
+        ctrl.activeCleanSpeakerLabel === prevLabel
+      ) {
+        ctrl.pause();
+      }
+    }
     setSegIndex(0);
     setUseCleanClip(false);
   }, [jobId, speakerLabel]);
@@ -52,11 +69,15 @@ export function SpeakerPreviewPlayer({
         <AuthorizedAudio
           src={jobSpeakerAudioUrl(jobId, speakerLabel)}
           ariaLabel={`${speakerLabel} 乾淨語音預覽`}
+          onPlay={(audioEl) => controller.registerCleanAudioPlay(speakerLabel, audioEl)}
         />
         {hasRepresentative ? (
           <button
             type="button"
-            onClick={() => setUseCleanClip(false)}
+            onClick={() => {
+              controller.pause();
+              setUseCleanClip(false);
+            }}
             className="h-7 px-2 rounded-md border border-border bg-surface hover:bg-surface-hover text-ui-xs text-text-muted hover:text-text-main transition-colors whitespace-nowrap shrink-0"
           >
             切回代表段落
@@ -68,7 +89,11 @@ export function SpeakerPreviewPlayer({
 
   // 情況 C：無可用代表段落亦無預切乾淨片段
   if (!hasRepresentative) {
-    return <span className="text-ui-xs text-text-muted">無可用預覽片段</span>;
+    const emptyMessage =
+      !hasPlayableAudio && !hasPreviewClip && previewSegments.length === 0
+        ? '此任務無可播放原始錄音且無可用預覽片段'
+        : '無可用預覽片段';
+    return <span className="text-ui-xs text-text-muted">{emptyMessage}</span>;
   }
 
   // 情況 A：代表段落試聽列
@@ -88,8 +113,6 @@ export function SpeakerPreviewPlayer({
   const relativeTime = isActiveSegment
     ? Math.max(0, Math.min(clipDuration, controller.currentTime - clipWindow.clipStart))
     : 0;
-  const progressPct =
-    clipDuration > 0 ? Math.max(0, Math.min(100, (relativeTime / clipDuration) * 100)) : 0;
 
   const controlsDisabled =
     clipDuration <= 0 || controller.isLoadingToken || Boolean(controller.audioError);
@@ -99,55 +122,6 @@ export function SpeakerPreviewPlayer({
   const showRowError =
     Boolean(controller.audioError) &&
     (controller.activeSpeakerLabel === null || controller.activeSpeakerLabel === speakerLabel);
-
-  const seekByClientX = (clientX: number) => {
-    const track = sliderRef.current;
-    if (!track || controlsDisabled) return;
-    const rect = track.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = (clientX - rect.left) / rect.width;
-    controller.seekRelative(speakerLabel, curSeg, ratio);
-  };
-
-  const handleSliderClick = (e: MouseEvent<HTMLDivElement>) => {
-    seekByClientX(e.clientX);
-  };
-
-  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (controlsDisabled) return;
-    draggingRef.current = true;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    seekByClientX(e.clientX);
-  };
-
-  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || controlsDisabled) return;
-    seekByClientX(e.clientX);
-  };
-
-  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
-  };
-
-  const handleSliderKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (controlsDisabled || clipDuration <= 0) return;
-    const stepRatio = Math.min(0.1, 1 / clipDuration);
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      controller.seekRelative(speakerLabel, curSeg, relativeTime / clipDuration - stepRatio);
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      controller.seekRelative(speakerLabel, curSeg, relativeTime / clipDuration + stepRatio);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      controller.seekRelative(speakerLabel, curSeg, 0);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      controller.seekRelative(speakerLabel, curSeg, 1);
-    }
-  };
 
   const handleCycleNext = () => {
     const nextIndex = (safeIndex + 1) % previewSegments.length;
@@ -177,44 +151,14 @@ export function SpeakerPreviewPlayer({
         </button>
 
         {/* 段內相對進度條 */}
-        <div className="flex items-center gap-2 min-w-[130px] w-[160px] shrink-0">
-          <div
-            ref={sliderRef}
-            role="slider"
-            tabIndex={controlsDisabled ? -1 : 0}
-            aria-label={`${speakerLabel} 代表段落播放進度`}
-            aria-valuemin={0}
-            aria-valuemax={Number(clipDuration.toFixed(2))}
-            aria-valuenow={Number(relativeTime.toFixed(2))}
-            aria-valuetext={`${formatSeconds(relativeTime)} / ${formatSeconds(clipDuration)}`}
-            aria-disabled={controlsDisabled}
-            onClick={handleSliderClick}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onKeyDown={handleSliderKeyDown}
-            className={`relative flex-1 h-4 flex items-center select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded ${
-              controlsDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-            }`}
-          >
-            <div className="w-full h-1.5 rounded-full bg-canvas border border-border overflow-hidden">
-              <div
-                className="h-full bg-primary transition-[width] duration-75"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-            <span
-              aria-hidden="true"
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-primary border border-on-primary shadow-sm pointer-events-none"
-              style={{ left: `${progressPct}%` }}
-            />
-          </div>
-
-          <span className="font-mono text-ui-xs text-text-muted tabular-nums whitespace-nowrap shrink-0">
-            {formatSeconds(relativeTime)} / {formatSeconds(clipDuration)}
-          </span>
-        </div>
+        <AudioSeekSlider
+          relativeTime={relativeTime}
+          clipDuration={clipDuration}
+          disabled={controlsDisabled}
+          ariaLabel={`${speakerLabel} 代表段落播放進度`}
+          onSeekRatio={(ratio) => controller.seekRelative(speakerLabel, curSeg, ratio)}
+          className="flex items-center gap-2 min-w-[130px] w-[160px] shrink-0"
+        />
 
         {/* 單行發話文字摘要 */}
         <span

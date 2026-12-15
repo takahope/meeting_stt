@@ -3565,11 +3565,11 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(audio0).toHaveAttribute('controls');
       expect(audio0).toHaveAttribute('src', '/api/v1/jobs/job-vp-1/speakers/SPEAKER_00/audio');
 
-      // SPEAKER_01：日文尚未驗證保留未知、CAM++ 共用、無預覽提示
+      // SPEAKER_01：日文尚未驗證保留未知、CAM++ 共用、無錄音且無預切檔提示
       expect(within(vpSection).getByText('SPEAKER_01')).toBeInTheDocument();
       expect(within(vpSection).getByText('日文尚未驗證保留未知')).toBeInTheDocument();
       expect(within(vpSection).getAllByText(/CAM\+\+ 共用/).length).toBeGreaterThanOrEqual(1);
-      expect(within(vpSection).getByText('無可用預覽片段')).toBeInTheDocument();
+      expect(within(vpSection).getByText('此任務無可播放原始錄音且無可用預覽片段')).toBeInTheDocument();
       expect(within(vpSection).queryByLabelText('SPEAKER_01 乾淨語音預覽')).not.toBeInTheDocument();
 
       // SPEAKER_02：候選分數過近
@@ -4725,6 +4725,145 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         'SPEAKER_01 非重疊乾淨語音不足 3 秒，已略過加入聲紋庫',
       );
       expect(warningItems[1]).toHaveTextContent('部分背景噪音偏高，建議補充清晰樣本');
+    });
+
+    it('雙向播放互斥（乾淨入庫片段 <AuthorizedAudio> 與代表段落互停）且無錄音無預切檔顯示正確柔和提示', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+      vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+      server.use(
+        http.get('/api/v1/jobs/job-vp-bidir', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-bidir',
+              title: '雙向互斥測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-bidir/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-bidir',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-bidir/files/:kind', () => HttpResponse.text('測試')),
+        http.get('/api/v1/jobs/job-vp-bidir/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-vp-bidir',
+              has_playable_audio: true,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  has_preview_clip: true,
+                  can_enroll_voiceprint: true,
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 1,
+                      start: 2.0,
+                      end: 6.0,
+                      text: '第一位說話者。',
+                    }),
+                  ],
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  has_preview_clip: false,
+                  can_enroll_voiceprint: true,
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 2,
+                      start: 10.0,
+                      end: 15.0,
+                      text: '第二位說話者。',
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-empty', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-vp-empty',
+              title: '無錄音且無預切檔會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: false,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-vp-empty/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-vp-empty',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-vp-empty/files/:kind', () => HttpResponse.text('測試')),
+        http.get('/api/v1/jobs/job-vp-empty/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-vp-empty',
+              has_playable_audio: false,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  has_preview_clip: false,
+                  can_enroll_voiceprint: false,
+                  preview_segments: [],
+                }),
+              ],
+            }),
+          ),
+        ),
+      );
+
+      const viewBidir = renderAppAt(['/studio/jobs/job-vp-bidir']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      const panelAudio = vpSection.querySelector('audio') as HTMLAudioElement;
+      const panelPauseSpy = vi.spyOn(panelAudio, 'pause');
+
+      // 1) SPEAKER_00 切換至「聽乾淨入庫片段」並觸發 play -> 點擊 SPEAKER_01 代表段落播放時自動停播乾淨片段
+      await user.click(within(row0).getByRole('button', { name: '聽乾淨入庫片段' }));
+      const cleanAudio0 = within(row0).getByLabelText('SPEAKER_00 乾淨語音預覽') as HTMLAudioElement;
+      const cleanPauseSpy = vi.spyOn(cleanAudio0, 'pause');
+
+      fireEvent(cleanAudio0, new Event('play'));
+      expect(cleanPauseSpy).not.toHaveBeenCalled();
+
+      await user.click(within(row1).getByRole('button', { name: '播放 SPEAKER_01 代表段落' }));
+      expect(cleanPauseSpy).toHaveBeenCalledTimes(1);
+      expect(within(row1).getByRole('button', { name: '暫停 SPEAKER_01 代表段落' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+
+      // 2) 反之代表段落播放時觸發 SPEAKER_00 <AuthorizedAudio> play 事件 -> 自動暫停代表段落 <audio>
+      panelPauseSpy.mockClear();
+      fireEvent(cleanAudio0, new Event('play'));
+      expect(panelPauseSpy).toHaveBeenCalledTimes(1);
+      expect(within(row1).getByRole('button', { name: '播放 SPEAKER_01 代表段落' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+
+      viewBidir.unmount();
+
+      // 3) 無錄音且無預切檔（!hasPlayableAudio && !hasPreviewClip && previewSegments.length === 0）
+      renderAppAt(['/studio/jobs/job-vp-empty']);
+      const emptyVpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      expect(
+        within(emptyVpSection).getByText('此任務無可播放原始錄音且無可用預覽片段'),
+      ).toBeInTheDocument();
     });
   });
 });

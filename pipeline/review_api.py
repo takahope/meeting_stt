@@ -1108,15 +1108,7 @@ def create_app(
 
     def _extract_parent_job_id(record: dict[str, Any]) -> str | None:
         """從任務記錄的 request_params 解析 parent_job_id（無效或空白時回傳 None）。"""
-        raw_params = record.get("request_params")
-        params: Any = raw_params
-        if isinstance(raw_params, str):
-            try:
-                params = json.loads(raw_params)
-            except (json.JSONDecodeError, ValueError):
-                return None
-        if not isinstance(params, dict):
-            return None
+        params = _parse_json_dict(record.get("request_params"))
         pid = params.get("parent_job_id")
         if not isinstance(pid, str):
             return None
@@ -2944,19 +2936,6 @@ def create_app(
 
     # ── GET /api/v1/jobs ──────────────────────────────────────────────────
 
-    def _parse_json_dict(raw: Any) -> dict[str, Any]:
-        """將 DB 欄位或 dict 安全解析為 dict，失敗時回傳空字典。"""
-        if isinstance(raw, dict):
-            return raw
-        if isinstance(raw, str) and raw.strip():
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    return parsed
-            except (json.JSONDecodeError, ValueError):
-                pass
-        return {}
-
     def _check_summarize_prereqs(
         record: dict[str, Any],
         available_files: set[str],
@@ -3272,13 +3251,11 @@ def create_app(
         # 解析 speakers 對應（來自 request_params.speakers）
         from pipeline.speakers import parse_display_names  # noqa: PLC0415
         display_names: dict[str, str] = {}
-        req_params_raw = record.get("request_params")
-        if req_params_raw:
+        req_params = _parse_json_dict(record.get("request_params"))
+        speakers_str = req_params.get("speakers")
+        if speakers_str:
             try:
-                req_params = json.loads(req_params_raw) if isinstance(req_params_raw, str) else req_params_raw
-                speakers_str = req_params.get("speakers") if isinstance(req_params, dict) else None
-                if speakers_str:
-                    display_names = parse_display_names(speakers_str)
+                display_names = parse_display_names(speakers_str)
             except Exception:
                 pass
 
@@ -3452,17 +3429,9 @@ def create_app(
                                 raw_asr = None
 
                             if raw_asr is not None:
-                                req_params: dict[str, Any] = {}
-                                req_params_raw = latest_record.get("request_params") if latest_record else None
-                                if req_params_raw:
-                                    try:
-                                        req_params = (
-                                            json.loads(req_params_raw)
-                                            if isinstance(req_params_raw, str)
-                                            else dict(req_params_raw)
-                                        )
-                                    except Exception:
-                                        req_params = {}
+                                req_params = _parse_json_dict(
+                                    latest_record.get("request_params") if latest_record else None
+                                )
                                 timing_engine = str(req_params.get("timing_engine") or "cohere")
                                 speakers_str = req_params.get("speakers")
                                 display_names = (
@@ -7720,6 +7689,20 @@ def _normalize_preview_text(raw_text: str | None, max_len: int = 80) -> str:
     return collapsed[: max_len - 1].rstrip() + "…"
 
 
+def _parse_json_dict(raw: Any) -> dict[str, Any]:
+    """將 DB 欄位或 dict 安全解析為 dict，失敗時回傳空字典。"""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except (json.JSONDecodeError, ValueError):
+            pass
+    return {}
+
+
 def _compute_interval_overlap_ratio(
     start: float,
     end: float,
@@ -7729,23 +7712,17 @@ def _compute_interval_overlap_ratio(
     duration = end - start
     if duration <= 0.0 or not other_intervals:
         return 0.0
-    clipped: list[tuple[float, float]] = []
-    for os_start, os_end in other_intervals:
-        if os_end <= start or os_start >= end:
-            continue
-        clipped.append((max(start, os_start), min(end, os_end)))
+    from pipeline.voiceprint.clips import _merge_intervals  # noqa: PLC0415
+
+    clipped = [
+        (max(start, os_start), min(end, os_end))
+        for os_start, os_end in other_intervals
+        if os_end > start and os_start < end
+    ]
     if not clipped:
         return 0.0
-    clipped.sort()
-    merged_start, merged_end = clipped[0]
-    overlap_sec = 0.0
-    for cs, ce in clipped[1:]:
-        if cs <= merged_end:
-            merged_end = max(merged_end, ce)
-        else:
-            overlap_sec += merged_end - merged_start
-            merged_start, merged_end = cs, ce
-    overlap_sec += merged_end - merged_start
+    merged = _merge_intervals(clipped, merge_touching=True)
+    overlap_sec = sum(me - ms for ms, me in merged)
     return min(1.0, max(0.0, overlap_sec / duration))
 
 
@@ -7834,17 +7811,7 @@ def _select_representative_preview_segments(
     if raw_data is None:
         return {}, set()
 
-    req_params_raw = record.get("request_params")
-    req_params: dict[str, Any] = {}
-    if isinstance(req_params_raw, str) and req_params_raw.strip():
-        try:
-            parsed = json.loads(req_params_raw)
-            if isinstance(parsed, dict):
-                req_params = parsed
-        except Exception:
-            pass
-    elif isinstance(req_params_raw, dict):
-        req_params = req_params_raw
+    req_params = _parse_json_dict(record.get("request_params"))
     timing_engine = str(req_params.get("timing_engine") or "cohere")
 
     final_texts = _parse_llm_corrected_segments(record.get("final_transcript_text"))

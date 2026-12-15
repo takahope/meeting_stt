@@ -1,20 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { buildAuthHeaders, getStoredApiKey } from '../../api/client';
 
 interface AuthorizedAudioProps {
   src: string;
   ariaLabel: string;
   className?: string;
+  audioRef?: React.RefObject<HTMLAudioElement | null>;
+  onPlay?: (audioEl: HTMLAudioElement | null) => void;
 }
 
 /**
  * 若未設定 SERVICE_API_KEY，直接使用原生 <audio src>；
  * 若已有金鑰則改以夾帶 Bearer 的 fetch 取得 Blob URL 播放，避免瀏覽器原生音訊請求 401。
  */
-export function AuthorizedAudio({ src, ariaLabel, className = 'h-8 max-w-full' }: AuthorizedAudioProps) {
+export function AuthorizedAudio({
+  src,
+  ariaLabel,
+  className = 'h-8 max-w-full',
+  audioRef,
+  onPlay,
+}: AuthorizedAudioProps) {
   const apiKey = getStoredApiKey();
+  const internalRef = useRef<HTMLAudioElement | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const bindAudioRef = useCallback(
+    (el: HTMLAudioElement | null) => {
+      internalRef.current = el;
+      if (audioRef) {
+        audioRef.current = el;
+      }
+    },
+    [audioRef],
+  );
 
   useEffect(() => {
     if (!apiKey) {
@@ -61,11 +80,13 @@ export function AuthorizedAudio({ src, ariaLabel, className = 'h-8 max-w-full' }
   if (!apiKey) {
     return (
       <audio
+        ref={bindAudioRef}
         controls
         preload="none"
         src={src}
         aria-label={ariaLabel}
         className={className}
+        onPlay={(e) => onPlay?.(e.currentTarget)}
       />
     );
   }
@@ -80,11 +101,13 @@ export function AuthorizedAudio({ src, ariaLabel, className = 'h-8 max-w-full' }
 
   return (
     <audio
+      ref={bindAudioRef}
       controls
       preload="metadata"
       src={blobUrl}
       aria-label={ariaLabel}
       className={className}
+      onPlay={(e) => onPlay?.(e.currentTarget)}
     />
   );
 }

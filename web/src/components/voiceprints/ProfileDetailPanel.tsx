@@ -392,6 +392,7 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
                 id={speakerSelectId}
                 value={selectedSpeaker}
                 onChange={(e) => {
+                  previewAudio.pause();
                   setSelectedSpeaker(e.target.value);
                   setImportError(null);
                 }}
@@ -415,6 +416,7 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
                 value={selectedSpeaker}
                 disabled={!selectedJobId}
                 onChange={(e) => {
+                  previewAudio.pause();
                   setSelectedSpeaker(e.target.value);
                   setImportError(null);
                 }}

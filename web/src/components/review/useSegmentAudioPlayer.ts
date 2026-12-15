@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
-import { apiRequest, getStoredApiKey, type Schemas } from '../../api/client';
+import { getStoredApiKey, type Schemas } from '../../api/client';
+import {
+  buildDirectJobAudioUrl,
+  computeClipWindow,
+  resolveJobAudioStreamUrl,
+  type ClipWindow,
+} from '../audio/audioUtils';
 
 export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5] as const;
 export type PlaybackRate = (typeof PLAYBACK_RATES)[number];
@@ -10,10 +16,7 @@ export const AUTOPLAY_NEXT_STORAGE_KEY = 'review-audio-autoplay-on-next';
 const BUFFER_SECONDS = 0.25;
 const END_THRESHOLD_SECONDS = 0.05;
 
-export interface SegmentClipWindow {
-  clipStart: number;
-  clipEnd: number;
-}
+export type SegmentClipWindow = ClipWindow;
 
 /**
  * 計算段落的有效播放時間窗格（前後各保留 0.25 秒防吃字緩衝）。
@@ -24,15 +27,7 @@ export function computeSegmentClipWindow(
   end: number,
   mediaDuration: number | null,
 ): SegmentClipWindow {
-  const safeStart = Number.isFinite(start) ? start : 0;
-  const safeEnd = Number.isFinite(end) ? Math.max(safeStart, end) : safeStart;
-  const clipStart = Math.max(0, safeStart - BUFFER_SECONDS);
-  const maxBound =
-    mediaDuration != null && Number.isFinite(mediaDuration) && mediaDuration > 0
-      ? mediaDuration
-      : Number.POSITIVE_INFINITY;
-  const clipEnd = Math.min(maxBound, Math.max(safeStart, safeEnd) + BUFFER_SECONDS);
-  return { clipStart, clipEnd };
+  return computeClipWindow(start, end, mediaDuration, BUFFER_SECONDS);
 }
 
 function readStorageString(key: string): string | null {
@@ -170,9 +165,7 @@ export function useSegmentAudioPlayer({
 
   const hasStoredKey = Boolean(getStoredApiKey());
   const directAudioUrl =
-    hasPlayableAudio && jobId && !hasStoredKey
-      ? `/api/v1/jobs/${encodeURIComponent(jobId)}/audio`
-      : null;
+    hasPlayableAudio && jobId && !hasStoredKey ? buildDirectJobAudioUrl(jobId) : null;
   const audioSrc = hasPlayableAudio && jobId ? (hasStoredKey ? tokenSrc : directAudioUrl) : null;
 
   // 切換任務時重設媒體狀態與自動換票旗標
@@ -207,18 +200,10 @@ export function useSegmentAudioPlayer({
     setIsLoadingToken(true);
     setAudioError(null);
 
-    void apiRequest<Schemas['AudioTokenResponse']>(
-      `/api/v1/jobs/${encodeURIComponent(jobId)}/audio-token`,
-      {
-        method: 'POST',
-        silentStatuses: [401, 404, 409, 500],
-      },
-    )
-      .then((resp) => {
+    void resolveJobAudioStreamUrl(jobId)
+      .then((url) => {
         if (cancelled) return;
-        setTokenSrc(
-          `/api/v1/jobs/${encodeURIComponent(jobId)}/audio?token=${encodeURIComponent(resp.token)}`,
-        );
+        setTokenSrc(url);
         setAudioError(null);
       })
       .catch((err: unknown) => {
