@@ -7,6 +7,7 @@ import {
   makeJob,
   makeJobSpeakerVoiceprint,
   makeJobSpeakerVoiceprints,
+  makeSpeakerPreviewSegment,
   makeVoiceprintProfile,
   makeVoiceprintProfileDetail,
   makeVoiceprintSample,
@@ -636,5 +637,192 @@ describe('Ticket 63：工作台「聲紋管理」專頁 (/studio/voiceprints)', 
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  it('Ticket 68：從歷史任務匯入區支援舊任務代表段落試聽、下一段切換、優先預設可匯入說話者與按需入庫／不足 3 秒錯誤提示', async () => {
+    const user = userEvent.setup();
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    const profile = makeVoiceprintProfile({
+      profile_id: 'vp-001',
+      display_name: '王經理',
+      sample_count: 0,
+      prototype_models: [],
+    });
+    let samples: Schemas['VoiceprintSampleOut'][] = [];
+    const importPayloads: Schemas['ImportJobSampleRequest'][] = [];
+
+    server.use(
+      http.get('/api/v1/voiceprints/profiles', () =>
+        HttpResponse.json({
+          profiles: [{ ...profile, sample_count: samples.length }],
+          total: 1,
+        }),
+      ),
+      http.get('/api/v1/voiceprints/profiles/vp-001', () =>
+        HttpResponse.json(
+          makeVoiceprintProfileDetail({
+            ...profile,
+            sample_count: samples.length,
+            samples,
+          }),
+        ),
+      ),
+      http.get('/api/v1/jobs', () =>
+        HttpResponse.json({
+          jobs: [
+            makeJob({
+              job_id: 'job-old-01',
+              title: '舊版資安週會',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+            }),
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      ),
+      http.get('/api/v1/jobs/job-old-01/speakers/voiceprints', () =>
+        HttpResponse.json(
+          makeJobSpeakerVoiceprints({
+            job_id: 'job-old-01',
+            has_playable_audio: true,
+            speakers: [
+              makeJobSpeakerVoiceprint({
+                speaker_label: 'SPEAKER_00',
+                display_name: null,
+                has_preview_clip: false,
+                can_enroll_voiceprint: false,
+                preview_segments: [],
+              }),
+              makeJobSpeakerVoiceprint({
+                speaker_label: 'SPEAKER_01',
+                display_name: '資安組 林工程師',
+                has_preview_clip: false,
+                can_enroll_voiceprint: true,
+                preview_segments: [
+                  makeSpeakerPreviewSegment({
+                    segment_id: 3,
+                    start: 5.0,
+                    end: 10.0,
+                    text: 'EDR 代理程式已完成部署。',
+                  }),
+                  makeSpeakerPreviewSegment({
+                    segment_id: 9,
+                    start: 30.0,
+                    end: 36.0,
+                    text: '本週五前會提交弱點掃描複測報告。',
+                  }),
+                ],
+              }),
+              makeJobSpeakerVoiceprint({
+                speaker_label: 'SPEAKER_02',
+                display_name: null,
+                has_preview_clip: true,
+                can_enroll_voiceprint: true,
+                preview_segments: [
+                  makeSpeakerPreviewSegment({
+                    segment_id: 11,
+                    start: 40.0,
+                    end: 42.0,
+                    text: '同意。',
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ),
+      ),
+      http.post('/api/v1/voiceprints/profiles/vp-001/samples/from-job', async ({ request }) => {
+        const body = (await request.json()) as Schemas['ImportJobSampleRequest'];
+        importPayloads.push(body);
+        if (body.speaker_label === 'SPEAKER_02') {
+          return HttpResponse.json(
+            { detail: '該說話者非重疊乾淨語音不足 3 秒，無法建立聲紋樣本' },
+            { status: 400 },
+          );
+        }
+        const created = makeVoiceprintSample({
+          sample_id: 'sample-ondemand-1',
+          profile_id: 'vp-001',
+          source_type: 'job_confirmed',
+          source_job_id: body.job_id,
+          source_speaker_label: body.speaker_label,
+          language: body.language ?? 'zh',
+          duration_sec: 8.6,
+        });
+        samples = [...samples, created];
+        return HttpResponse.json(
+          {
+            sample: created,
+            duration_sec: 8.6,
+            embedding_model: 'campplus_zh_en_advanced',
+            prototype_models: ['campplus_zh_en_advanced'],
+            profile_sample_count: samples.length,
+          } satisfies Schemas['UploadVoiceprintSampleResponse'],
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderAppAt(['/studio/voiceprints']);
+
+    const card = await screen.findByTestId('voiceprint-profile-vp-001');
+    await user.click(within(card).getByRole('button', { name: '樣本與上傳' }));
+    const detailPanel = await within(card).findByTestId('voiceprint-detail-vp-001');
+
+    // 選擇歷史任務
+    await user.selectOptions(within(detailPanel).getByLabelText(/來源歷史任務/), 'job-old-01');
+
+    const speakerSelect = within(detailPanel).getByLabelText(/說話者標籤/) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(speakerSelect.value).toBe('SPEAKER_01');
+    });
+
+    // SPEAKER_00 無資格標記「無可用錄音／片段」；SPEAKER_01 雖 has_preview_clip=false 但 can_enroll_voiceprint=true 不標「無乾淨片段」
+    const opt0 = within(speakerSelect).getByRole('option', { name: /SPEAKER_00/ });
+    const opt1 = within(speakerSelect).getByRole('option', { name: /SPEAKER_01/ });
+    expect(opt0).toHaveTextContent('SPEAKER_00 — 無可用錄音／片段');
+    expect(opt1.textContent).not.toContain('無乾淨片段');
+    expect(opt1.textContent).not.toContain('無可用錄音');
+
+    // 匯入區直接渲染代表段落試聽列與單一 <audio>
+    const previewAudio = detailPanel.querySelector('audio') as HTMLAudioElement;
+    expect(previewAudio).toHaveAttribute('src', '/api/v1/jobs/job-old-01/audio');
+    expect(within(detailPanel).getByText('EDR 代理程式已完成部署。')).toBeInTheDocument();
+
+    // 試聽 SPEAKER_01 並點「下一段 (1/2)」
+    await user.click(within(detailPanel).getByRole('button', { name: '播放 SPEAKER_01 代表段落' }));
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(previewAudio.currentTime).toBeCloseTo(4.85, 2);
+
+    await user.click(within(detailPanel).getByRole('button', { name: /下一段 \(1\/2\)/ }));
+    expect(within(detailPanel).getByText('本週五前會提交弱點掃描複測報告。')).toBeInTheDocument();
+    expect(previewAudio.currentTime).toBeCloseTo(29.85, 2);
+
+    // 送出匯入 SPEAKER_01（按需擷取成功）
+    await user.click(within(detailPanel).getByRole('button', { name: '從任務匯入樣本' }));
+    await waitFor(() => expect(importPayloads).toHaveLength(1));
+    expect(importPayloads[0]).toEqual({
+      job_id: 'job-old-01',
+      speaker_label: 'SPEAKER_01',
+      language: 'zh',
+    });
+    expect(await within(detailPanel).findByText(/8\.6\s*秒/)).toBeInTheDocument();
+
+    // 改選 SPEAKER_02：既有預切檔可切換「聽乾淨入庫片段」，送出若不足 3 秒回傳 400 顯示錯誤
+    await user.selectOptions(speakerSelect, 'SPEAKER_02');
+    expect(within(detailPanel).getByText('同意。')).toBeInTheDocument();
+    expect(within(detailPanel).getByRole('button', { name: '聽乾淨入庫片段' })).toBeInTheDocument();
+
+    await user.click(within(detailPanel).getByRole('button', { name: '從任務匯入樣本' }));
+    expect(await within(detailPanel).findByRole('alert')).toHaveTextContent(
+      '該說話者非重疊乾淨語音不足 3 秒，無法建立聲紋樣本',
+    );
   });
 });

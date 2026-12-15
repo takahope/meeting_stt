@@ -335,6 +335,7 @@ export function makeJobSpeakerVoiceprint(
   overrides: Partial<Schemas['JobSpeakerVoiceprintOut']> = {},
 ): Schemas['JobSpeakerVoiceprintOut'] {
   const hasPreviewClip = overrides.has_preview_clip ?? true;
+  const previewSegments = overrides.preview_segments ?? [];
   return {
     speaker_label: 'SPEAKER_00',
     display_name: null,
@@ -347,8 +348,9 @@ export function makeJobSpeakerVoiceprint(
     reason: '相似度低於門檻',
     candidates: [],
     has_preview_clip: hasPreviewClip,
-    preview_segments: [],
-    can_enroll_voiceprint: hasPreviewClip,
+    preview_segments: previewSegments,
+    can_enroll_voiceprint:
+      overrides.can_enroll_voiceprint ?? (hasPreviewClip || previewSegments.length > 0),
     confirmed_to_voiceprint: false,
     ...overrides,
   };
@@ -371,6 +373,7 @@ export function makeJobSpeakerVoiceprints(
         score: 0.84,
         margin: 0.21,
         reason: '高信心自動識別',
+        preview_segments: [makeSpeakerPreviewSegment()],
       }),
     ],
     ...overrides,

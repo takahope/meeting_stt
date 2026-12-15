@@ -9,6 +9,8 @@ import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Spinner } from '../ui/Spinner';
 import { AuthorizedAudio } from './AuthorizedAudio';
+import { SpeakerPreviewPlayer } from './SpeakerPreviewPlayer';
+import { useSpeakerPreviewAudio } from './useSpeakerPreviewAudio';
 import {
   SAMPLE_LANGUAGE_OPTIONS,
   VOICEPRINT_AUDIO_ACCEPT,
@@ -87,6 +89,15 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
     () => jobSpeakersQuery.data?.speakers ?? [],
     [jobSpeakersQuery.data],
   );
+  const hasPlayableAudio = Boolean(jobSpeakersQuery.data?.has_playable_audio);
+  const previewAudio = useSpeakerPreviewAudio({
+    jobId: selectedJobId,
+    hasPlayableAudio,
+  });
+  const selectedSpeakerInfo = useMemo(
+    () => availableSpeakers.find((sp) => sp.speaker_label === selectedSpeaker) ?? null,
+    [availableSpeakers, selectedSpeaker],
+  );
 
   useEffect(() => {
     if (!selectedJob) return;
@@ -101,8 +112,12 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
       setSelectedSpeaker('');
       return;
     }
-    const firstWithClip = availableSpeakers.find((s) => s.has_preview_clip);
-    setSelectedSpeaker(firstWithClip?.speaker_label ?? availableSpeakers[0]?.speaker_label ?? '');
+    const firstEnrollable = availableSpeakers.find(
+      (s) => Boolean(s.can_enroll_voiceprint || s.has_preview_clip),
+    );
+    setSelectedSpeaker(
+      firstEnrollable?.speaker_label ?? availableSpeakers[0]?.speaker_label ?? '',
+    );
   }, [selectedJobId, availableSpeakers]);
 
   async function handleUploadSubmit(e: FormEvent) {
@@ -315,12 +330,21 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
           onSubmit={(e) => void handleImportSubmit(e)}
           className="rounded-md bg-surface border border-border p-3.5 flex flex-col gap-3"
         >
+          <audio
+            ref={previewAudio.audioRef}
+            preload="metadata"
+            src={previewAudio.audioSrc ?? undefined}
+            {...previewAudio.audioEventHandlers}
+            className="hidden"
+            aria-hidden="true"
+          />
+
           <div className="flex items-center gap-2">
             <Import className="w-4 h-4 text-primary-accent" aria-hidden="true" />
             <h3 className="text-ui-sm font-semibold text-text-main">從歷史任務匯入樣本</h3>
           </div>
           <p className="text-ui-xs text-text-muted">
-            挑選已完成且具說話者區分之會議任務與 SPEAKER 標籤，直接沿用其乾淨片段入庫。
+            挑選已完成且具說話者區分之會議任務與 SPEAKER 標籤，可先試聽代表段落再按需擷取乾淨片段入庫。
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -373,13 +397,16 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
                 }}
                 className="h-8 px-2 rounded-md bg-canvas border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
               >
-                {availableSpeakers.map((sp) => (
-                  <option key={sp.speaker_label} value={sp.speaker_label}>
-                    {sp.speaker_label}
-                    {sp.display_name ? ` (${sp.display_name})` : ''}
-                    {sp.has_preview_clip ? '' : ' — 無乾淨片段'}
-                  </option>
-                ))}
+                {availableSpeakers.map((sp) => {
+                  const canEnroll = Boolean(sp.can_enroll_voiceprint || sp.has_preview_clip);
+                  return (
+                    <option key={sp.speaker_label} value={sp.speaker_label}>
+                      {sp.speaker_label}
+                      {sp.display_name ? ` (${sp.display_name})` : ''}
+                      {canEnroll ? '' : ' — 無可用錄音／片段'}
+                    </option>
+                  );
+                })}
               </select>
             ) : (
               <input
@@ -396,6 +423,22 @@ export function ProfileDetailPanel({ profileId }: ProfileDetailPanelProps) {
               />
             )}
           </label>
+
+          {selectedJobId && selectedSpeakerInfo ? (
+            <div className="rounded-md bg-canvas border border-border px-2.5 py-2 flex flex-col gap-1.5">
+              <span className="text-ui-xs font-medium text-text-muted">
+                說話者試聽預覽（{selectedSpeakerInfo.speaker_label}）
+              </span>
+              <SpeakerPreviewPlayer
+                jobId={selectedJobId}
+                speakerLabel={selectedSpeakerInfo.speaker_label}
+                hasPlayableAudio={hasPlayableAudio}
+                hasPreviewClip={selectedSpeakerInfo.has_preview_clip}
+                previewSegments={selectedSpeakerInfo.preview_segments ?? []}
+                controller={previewAudio}
+              />
+            </div>
+          ) : null}
 
           {importError ? (
             <div role="alert" className="text-ui-xs text-danger">
