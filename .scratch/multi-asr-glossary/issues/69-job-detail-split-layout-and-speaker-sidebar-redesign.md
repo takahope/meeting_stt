@@ -2,13 +2,13 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** in-progress
+**Status:** done
 
 **Blocked by:** —
 
 **Spec:** `docs/specs/2026-12-16-job-detail-split-layout-redesign.md`
 
-**Design:** `web/design/screens/task-detail/TaskDetailV2.html`（Stitch 專案 `13622990068588873037` 節點 `node_14287870820385038163`）
+**Design:** `web/design/screens/task-detail/TaskDetail.html`（Stitch 專案 `13622990068588873037` 節點 `node_14287870820385038163`）
 
 ## 驗收重點
 
@@ -36,3 +36,6 @@
 - `web/src/components/jobs/JobSpeakersVoiceprintPanel.tsx` & `web/src/components/voiceprints/SpeakerPreviewPlayer.tsx`：`SpeakerPreviewPlayer` 支援選填受控 `selectedIndex` / `onSelectedIndexChange`（向下相容 `ProfileDetailPanel.tsx` 非受控用法），使收合列迷你播停鈕與展開列播放器共享同一段落索引並維持全側欄單一音訊互斥播放；收合側欄時立即呼叫 `previewAudio.pause()`。
 - 設計稿歸檔：已將 `TaskDetailV2.html` 同步為 `web/design/screens/task-detail/TaskDetail.html`（標題對齊 `04 任務詳情 — Meeting STT Review`）、移除 `TaskDetailV2.html`，並於 `web/design/README.md` 標記 Ticket 69 定稿更新。
 - 驗證結果：`npm --prefix web test`（10 個測試檔、150 項測試全數通過）與 `npm --prefix web run build`（`tsc --noEmit && vite build`）皆無錯誤通過。
+- 雙軸審查修正與全量結案驗證（整合分支 `feat/job-detail-split-layout`，commit `a2303ba`）：
+  - 依雙軸審查將 `JobSpeakersVoiceprintPanel.tsx` 所有 `useMemo` 移至 early return 之前以符合 React Hooks 規則、合併重複 `[job.job_id]` 重置 effect、抽出子元件 `SpeakerVoiceprintItem.tsx`、補齊僅有乾淨預切檔時收合列迷你播停鈕直接播停（不展開列）與切換「待確認」篩選同步暫停、`JobDetailPage.tsx` 捲動區 `min-h-[280px] xl:min-h-0` 修正、以及 Sticky Footer 無變更確認說明。
+  - 最終驗證：`npm --prefix web test` → **10 test files / 151 tests passed**（含 `jobs-and-dashboard.test.tsx` 59 passed）；`npm --prefix web run build` → 通過（0 errors）。
