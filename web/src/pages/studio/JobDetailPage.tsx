@@ -764,7 +764,7 @@ export function JobDetailPage() {
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-5 bg-canvas min-h-[280px]">
+          <div className="flex-1 min-h-[280px] xl:min-h-0 overflow-y-auto p-5 bg-canvas">
             {!availableSet.has(activeTab) ? (
               activeTab === 'summary' && !active && job.job_status !== 'failed' ? (
                 job.summary_status === 'queued' || job.summary_status === 'running' ? (

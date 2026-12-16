@@ -5258,11 +5258,15 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       ).toHaveAttribute('aria-expanded', 'true');
     });
 
-    it('收合列內嵌迷你播停鈕不誤觸展開、與展開列共享段落索引、全側欄互斥播停，且僅有乾淨片段時點擊展開預覽', async () => {
+    it('收合列內嵌迷你播停鈕不誤觸展開、與展開列共享段落索引、全側欄互斥播停，且僅有乾淨片段時直接播停而不展開列', async () => {
       const user = userEvent.setup();
+      const playedElements: HTMLMediaElement[] = [];
       const playSpy = vi
         .spyOn(HTMLMediaElement.prototype, 'play')
-        .mockImplementation(() => Promise.resolve());
+        .mockImplementation(function (this: HTMLMediaElement) {
+          playedElements.push(this);
+          return Promise.resolve();
+        });
       const pauseSpy = vi
         .spyOn(HTMLMediaElement.prototype, 'pause')
         .mockImplementation(() => {});
@@ -5392,13 +5396,206 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.click(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' }));
       expect(panelAudio.currentTime).toBeCloseTo(19.85, 2);
 
-      // SPEAKER_02 無代表段落但有 has_preview_clip，點擊迷你播放鈕展開該列呈現乾淨預覽
+      // SPEAKER_02 無代表段落但有 has_preview_clip，點擊迷你播放鈕應保持收合並直接播停乾淨 WAV，且與代表段落雙向互斥
+      expect(within(row2).getByRole('button', { name: /^SPEAKER_02/ })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
       await user.click(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' }));
       expect(within(row2).getByRole('button', { name: /^SPEAKER_02/ })).toHaveAttribute(
         'aria-expanded',
+        'false',
+      );
+      expect(within(row2).queryByLabelText('SPEAKER_02 乾淨語音預覽')).not.toBeInTheDocument();
+      // 點播 SPEAKER_02 時應自動停播先前的 SPEAKER_00，並將 SPEAKER_02 切為暫停態
+      expect(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+      expect(within(row2).getByRole('button', { name: '暫停 SPEAKER_02' })).toHaveAttribute(
+        'aria-pressed',
         'true',
       );
-      expect(within(row2).getByLabelText('SPEAKER_02 乾淨語音預覽')).toBeInTheDocument();
+      const cleanAudioEl = playedElements[playedElements.length - 1] as HTMLAudioElement;
+      expect(cleanAudioEl).not.toBe(panelAudio);
+      expect(cleanAudioEl.getAttribute('src')).toBe(
+        '/api/v1/jobs/job-mini-play/speakers/SPEAKER_02/audio',
+      );
+
+      // 再點擊 SPEAKER_02 暫停鈕 -> 暫停並切回快速播放態
+      pauseSpy.mockClear();
+      await user.click(within(row2).getByRole('button', { name: '暫停 SPEAKER_02' }));
+      expect(pauseSpy).toHaveBeenCalled();
+      expect(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+
+      // 再次播放 SPEAKER_02 後改點 SPEAKER_00 -> SPEAKER_02 應自動停播回到快速播放態
+      await user.click(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' }));
+      expect(within(row2).getByRole('button', { name: '暫停 SPEAKER_02' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      pauseSpy.mockClear();
+      await user.click(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' }));
+      expect(pauseSpy).toHaveBeenCalled();
+      expect(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+      expect(within(row0).getByRole('button', { name: '暫停 SPEAKER_00' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+
+      // SPEAKER_02 自然播畢 (ended) 時應自動重設播放鈕狀態
+      await user.click(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' }));
+      const latestCleanAudio = playedElements[playedElements.length - 1] as HTMLAudioElement;
+      fireEvent(latestCleanAudio, new Event('ended'));
+      expect(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+    });
+
+    it('資料延遲載入時 Hooks 數量順序穩定，切換「待確認」篩選隱藏播放中說話者時同步暫停音訊，且帶金鑰迷你播乾淨檔能正確釋放 ObjectURL', async () => {
+      const user = userEvent.setup();
+      window.localStorage.setItem(API_KEY_STORAGE_KEY, 'mini-clean-secret');
+
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      URL.createObjectURL = vi.fn(() => 'blob:mock-mini-clean-url');
+      URL.revokeObjectURL = vi.fn();
+
+      vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+      const pauseSpy = vi
+        .spyOn(HTMLMediaElement.prototype, 'pause')
+        .mockImplementation(() => {});
+
+      let releaseVoiceprints!: () => void;
+      const vpGate = new Promise<void>((resolve) => {
+        releaseVoiceprints = resolve;
+      });
+      let capturedCleanAuthHeader: string | null = null;
+
+      server.use(
+        http.get('/api/v1/jobs/job-hooks-filter', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-hooks-filter',
+              title: '延遲載入與篩選停播測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-hooks-filter/segments', () =>
+          HttpResponse.json({
+            job_id: 'job-hooks-filter',
+            segments: [],
+          } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-hooks-filter/files/:kind', () => HttpResponse.text('測試')),
+        http.post('/api/v1/jobs/job-hooks-filter/audio-token', () =>
+          HttpResponse.json({ token: 'tok-hooks-1', expires_in_sec: 600 }),
+        ),
+        http.get('/api/v1/jobs/job-hooks-filter/speakers/SPEAKER_00/audio', ({ request }) => {
+          capturedCleanAuthHeader = request.headers.get('authorization');
+          return new HttpResponse(new Uint8Array([82, 73, 70, 70]), {
+            status: 200,
+            headers: { 'content-type': 'audio/wav' },
+          });
+        }),
+        http.get('/api/v1/jobs/job-hooks-filter/speakers/voiceprints', async () => {
+          await vpGate;
+          return HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-hooks-filter',
+              has_playable_audio: true,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  display_name: '王經理',
+                  status: 'human_confirmed',
+                  matched_profile_id: 'prof-wang',
+                  matched_display_name: '王經理',
+                  has_preview_clip: true,
+                  preview_segments: [],
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  display_name: null,
+                  status: 'unknown_low_confidence',
+                  has_preview_clip: false,
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 301,
+                      start: 3.0,
+                      end: 7.0,
+                      text: '待確認發言內容。',
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          );
+        }),
+      );
+
+      let view: ReturnType<typeof renderAppAt> | null = null;
+      try {
+        view = renderAppAt(['/studio/jobs/job-hooks-filter']);
+        // 1) 先等待左側預覽區完成掛載（此時 voiceprints 尚未解析，panel 傳回 null）
+        expect(await screen.findByRole('heading', { name: '延遲載入與篩選停播測試會議' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+
+        // 2) 解析 voiceprints 資料後，從 null 切換到完整渲染不觸發 React hooks 錯誤
+        releaseVoiceprints();
+        const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+        const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+
+        // 3) 僅有乾淨檔的 SPEAKER_00 帶 Bearer token 取得 Blob URL 並開始播放，且維持收合
+        await user.click(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' }));
+        expect(await within(row0).findByRole('button', { name: '暫停 SPEAKER_00' })).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+        expect(within(row0).getByRole('button', { name: /^SPEAKER_00/ })).toHaveAttribute(
+          'aria-expanded',
+          'false',
+        );
+        expect(capturedCleanAuthHeader).toBe('Bearer mini-clean-secret');
+
+        // 4) 切換至「待確認 (1)」隱藏正在播放的 SPEAKER_00 -> 自動暫停音訊且不殘留播放態
+        pauseSpy.mockClear();
+        await user.click(within(vpSection).getByRole('button', { name: '待確認 (1)' }));
+        await waitFor(() => {
+          expect(pauseSpy).toHaveBeenCalled();
+        });
+        expect(
+          within(vpSection).queryByTestId('speaker-voiceprint-row-SPEAKER_00'),
+        ).not.toBeInTheDocument();
+
+        // 切回「全部 (2)」時 SPEAKER_00 應處於未播放態
+        await user.click(within(vpSection).getByRole('button', { name: '全部 (2)' }));
+        const row0After = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+        expect(
+          within(row0After).getByRole('button', { name: '快速播放 SPEAKER_00' }),
+        ).toHaveAttribute('aria-pressed', 'false');
+
+        // 5) 卸載時釋放 ObjectURL
+        view.unmount();
+        view = null;
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-mini-clean-url');
+      } finally {
+        view?.unmount();
+        window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+      }
     });
 
     it('底部固定套用列即時顯示變更統計（已修改 X 位 · 將入庫 Y 位），送出後重置統計、保留展開狀態並刷新左側預覽', async () => {
@@ -5482,9 +5679,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
       expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('[SPEAKER_00] 確認前內容。');
 
-      // 初始統計：已修改 0 位 · 將入庫 0 位
-      expect(within(vpSection).getByText(/已修改 0 位/)).toBeInTheDocument();
-      expect(within(vpSection).getByText(/將入庫 0 位/)).toBeInTheDocument();
+      // 初始無變更時顯示確認說明
+      expect(
+        within(vpSection).getByText('尚未變更設定 · 送出將依目前指派套用並更新輸出檔'),
+      ).toBeInTheDocument();
 
       // 修改 SPEAKER_00 並勾選入庫
       const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
@@ -5503,14 +5701,15 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(within(vpSection).getByText(/已修改 2 位/)).toBeInTheDocument();
       expect(within(vpSection).getByText(/將入庫 1 位/)).toBeInTheDocument();
 
-      // 送出套用後統計重置為 0、顯示摘要與警告、保留展開狀態並刷新左側預覽
+      // 送出套用後恢復為無變更確認說明、顯示摘要與警告、保留展開狀態並刷新左側預覽
       await user.click(within(vpSection).getByRole('button', { name: '套用顯示名稱並更新' }));
 
       const statusBox = await within(vpSection).findByRole('status');
       expect(statusBox).toHaveTextContent('已套用顯示名稱並更新');
       expect(statusBox).toHaveTextContent('SPEAKER_01 僅設單次顯示名稱未入庫');
-      expect(within(vpSection).getByText(/已修改 0 位/)).toBeInTheDocument();
-      expect(within(vpSection).getByText(/將入庫 0 位/)).toBeInTheDocument();
+      expect(
+        within(vpSection).getByText('尚未變更設定 · 送出將依目前指派套用並更新輸出檔'),
+      ).toBeInTheDocument();
       expect(within(row1).getByRole('button', { name: /^SPEAKER_01/ })).toHaveAttribute(
         'aria-expanded',
         'true',

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
-import { getStoredApiKey, type Schemas } from '../../api/client';
+import { buildAuthHeaders, getStoredApiKey, type Schemas } from '../../api/client';
 import {
   buildDirectJobAudioUrl,
   computeClipWindow,
@@ -41,6 +41,7 @@ export interface SpeakerPreviewAudioController {
   audioError: string | null;
   toggleSegmentPlay: (speakerLabel: string, seg: Schemas['SpeakerPreviewSegmentOut']) => void;
   playSegment: (speakerLabel: string, seg: Schemas['SpeakerPreviewSegmentOut']) => void;
+  toggleCleanClipPlay: (speakerLabel: string, cleanAudioUrl: string) => void;
   registerCleanAudioPlay: (speakerLabel: string, audioEl: HTMLAudioElement | null) => void;
   pause: () => void;
   seekRelative: (
@@ -83,7 +84,11 @@ export function useSpeakerPreviewAudio({
 
   const activeSpeakerLabelRef = useRef<string | null>(null);
   const activeCleanAudioRef = useRef<HTMLAudioElement | null>(null);
+  const internalCleanAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeCleanSpeakerLabelRef = useRef<string | null>(null);
+  const loadingCleanSpeakerRef = useRef<string | null>(null);
+  const cleanRequestSeqRef = useRef(0);
+  const cleanBlobCacheRef = useRef<{ url: string; blobUrl: string } | null>(null);
   const activeSegmentIdRef = useRef<number | null>(null);
   const activeSegmentRef = useRef<Schemas['SpeakerPreviewSegmentOut'] | null>(null);
   const isPlayingRef = useRef(false);
@@ -104,15 +109,25 @@ export function useSpeakerPreviewAudio({
     if (isPlayingRef.current) {
       audioRef.current?.pause();
     }
-    if (activeCleanAudioRef.current) {
-      activeCleanAudioRef.current.pause();
-      activeCleanAudioRef.current = null;
+    cleanRequestSeqRef.current += 1;
+    loadingCleanSpeakerRef.current = null;
+
+    const prevClean = activeCleanAudioRef.current;
+    activeCleanAudioRef.current = null;
+    internalCleanAudioRef.current = null;
+    activeCleanSpeakerLabelRef.current = null;
+    if (prevClean) {
+      prevClean.pause();
     }
+    if (cleanBlobCacheRef.current && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(cleanBlobCacheRef.current.blobUrl);
+      cleanBlobCacheRef.current = null;
+    }
+
     autoRetriedTokenRef.current = false;
     pendingSeekRef.current = null;
     pendingPlayOnReadyRef.current = false;
     activeSpeakerLabelRef.current = null;
-    activeCleanSpeakerLabelRef.current = null;
     activeSegmentIdRef.current = null;
     activeSegmentRef.current = null;
     isPlayingRef.current = false;
@@ -223,12 +238,17 @@ export function useSpeakerPreviewAudio({
   }, []);
 
   const pauseCleanAudio = useCallback(() => {
-    if (activeCleanAudioRef.current) {
-      activeCleanAudioRef.current.pause();
-      activeCleanAudioRef.current = null;
-    }
+    cleanRequestSeqRef.current += 1;
+    loadingCleanSpeakerRef.current = null;
+
+    const prev = activeCleanAudioRef.current;
+    activeCleanAudioRef.current = null;
+    internalCleanAudioRef.current = null;
     activeCleanSpeakerLabelRef.current = null;
     setActiveCleanSpeakerLabel(null);
+    if (prev) {
+      prev.pause();
+    }
   }, []);
 
   const pause = useCallback(() => {
@@ -236,15 +256,129 @@ export function useSpeakerPreviewAudio({
     pauseCleanAudio();
   }, [pauseCleanAudio, pauseRepresentative]);
 
+  const playInternalCleanUrl = useCallback(
+    (speakerLabel: string, srcUrl: string) => {
+      pauseRepresentative();
+      pauseCleanAudio();
+
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.src = srcUrl;
+
+      const clearIfCurrent = () => {
+        if (activeCleanAudioRef.current === audio) {
+          activeCleanAudioRef.current = null;
+          activeCleanSpeakerLabelRef.current = null;
+          setActiveCleanSpeakerLabel(null);
+        }
+        if (internalCleanAudioRef.current === audio) {
+          internalCleanAudioRef.current = null;
+        }
+      };
+
+      audio.addEventListener('ended', clearIfCurrent);
+      audio.addEventListener('pause', clearIfCurrent);
+      audio.addEventListener('error', clearIfCurrent);
+
+      internalCleanAudioRef.current = audio;
+      activeCleanAudioRef.current = audio;
+      activeCleanSpeakerLabelRef.current = speakerLabel;
+      setActiveCleanSpeakerLabel(speakerLabel);
+
+      try {
+        const maybePromise = audio.play();
+        if (maybePromise && typeof maybePromise.catch === 'function') {
+          maybePromise.catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            clearIfCurrent();
+          });
+        }
+      } catch {
+        clearIfCurrent();
+      }
+    },
+    [pauseCleanAudio, pauseRepresentative],
+  );
+
+  const toggleCleanClipPlay = useCallback(
+    (speakerLabel: string, cleanAudioUrl: string) => {
+      if (!cleanAudioUrl || !jobId) return;
+
+      if (
+        activeCleanSpeakerLabelRef.current === speakerLabel ||
+        loadingCleanSpeakerRef.current === speakerLabel
+      ) {
+        pauseCleanAudio();
+        return;
+      }
+
+      const apiKey = getStoredApiKey();
+      if (!apiKey) {
+        playInternalCleanUrl(speakerLabel, cleanAudioUrl);
+        return;
+      }
+
+      if (cleanBlobCacheRef.current?.url === cleanAudioUrl) {
+        playInternalCleanUrl(speakerLabel, cleanBlobCacheRef.current.blobUrl);
+        return;
+      }
+
+      pauseRepresentative();
+      pauseCleanAudio();
+
+      loadingCleanSpeakerRef.current = speakerLabel;
+      const reqSeq = ++cleanRequestSeqRef.current;
+
+      void fetch(cleanAudioUrl, {
+        headers: buildAuthHeaders(),
+      })
+        .then(async (resp) => {
+          if (!resp.ok) {
+            throw new Error(`乾淨音訊載入失敗（HTTP ${resp.status}）`);
+          }
+          return resp.blob();
+        })
+        .then((blob) => {
+          if (cleanRequestSeqRef.current !== reqSeq) {
+            return;
+          }
+          if (cleanBlobCacheRef.current && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(cleanBlobCacheRef.current.blobUrl);
+            cleanBlobCacheRef.current = null;
+          }
+          let playableUrl = cleanAudioUrl;
+          if (typeof URL.createObjectURL === 'function') {
+            playableUrl = URL.createObjectURL(blob);
+            cleanBlobCacheRef.current = { url: cleanAudioUrl, blobUrl: playableUrl };
+          }
+          loadingCleanSpeakerRef.current = null;
+          playInternalCleanUrl(speakerLabel, playableUrl);
+        })
+        .catch(() => {
+          if (cleanRequestSeqRef.current !== reqSeq) return;
+          loadingCleanSpeakerRef.current = null;
+          activeCleanAudioRef.current = null;
+          activeCleanSpeakerLabelRef.current = null;
+          setActiveCleanSpeakerLabel(null);
+        });
+    },
+    [jobId, pauseCleanAudio, pauseRepresentative, playInternalCleanUrl],
+  );
+
   const registerCleanAudioPlay = useCallback(
     (speakerLabel: string, audioEl: HTMLAudioElement | null) => {
       pauseRepresentative();
-      if (activeCleanAudioRef.current && activeCleanAudioRef.current !== audioEl) {
-        activeCleanAudioRef.current.pause();
-      }
+      cleanRequestSeqRef.current += 1;
+      loadingCleanSpeakerRef.current = null;
+
+      const prev = activeCleanAudioRef.current;
       activeCleanAudioRef.current = audioEl;
+      internalCleanAudioRef.current = null;
       activeCleanSpeakerLabelRef.current = audioEl ? speakerLabel : null;
       setActiveCleanSpeakerLabel(audioEl ? speakerLabel : null);
+      if (prev && prev !== audioEl) {
+        prev.pause();
+      }
     },
     [pauseRepresentative],
   );
@@ -274,11 +408,20 @@ export function useSpeakerPreviewAudio({
         lastAudioElRef.current?.pause();
       }
       lastAudioElRef.current = null;
-      if (activeCleanAudioRef.current) {
-        activeCleanAudioRef.current.pause();
-        activeCleanAudioRef.current = null;
-      }
+      cleanRequestSeqRef.current += 1;
+      loadingCleanSpeakerRef.current = null;
+
+      const prevClean = activeCleanAudioRef.current;
+      activeCleanAudioRef.current = null;
+      internalCleanAudioRef.current = null;
       activeCleanSpeakerLabelRef.current = null;
+      if (prevClean) {
+        prevClean.pause();
+      }
+      if (cleanBlobCacheRef.current && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(cleanBlobCacheRef.current.blobUrl);
+        cleanBlobCacheRef.current = null;
+      }
     };
   }, []);
 
@@ -471,6 +614,7 @@ export function useSpeakerPreviewAudio({
       audioError,
       toggleSegmentPlay,
       playSegment,
+      toggleCleanClipPlay,
       registerCleanAudioPlay,
       pause,
       seekRelative,
@@ -493,6 +637,7 @@ export function useSpeakerPreviewAudio({
       registerCleanAudioPlay,
       retryAudio,
       seekRelative,
+      toggleCleanClipPlay,
       toggleSegmentPlay,
     ],
   );
