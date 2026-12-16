@@ -17,6 +17,8 @@ export interface SpeakerPreviewPlayerProps {
   hasPreviewClip: boolean;
   previewSegments: Schemas['SpeakerPreviewSegmentOut'][];
   controller: SpeakerPreviewAudioController;
+  selectedIndex?: number;
+  onSelectedIndexChange?: (index: number) => void;
 }
 
 /**
@@ -32,9 +34,19 @@ export function SpeakerPreviewPlayer({
   hasPreviewClip,
   previewSegments,
   controller,
+  selectedIndex,
+  onSelectedIndexChange,
 }: SpeakerPreviewPlayerProps) {
-  const [segIndex, setSegIndex] = useState(0);
+  const [internalSegIndex, setInternalSegIndex] = useState(0);
   const [useCleanClip, setUseCleanClip] = useState(false);
+  const isControlledIndex = selectedIndex !== undefined;
+  const segIndex = isControlledIndex ? selectedIndex : internalSegIndex;
+  const updateSegIndex = (nextIndex: number) => {
+    if (!isControlledIndex) {
+      setInternalSegIndex(nextIndex);
+    }
+    onSelectedIndexChange?.(nextIndex);
+  };
 
   const prevSpeakerLabelRef = useRef(speakerLabel);
   const prevJobIdRef = useRef(jobId);
@@ -56,7 +68,7 @@ export function SpeakerPreviewPlayer({
         ctrl.pause();
       }
     }
-    setSegIndex(0);
+    setInternalSegIndex(0);
     setUseCleanClip(false);
   }, [jobId, speakerLabel]);
 
@@ -125,7 +137,7 @@ export function SpeakerPreviewPlayer({
 
   const handleCycleNext = () => {
     const nextIndex = (safeIndex + 1) % previewSegments.length;
-    setSegIndex(nextIndex);
+    updateSegIndex(nextIndex);
     if (isThisPlaying) {
       controller.playSegment(speakerLabel, previewSegments[nextIndex]);
     }

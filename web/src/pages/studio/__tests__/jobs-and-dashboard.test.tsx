@@ -3549,11 +3549,14 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const view1 = renderAppAt(['/studio/jobs/job-vp-1']);
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
 
-      // 確認位於「產物預覽與下載」上方
+      // 確認位於「產物預覽與下載」右側
       const artifactSection = screen.getByRole('region', { name: '產物預覽與下載' });
       expect(
-        vpSection.compareDocumentPosition(artifactSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+        artifactSection.compareDocumentPosition(vpSection) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+
+      // 展開全部說話者以檢視各列完整資訊與預覽
+      await userEvent.setup().click(within(vpSection).getByRole('button', { name: '全部展開' }));
 
       // SPEAKER_00：高信心自動識別、pyannote 原生、分數與差距、audio controls
       expect(within(vpSection).getByText('SPEAKER_00')).toBeInTheDocument();
@@ -3713,6 +3716,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       renderAppAt(['/studio/jobs/job-vp-ops']);
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
 
       // 確認未知／人工確認標籤顯示
       expect(within(vpSection).getByText('相似度低於門檻')).toBeInTheDocument();
@@ -3938,6 +3942,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const { queryClient } = renderAppAt(['/studio/jobs/job-vp-confirm']);
       const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
       expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('[SPEAKER_00] 開始討論。');
 
       // 語言應預設帶入任務 language='ja'
@@ -4255,6 +4260,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       renderAppAt(['/studio/jobs/job-vp-seg']);
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
       const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
       const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
 
@@ -4395,6 +4401,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       const view = renderAppAt(['/studio/jobs/job-vp-mutex']);
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
       const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
       const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
       const panelAudio = vpSection.querySelector('audio') as HTMLAudioElement;
@@ -4684,6 +4691,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       renderAppAt(['/studio/jobs/job-vp-fusion']);
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
 
       const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
       const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
@@ -4827,6 +4835,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       const viewBidir = renderAppAt(['/studio/jobs/job-vp-bidir']);
       const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
       const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
       const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
       const panelAudio = vpSection.querySelector('audio') as HTMLAudioElement;
@@ -4864,6 +4873,651 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(
         within(emptyVpSection).getByText('此任務無可播放原始錄音且無可用預覽片段'),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('9. Ticket 69：任務詳情頁左右雙欄工作區與可收合說話者聲紋確認側欄', () => {
+    it('預設呈現左主區＋右雙欄工作區與 Header 進度開關；收合自動暫停音訊並保留狀態，進行中或停用辨識隱藏側欄與開關', async () => {
+      const user = userEvent.setup();
+      const playSpy = vi
+        .spyOn(HTMLMediaElement.prototype, 'play')
+        .mockImplementation(() => Promise.resolve());
+      const pauseSpy = vi
+        .spyOn(HTMLMediaElement.prototype, 'pause')
+        .mockImplementation(() => {});
+
+      server.use(
+        http.get('/api/v1/jobs/job-split-1', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-split-1',
+              title: '雙欄工作區會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+              available_files: ['srt', 'transcript'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-split-1/segments', () =>
+          HttpResponse.json({ job_id: 'job-split-1', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-split-1/files/:kind', () =>
+          HttpResponse.text('1\n00:00:00,000 --> 00:00:03,000\n[SPEAKER_01] 測試內容'),
+        ),
+        http.get('/api/v1/jobs/job-split-1/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-split-1',
+              has_playable_audio: true,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  display_name: '王經理',
+                  status: 'auto_matched',
+                  matched_profile_id: 'prof-wang',
+                  matched_display_name: '王經理',
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 1,
+                      start: 1.0,
+                      end: 4.0,
+                      text: '第一位已確認發言。',
+                    }),
+                  ],
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  display_name: null,
+                  status: 'unknown_low_confidence',
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 2,
+                      start: 5.0,
+                      end: 9.0,
+                      text: '第二位待確認發言。',
+                    }),
+                  ],
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_02',
+                  display_name: null,
+                  status: 'unknown_ambiguous_margin',
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 3,
+                      start: 10.0,
+                      end: 14.0,
+                      text: '第三位待確認發言。',
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-split-running', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-split-running',
+              title: '進行中任務',
+              job_status: 'running',
+              diarization_enabled: true,
+              available_files: [],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-split-running/segments', () =>
+          HttpResponse.json({ job_id: 'job-split-running', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-split-nodiar', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-split-nodiar',
+              title: '停用辨識任務',
+              job_status: 'llm_done',
+              diarization_enabled: false,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-split-nodiar/segments', () =>
+          HttpResponse.json({ job_id: 'job-split-nodiar', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-split-nodiar/files/:kind', () => HttpResponse.text('測試')),
+      );
+
+      const view1 = renderAppAt(['/studio/jobs/job-split-1']);
+
+      const artifactSection = await screen.findByRole('region', { name: '產物預覽與下載' });
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+
+      // 左主區在前、右側欄在後
+      expect(
+        artifactSection.compareDocumentPosition(vpSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // Header 顯示切換按鈕與進度 1/3
+      const headerToggle = screen.getByRole('button', { name: '收合說話者與聲紋確認側欄' });
+      expect(headerToggle).toHaveAttribute('aria-pressed', 'true');
+      expect(headerToggle).toHaveTextContent('說話者與聲紋');
+      expect(headerToggle).toHaveTextContent('1/3');
+
+      // 在預設展開的 SPEAKER_01 輸入草稿並開始播放音訊
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      await user.selectOptions(within(row1).getByLabelText('SPEAKER_01 目標人物'), '__single__');
+      await user.type(within(row1).getByLabelText('SPEAKER_01 單次顯示名稱'), '陳組長');
+      await user.click(within(row1).getByRole('button', { name: '播放 SPEAKER_01 代表段落' }));
+      expect(playSpy).toHaveBeenCalledTimes(1);
+
+      // 點擊 Header 收合鈕 -> 隱藏右側欄並自動暫停音訊
+      pauseSpy.mockClear();
+      await user.click(headerToggle);
+      expect(pauseSpy).toHaveBeenCalled();
+      expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+
+      const expandBtn = screen.getByRole('button', { name: '展開說話者與聲紋確認側欄' });
+      expect(expandBtn).toHaveAttribute('aria-pressed', 'false');
+
+      // 再點擊展開 -> 恢復顯示且保留先前輸入的草稿
+      await user.click(expandBtn);
+      const vpReopened = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      const row1After = within(vpReopened).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      expect(
+        (within(row1After).getByLabelText('SPEAKER_01 單次顯示名稱') as HTMLInputElement).value,
+      ).toBe('陳組長');
+
+      // 點擊側欄頂部收合鈕也能收合側欄
+      await user.click(within(vpReopened).getByRole('button', { name: '收合說話者側欄' }));
+      expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+
+      view1.unmount();
+
+      // 進行中任務不顯示側欄與 Header 開關
+      const viewRunning = renderAppAt(['/studio/jobs/job-split-running']);
+      expect(await screen.findByRole('heading', { name: '進行中任務' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /說話者與聲紋/ })).not.toBeInTheDocument();
+      viewRunning.unmount();
+
+      // 停用說話者辨識任務不顯示側欄與 Header 開關
+      renderAppAt(['/studio/jobs/job-split-nodiar']);
+      expect(await screen.findByRole('heading', { name: '停用辨識任務' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: '說話者與聲紋確認' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /說話者與聲紋/ })).not.toBeInTheDocument();
+    });
+
+    it('預設僅展開首位待確認說話者（皆已確認時展開首位），支援全部／待確認篩選與全部展開／收合且跨操作保留草稿並於切換任務重置', async () => {
+      const user = userEvent.setup();
+      let capturedBody: Schemas['ConfirmJobSpeakersRequest'] | null = null;
+      const profiles: Schemas['VoiceprintProfileOut'][] = [
+        makeVoiceprintProfile({ profile_id: 'prof-wang', display_name: '王經理' }),
+        makeVoiceprintProfile({ profile_id: 'prof-chen', display_name: '陳組長' }),
+      ];
+
+      server.use(
+        http.get('/api/v1/voiceprints/profiles', () =>
+          HttpResponse.json({
+            profiles,
+            total: profiles.length,
+          } satisfies Schemas['VoiceprintProfilesResponse']),
+        ),
+        http.get('/api/v1/jobs/job-acc-1', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-acc-1',
+              title: '摺疊篩選測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-acc-1/segments', () =>
+          HttpResponse.json({ job_id: 'job-acc-1', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-acc-1/files/:kind', () => HttpResponse.text('1\n00:00:00,000 --> 00:00:02,000\n測試')),
+        http.get('/api/v1/jobs/job-acc-1/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-acc-1',
+              has_playable_audio: false,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  display_name: '王經理',
+                  status: 'auto_matched',
+                  matched_profile_id: 'prof-wang',
+                  matched_display_name: '王經理',
+                  score: 0.91,
+                  margin: 0.22,
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  display_name: null,
+                  status: 'unknown_low_confidence',
+                  score: 0.59,
+                  margin: 0.05,
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_02',
+                  display_name: null,
+                  status: 'unknown_ambiguous_margin',
+                  score: 0.63,
+                  margin: 0.02,
+                }),
+              ],
+            }),
+          ),
+        ),
+        http.post('/api/v1/jobs/job-acc-1/speakers/confirm', async ({ request }) => {
+          capturedBody = (await request.json()) as Schemas['ConfirmJobSpeakersRequest'];
+          return HttpResponse.json({
+            job_id: 'job-acc-1',
+            speakers: {
+              SPEAKER_00: '王經理',
+              SPEAKER_01: '陳組長',
+              SPEAKER_02: '林專員',
+            },
+            re_exported_kinds: ['srt'],
+            enrolled_sample_ids: [],
+            created_profiles: [],
+            voiceprints: [],
+            warnings: [],
+          } satisfies Schemas['ConfirmJobSpeakersResponse']);
+        }),
+        http.get('/api/v1/jobs/job-acc-allok', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-acc-allok',
+              title: '全已確認會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              available_files: ['srt'],
+              request_params: { parent_job_id: 'job-acc-1' },
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-acc-allok/segments', () =>
+          HttpResponse.json({ job_id: 'job-acc-allok', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-acc-allok/files/:kind', () => HttpResponse.text('測試')),
+        http.get('/api/v1/jobs/job-acc-allok/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-acc-allok',
+              has_playable_audio: false,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  display_name: '王經理',
+                  status: 'human_confirmed',
+                  matched_profile_id: 'prof-wang',
+                  matched_display_name: '王經理',
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  display_name: '陳組長',
+                  status: 'auto_matched',
+                  matched_profile_id: 'prof-chen',
+                  matched_display_name: '陳組長',
+                }),
+              ],
+            }),
+          ),
+        ),
+      );
+
+      const view1 = renderAppAt(['/studio/jobs/job-acc-1']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+
+      // 進度統計與預設僅展開第一位待確認（SPEAKER_01）
+      expect(within(vpSection).getByText('已確認 1/3')).toBeInTheDocument();
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      const row2 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_02');
+
+      expect(within(row0).getByRole('button', { name: /^SPEAKER_00/ })).toHaveAttribute('aria-expanded', 'false');
+      expect(within(row1).getByRole('button', { name: /^SPEAKER_01/ })).toHaveAttribute('aria-expanded', 'true');
+      expect(within(row2).getByRole('button', { name: /^SPEAKER_02/ })).toHaveAttribute('aria-expanded', 'false');
+
+      expect(within(row0).queryByLabelText('SPEAKER_00 目標人物')).not.toBeInTheDocument();
+      expect(within(row1).getByLabelText('SPEAKER_01 目標人物')).toBeInTheDocument();
+      expect(within(row2).queryByLabelText('SPEAKER_02 目標人物')).not.toBeInTheDocument();
+
+      // 編輯 SPEAKER_01，再展開 SPEAKER_02 並編輯
+      await user.selectOptions(within(row1).getByLabelText('SPEAKER_01 目標人物'), 'prof-chen');
+      await user.click(within(row2).getByRole('button', { name: /^SPEAKER_02/ }));
+      expect(within(row2).getByRole('button', { name: /^SPEAKER_02/ })).toHaveAttribute('aria-expanded', 'true');
+      await user.selectOptions(within(row2).getByLabelText('SPEAKER_02 目標人物'), '__single__');
+      await user.type(within(row2).getByLabelText('SPEAKER_02 單次顯示名稱'), '林專員');
+
+      // 切換篩選至「待確認 (2)」：隱藏 SPEAKER_00，保留 SPEAKER_01 與 SPEAKER_02 及草稿
+      await user.click(within(vpSection).getByRole('button', { name: '待確認 (2)' }));
+      expect(within(vpSection).queryByTestId('speaker-voiceprint-row-SPEAKER_00')).not.toBeInTheDocument();
+      expect(within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01')).toBeInTheDocument();
+      expect(within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_02')).toBeInTheDocument();
+
+      // 全部收合 → 再全部展開 → 草稿完整保留
+      await user.click(within(vpSection).getByRole('button', { name: '全部收合' }));
+      expect(within(vpSection).queryByLabelText('SPEAKER_01 目標人物')).not.toBeInTheDocument();
+      expect(within(vpSection).queryByLabelText('SPEAKER_02 單次顯示名稱')).not.toBeInTheDocument();
+
+      await user.click(within(vpSection).getByRole('button', { name: '全部 (3)' }));
+      await user.click(within(vpSection).getByRole('button', { name: '全部展開' }));
+      expect(
+        (within(vpSection).getByLabelText('SPEAKER_01 目標人物') as HTMLSelectElement).value,
+      ).toBe('prof-chen');
+      expect(
+        (within(vpSection).getByLabelText('SPEAKER_02 單次顯示名稱') as HTMLInputElement).value,
+      ).toBe('林專員');
+
+      // 送出時包含未更動的 SPEAKER_00 及修改後的 SPEAKER_01/02
+      await user.click(within(vpSection).getByRole('button', { name: '套用顯示名稱並更新' }));
+      await waitFor(() => expect(capturedBody).not.toBeNull());
+      expect(capturedBody!.speakers.map((s) => [s.speaker_label, s.display_name, s.profile_id])).toEqual([
+        ['SPEAKER_00', '王經理', 'prof-wang'],
+        ['SPEAKER_01', '陳組長', 'prof-chen'],
+        ['SPEAKER_02', '林專員', null],
+      ]);
+
+      view1.unmount();
+
+      // 全部皆已確認時預設展開第一位（SPEAKER_00），切換至「待確認 (0)」顯示提示且不隱藏表單
+      renderAppAt(['/studio/jobs/job-acc-allok']);
+      const vpAllOk = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      expect(within(vpAllOk).getByText('已確認 2/2')).toBeInTheDocument();
+      expect(
+        within(within(vpAllOk).getByTestId('speaker-voiceprint-row-SPEAKER_00')).getByRole('button', {
+          name: /^SPEAKER_00/,
+        }),
+      ).toHaveAttribute('aria-expanded', 'true');
+      expect(
+        within(within(vpAllOk).getByTestId('speaker-voiceprint-row-SPEAKER_01')).getByRole('button', {
+          name: /^SPEAKER_01/,
+        }),
+      ).toHaveAttribute('aria-expanded', 'false');
+
+      await user.click(within(vpAllOk).getByRole('button', { name: '待確認 (0)' }));
+      expect(within(vpAllOk).getByText('全部說話者皆已確認')).toBeInTheDocument();
+      expect(within(vpAllOk).getByRole('button', { name: '套用顯示名稱並更新' })).toBeInTheDocument();
+
+      // 透過「來源任務」連結切換回 job-acc-1 時，篩選與展開狀態應自動重置
+      const infoSection = screen.getByRole('region', { name: '任務資訊' });
+      await user.click(within(infoSection).getByRole('link', { name: 'job-acc-1' }));
+      const vpReentered = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      expect(within(vpReentered).getByRole('button', { name: '全部 (3)' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(
+        within(within(vpReentered).getByTestId('speaker-voiceprint-row-SPEAKER_01')).getByRole(
+          'button',
+          { name: /^SPEAKER_01/ },
+        ),
+      ).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('收合列內嵌迷你播停鈕不誤觸展開、與展開列共享段落索引、全側欄互斥播停，且僅有乾淨片段時點擊展開預覽', async () => {
+      const user = userEvent.setup();
+      const playSpy = vi
+        .spyOn(HTMLMediaElement.prototype, 'play')
+        .mockImplementation(() => Promise.resolve());
+      const pauseSpy = vi
+        .spyOn(HTMLMediaElement.prototype, 'pause')
+        .mockImplementation(() => {});
+
+      server.use(
+        http.get('/api/v1/jobs/job-mini-play', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-mini-play',
+              title: '迷你播放測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+              available_files: ['srt'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-mini-play/segments', () =>
+          HttpResponse.json({ job_id: 'job-mini-play', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-mini-play/files/:kind', () => HttpResponse.text('測試')),
+        http.get('/api/v1/jobs/job-mini-play/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-mini-play',
+              has_playable_audio: true,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  display_name: '王經理',
+                  status: 'auto_matched',
+                  matched_profile_id: 'prof-wang',
+                  matched_display_name: '王經理',
+                  has_preview_clip: false,
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 101,
+                      start: 2.0,
+                      end: 6.0,
+                      text: '第一段發言。',
+                    }),
+                    makeSpeakerPreviewSegment({
+                      segment_id: 102,
+                      start: 20.0,
+                      end: 25.0,
+                      text: '第二段發言。',
+                    }),
+                  ],
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  display_name: null,
+                  status: 'unknown_low_confidence',
+                  has_preview_clip: false,
+                  preview_segments: [
+                    makeSpeakerPreviewSegment({
+                      segment_id: 201,
+                      start: 10.0,
+                      end: 15.0,
+                      text: '待確認說話者發言。',
+                    }),
+                  ],
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_02',
+                  display_name: null,
+                  status: 'unknown_ambiguous_margin',
+                  has_preview_clip: true,
+                  preview_segments: [],
+                }),
+              ],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-mini-play']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      const panelAudio = vpSection.querySelector('audio') as HTMLAudioElement;
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      const row2 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_02');
+
+      // SPEAKER_00 預設收合，點迷你播放鈕直接從第一段 clipStart (1.85) 播放且不觸發展開
+      expect(within(row0).getByRole('button', { name: /^SPEAKER_00/ })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+      await user.click(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' }));
+      expect(within(row0).getByRole('button', { name: /^SPEAKER_00/ })).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+      expect(within(row0).getByRole('button', { name: '暫停 SPEAKER_00' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(panelAudio.currentTime).toBeCloseTo(1.85, 2);
+      expect(playSpy).toHaveBeenCalledTimes(1);
+
+      // 改點 SPEAKER_01 迷你播放鈕 → SPEAKER_00 自動回到未播放態，SPEAKER_01 從 9.85 開播
+      await user.click(within(row1).getByRole('button', { name: '快速播放 SPEAKER_01' }));
+      expect(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+      expect(within(row1).getByRole('button', { name: '暫停 SPEAKER_01' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(panelAudio.currentTime).toBeCloseTo(9.85, 2);
+
+      // 再點一次 SPEAKER_01 迷你暫停鈕 → 暫停播放
+      pauseSpy.mockClear();
+      await user.click(within(row1).getByRole('button', { name: '暫停 SPEAKER_01' }));
+      expect(pauseSpy).toHaveBeenCalled();
+      expect(within(row1).getByRole('button', { name: '快速播放 SPEAKER_01' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+
+      // 展開 SPEAKER_00，點「下一段 (1/2)」，再收合後點迷你播放鈕應播放第 2 段 (19.85)
+      await user.click(within(row0).getByRole('button', { name: /^SPEAKER_00/ }));
+      await user.click(within(row0).getByRole('button', { name: /下一段 \(1\/2\)/ }));
+      expect(within(row0).getByText('第二段發言。')).toBeInTheDocument();
+      await user.click(within(row0).getByRole('button', { name: /^SPEAKER_00/ }));
+      await user.click(within(row0).getByRole('button', { name: '快速播放 SPEAKER_00' }));
+      expect(panelAudio.currentTime).toBeCloseTo(19.85, 2);
+
+      // SPEAKER_02 無代表段落但有 has_preview_clip，點擊迷你播放鈕展開該列呈現乾淨預覽
+      await user.click(within(row2).getByRole('button', { name: '快速播放 SPEAKER_02' }));
+      expect(within(row2).getByRole('button', { name: /^SPEAKER_02/ })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+      expect(within(row2).getByLabelText('SPEAKER_02 乾淨語音預覽')).toBeInTheDocument();
+    });
+
+    it('底部固定套用列即時顯示變更統計（已修改 X 位 · 將入庫 Y 位），送出後重置統計、保留展開狀態並刷新左側預覽', async () => {
+      const user = userEvent.setup();
+      let confirmed = false;
+      const profiles: Schemas['VoiceprintProfileOut'][] = [
+        makeVoiceprintProfile({ profile_id: 'prof-wang', display_name: '王經理' }),
+      ];
+
+      server.use(
+        http.get('/api/v1/voiceprints/profiles', () =>
+          HttpResponse.json({
+            profiles,
+            total: profiles.length,
+          } satisfies Schemas['VoiceprintProfilesResponse']),
+        ),
+        http.get('/api/v1/jobs/job-footer-stats', () =>
+          HttpResponse.json(
+            makeJob({
+              job_id: 'job-footer-stats',
+              title: '底部統計測試會議',
+              job_status: 'llm_done',
+              diarization_enabled: true,
+              has_playable_audio: true,
+              available_files: ['srt', 'transcript'],
+            }),
+          ),
+        ),
+        http.get('/api/v1/jobs/job-footer-stats/segments', () =>
+          HttpResponse.json({ job_id: 'job-footer-stats', segments: [] } satisfies Schemas['JobSegmentsResponse']),
+        ),
+        http.get('/api/v1/jobs/job-footer-stats/files/:kind', () =>
+          HttpResponse.text(
+            confirmed
+              ? '1\n00:00:00,000 --> 00:00:03,000\n[王經理] 確認後內容。'
+              : '1\n00:00:00,000 --> 00:00:03,000\n[SPEAKER_00] 確認前內容。',
+          ),
+        ),
+        http.get('/api/v1/jobs/job-footer-stats/speakers/voiceprints', () =>
+          HttpResponse.json(
+            makeJobSpeakerVoiceprints({
+              job_id: 'job-footer-stats',
+              has_playable_audio: true,
+              speakers: [
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_00',
+                  display_name: confirmed ? '王經理' : null,
+                  status: confirmed ? 'human_confirmed' : 'unknown_low_confidence',
+                  matched_profile_id: confirmed ? 'prof-wang' : null,
+                  matched_display_name: confirmed ? '王經理' : null,
+                  has_preview_clip: true,
+                  can_enroll_voiceprint: true,
+                  confirmed_to_voiceprint: confirmed,
+                }),
+                makeJobSpeakerVoiceprint({
+                  speaker_label: 'SPEAKER_01',
+                  display_name: confirmed ? '來賓甲' : null,
+                  status: confirmed ? 'human_confirmed' : 'unprocessed',
+                  has_preview_clip: true,
+                  can_enroll_voiceprint: true,
+                }),
+              ],
+            }),
+          ),
+        ),
+        http.post('/api/v1/jobs/job-footer-stats/speakers/confirm', () => {
+          confirmed = true;
+          return HttpResponse.json({
+            job_id: 'job-footer-stats',
+            speakers: { SPEAKER_00: '王經理', SPEAKER_01: '來賓甲' },
+            re_exported_kinds: ['srt', 'transcript'],
+            enrolled_sample_ids: ['smp-1'],
+            created_profiles: [],
+            voiceprints: [],
+            warnings: ['SPEAKER_01 僅設單次顯示名稱未入庫'],
+          } satisfies Schemas['ConfirmJobSpeakersResponse']);
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/job-footer-stats']);
+      const vpSection = await screen.findByRole('region', { name: '說話者與聲紋確認' });
+      expect(await screen.findByTestId('artifact-preview-content')).toHaveTextContent('[SPEAKER_00] 確認前內容。');
+
+      // 初始統計：已修改 0 位 · 將入庫 0 位
+      expect(within(vpSection).getByText(/已修改 0 位/)).toBeInTheDocument();
+      expect(within(vpSection).getByText(/將入庫 0 位/)).toBeInTheDocument();
+
+      // 修改 SPEAKER_00 並勾選入庫
+      const row0 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_00');
+      await user.selectOptions(within(row0).getByLabelText('SPEAKER_00 目標人物'), 'prof-wang');
+      await user.click(within(row0).getByLabelText(/確認後將此乾淨片段加入／更新聲紋/));
+
+      expect(within(vpSection).getByText(/已修改 1 位/)).toBeInTheDocument();
+      expect(within(vpSection).getByText(/將入庫 1 位/)).toBeInTheDocument();
+
+      // 展開並修改 SPEAKER_01（不入庫）
+      const row1 = within(vpSection).getByTestId('speaker-voiceprint-row-SPEAKER_01');
+      await user.click(within(row1).getByRole('button', { name: /^SPEAKER_01/ }));
+      await user.selectOptions(within(row1).getByLabelText('SPEAKER_01 目標人物'), '__single__');
+      await user.type(within(row1).getByLabelText('SPEAKER_01 單次顯示名稱'), '來賓甲');
+
+      expect(within(vpSection).getByText(/已修改 2 位/)).toBeInTheDocument();
+      expect(within(vpSection).getByText(/將入庫 1 位/)).toBeInTheDocument();
+
+      // 送出套用後統計重置為 0、顯示摘要與警告、保留展開狀態並刷新左側預覽
+      await user.click(within(vpSection).getByRole('button', { name: '套用顯示名稱並更新' }));
+
+      const statusBox = await within(vpSection).findByRole('status');
+      expect(statusBox).toHaveTextContent('已套用顯示名稱並更新');
+      expect(statusBox).toHaveTextContent('SPEAKER_01 僅設單次顯示名稱未入庫');
+      expect(within(vpSection).getByText(/已修改 0 位/)).toBeInTheDocument();
+      expect(within(vpSection).getByText(/將入庫 0 位/)).toBeInTheDocument();
+      expect(within(row1).getByRole('button', { name: /^SPEAKER_01/ })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('artifact-preview-content')).toHaveTextContent('[王經理] 確認後內容。');
+      });
     });
   });
 });
