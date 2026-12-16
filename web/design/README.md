@@ -14,7 +14,7 @@
 | 01 儀表板 | `screens/dashboard/Dashboard.html` | `/studio` | 33 |
 | 02 任務列表 | `screens/tasks/Tasks.html` | `/studio/jobs` | 33 |
 | 03 新建任務 | `screens/new-task/NewTask.html` | `/studio/jobs/new` | 33 |
-| 04 任務詳情 | `screens/task-detail/TaskDetail.html` | `/studio/jobs/:id` | 33 |
+| 04 任務詳情 | `screens/task-detail/TaskDetail.html` | `/studio/jobs/:id` | 33、69（更新為左右雙欄可收合說話者側欄定稿，節點 `node_14287870820385038163`） |
 | 05 逐段審閱 | `screens/review/Review.html` | `/studio/jobs/:id/review` | 34 |
 | 06 正確稿量測與學習 | `screens/eval-learn/EvalLearn.html` | `/studio/jobs/:id/eval` | 35 |
 | 07 詞庫 | `screens/glossary/Glossary.html` | `/studio/glossary` | 36 |

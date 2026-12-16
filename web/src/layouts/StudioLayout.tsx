@@ -72,7 +72,7 @@ export function StudioLayout() {
   const dot = statusQuery.data ? STATUS_DOT[statusQuery.data.ready] : undefined;
 
   return (
-    <div className="min-h-screen flex bg-canvas text-text-main">
+    <div className="min-h-screen xl:h-screen xl:overflow-hidden flex bg-canvas text-text-main">
       <aside
         data-collapsed={collapsed ? 'true' : 'false'}
         className={`${
@@ -167,7 +167,7 @@ export function StudioLayout() {
         </div>
       </aside>
 
-      <main className="flex-1 min-w-0 overflow-y-auto">
+      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto">
         <Outlet />
       </main>
     </div>

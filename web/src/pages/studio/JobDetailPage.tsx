@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
+  AudioLines,
   BarChart3,
   Captions,
   ClipboardCopy,
@@ -9,6 +10,8 @@ import {
   FileCheck2,
   FileText,
   GitCompareArrows,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   ScrollText,
   Trash2,
@@ -33,8 +36,12 @@ import {
   parseStageProgress,
   type PreviewArtifactKind,
 } from '../../components/jobs/jobFormatters';
-import { JobSpeakersVoiceprintPanel } from '../../components/jobs/JobSpeakersVoiceprintPanel';
+import {
+  JobSpeakersVoiceprintPanel,
+  isSpeakerConfirmed,
+} from '../../components/jobs/JobSpeakersVoiceprintPanel';
 import { RerunJobModal, type RerunStageOption } from '../../components/jobs/RerunJobModal';
+import { useJobSpeakersVoiceprintsQuery } from '../../components/voiceprints/api';
 import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
 import { clearReviewDraft } from '../../components/review/reviewUtils';
 import { Badge } from '../../components/ui/Badge';
@@ -94,6 +101,7 @@ export function JobDetailPage() {
   const [rerunInitialStage, setRerunInitialStage] = useState<RerunStageOption | undefined>(
     undefined,
   );
+  const [speakersSidebarOpen, setSpeakersSidebarOpen] = useState(true);
   const prevJobSummaryRef = useRef<{
     jobId: string;
     hadSummary: boolean;
@@ -119,6 +127,24 @@ export function JobDetailPage() {
   const availableFiles = useMemo(() => job?.available_files ?? [], [job?.available_files]);
   const availableSet = useMemo(() => new Set(availableFiles), [availableFiles]);
 
+  const voiceprintsQuery = useJobSpeakersVoiceprintsQuery(
+    job?.job_id,
+    Boolean(job?.job_id && !active && job.diarization_enabled !== false),
+  );
+  const vpData = voiceprintsQuery.data;
+  const vpSpeakers = vpData?.speakers ?? [];
+  const confirmedSpeakersCount = useMemo(
+    () => vpSpeakers.filter((sp) => isSpeakerConfirmed(sp)).length,
+    [vpSpeakers],
+  );
+  const showSpeakersSidebar = Boolean(
+    !active &&
+      job &&
+      job.diarization_enabled !== false &&
+      vpData?.diarization_enabled &&
+      vpSpeakers.length > 0,
+  );
+
   // 初始載入或產物出現時自動切換到第一個存在的預覽分頁（除非使用者已手動點選）
   useEffect(() => {
     if (userPickedTab || availableFiles.length === 0) return;
@@ -137,6 +163,7 @@ export function JobDetailPage() {
     setRerunModalOpen(false);
     setRerunInitialStage(undefined);
     setDeleteJobOpen(false);
+    setSpeakersSidebarOpen(true);
   }, [id]);
 
   // 同步背景輪詢狀態（涵蓋 invalidateQueries 更新快取的情況）
@@ -360,7 +387,7 @@ export function JobDetailPage() {
     !active && !isSummarizing && Boolean(job.can_resummarize || job.can_summarize);
 
   return (
-    <div className="flex flex-col min-h-full">
+    <div className="xl:h-full xl:overflow-hidden flex flex-col min-h-full">
       <header className="h-12 shrink-0 bg-surface border-b border-border px-5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <Link
@@ -400,6 +427,36 @@ export function JobDetailPage() {
             </Button>
           ) : null}
 
+          {showSpeakersSidebar ? (
+            <Button
+              variant="secondary"
+              size="md"
+              aria-pressed={speakersSidebarOpen}
+              aria-label={
+                speakersSidebarOpen
+                  ? '收合說話者與聲紋確認側欄'
+                  : '展開說話者與聲紋確認側欄'
+              }
+              onClick={() => setSpeakersSidebarOpen((prev) => !prev)}
+              className={
+                speakersSidebarOpen
+                  ? '!border-primary/50 !bg-primary-soft !text-primary-accent hover:!bg-primary-soft/80'
+                  : ''
+              }
+            >
+              <AudioLines className="w-4 h-4" aria-hidden="true" />
+              <span>說話者與聲紋</span>
+              <span className="px-1.5 py-0.5 rounded bg-canvas/70 font-mono text-ui-xs tabular-nums">
+                {confirmedSpeakersCount}/{vpSpeakers.length}
+              </span>
+              {speakersSidebarOpen ? (
+                <PanelRightClose className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
+              )}
+            </Button>
+          ) : null}
+
           {!active ? (
             <Button
               variant="secondary"
@@ -433,12 +490,12 @@ export function JobDetailPage() {
         </div>
       </header>
 
-      <div className="flex-1 p-5 flex flex-col gap-4">
+      <div className="flex-1 min-h-0 p-5 flex flex-col gap-4 xl:overflow-hidden">
         {/* 進行中進度區塊 */}
         {active ? (
           <section
             aria-label="執行進度"
-            className="rounded-md bg-primary-soft/30 border border-primary/40 p-4 flex flex-col gap-2.5"
+            className="shrink-0 rounded-md bg-primary-soft/30 border border-primary/40 p-4 flex flex-col gap-2.5"
           >
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5">
@@ -494,7 +551,7 @@ export function JobDetailPage() {
           <section
             role="alert"
             aria-label="任務失敗原因"
-            className="rounded-md bg-danger-soft border border-danger/50 p-4 flex items-start justify-between gap-4"
+            className="shrink-0 rounded-md bg-danger-soft border border-danger/50 p-4 flex items-start justify-between gap-4"
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <AlertTriangle className="w-5 h-5 text-danger shrink-0 mt-0.5" aria-hidden="true" />
@@ -518,7 +575,7 @@ export function JobDetailPage() {
         ) : null}
 
         {/* 任務 Metadata 與警告 */}
-        <div className={hasWarnings ? 'grid grid-cols-1 xl:grid-cols-[1fr_420px] gap-4' : ''}>
+        <div className={`shrink-0 ${hasWarnings ? 'grid grid-cols-1 xl:grid-cols-[1fr_420px] gap-4' : ''}`}>
           <section
             className="rounded-md bg-surface border border-border p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-ui-sm"
             aria-label="任務資訊"
@@ -610,17 +667,14 @@ export function JobDetailPage() {
           ) : null}
         </div>
 
-        {/* 說話者與聲紋確認面板 */}
-        {!active && job.diarization_enabled !== false ? (
-          <JobSpeakersVoiceprintPanel job={job} />
-        ) : null}
-
-        {/* 產物預覽與下載面板 */}
-        <section
-          className="flex-1 rounded-md bg-surface border border-border flex flex-col overflow-hidden"
-          aria-label="產物預覽與下載"
-        >
-          <div className="px-4 border-b border-border bg-surface-elevated/40 flex items-center justify-between gap-4 flex-wrap">
+        {/* 下方工作區：左主區（產物預覽與下載）＋右可收合側欄（說話者與聲紋確認） */}
+        <div className="flex-1 min-h-0 flex flex-col xl:flex-row gap-4 xl:overflow-hidden">
+          {/* 產物預覽與下載面板 */}
+          <section
+            className="flex-1 min-w-0 min-h-0 rounded-md bg-surface border border-border flex flex-col overflow-hidden"
+            aria-label="產物預覽與下載"
+          >
+            <div className="shrink-0 px-4 border-b border-border bg-surface-elevated/40 flex items-center justify-between gap-4 flex-wrap">
             <div className="flex items-center gap-1" role="tablist" aria-label="產物預覽分頁">
               {PREVIEW_ARTIFACT_TABS.map((tab) => {
                 const selected = activeTab === tab.kind;
@@ -710,7 +764,7 @@ export function JobDetailPage() {
             </div>
           </div>
 
-          <div className="flex-1 p-5 bg-canvas min-h-[280px]">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 bg-canvas min-h-[280px]">
             {!availableSet.has(activeTab) ? (
               activeTab === 'summary' && !active && job.job_status !== 'failed' ? (
                 job.summary_status === 'queued' || job.summary_status === 'running' ? (
@@ -841,7 +895,26 @@ export function JobDetailPage() {
               </>
             )}
           </div>
-        </section>
+          </section>
+
+          {/* 右側欄：說話者與聲紋確認（保持掛載僅隱藏以保留未送出草稿與篩選／展開狀態） */}
+          {showSpeakersSidebar ? (
+            <div
+              className={
+                speakersSidebarOpen
+                  ? 'w-full xl:w-[420px] xl:shrink-0 xl:min-h-0 flex flex-col'
+                  : 'hidden'
+              }
+              hidden={!speakersSidebarOpen}
+            >
+              <JobSpeakersVoiceprintPanel
+                job={job}
+                isOpen={speakersSidebarOpen}
+                onCollapse={() => setSpeakersSidebarOpen(false)}
+              />
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <RerunJobModal
