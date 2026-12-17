@@ -1,7 +1,7 @@
 # 設計規格：可插拔雲端 ASR 轉錄引擎（Google Gemini Transcribe ＋ OpenAI 相容音訊 API）與多引擎自由替換
 
-**Labels:** `ready-for-agent`  
-**日期：** 2026-12-17  
+**Labels:** `ready-for-agent`
+**日期：** 2026-12-17
 **關聯領域：** 多引擎 ASR 轉錄管線、詞庫預先編譯偏置、隱私開關（ADR 0002）、工作台設定與任務建立流程
 
 ---
