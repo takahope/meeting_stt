@@ -18,6 +18,7 @@ import {
   isJobInProgress,
   stripFileExtension,
 } from '../../components/oneclick/formatters';
+import { AsrEngineSelector, useAsrEngineOptions } from '../../components/settings/AsrEngineSelector';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -25,6 +26,7 @@ import { Spinner } from '../../components/ui/Spinner';
 import { JOB_STATUS_META } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
+import { cloudEngineSpecs } from '../../lib/pipelineOptions';
 
 const NOTIFICATION_ASKED_KEY = 'meeting_notification_asked';
 
@@ -76,6 +78,12 @@ export function OneClickHomePage() {
   const [selectedDomain, setSelectedDomain] = useState('');
   const [domainTouched, setDomainTouched] = useState(false);
   const [createDomainOpen, setCreateDomainOpen] = useState(false);
+  const [engines, setEngines] = useState<string[]>(['cohere', 'breeze', 'qwen3']);
+  const [timingEngine, setTimingEngine] = useState('cohere');
+  const [engineLanguages, setEngineLanguages] = useState<Record<string, string>>({});
+  const [asrTouched, setAsrTouched] = useState(false);
+  const [engineLanguagesTouched, setEngineLanguagesTouched] = useState(false);
+  const [localOnly, setLocalOnly] = useState(false);
 
   const statusQuery = useQuery({
     queryKey: ['system-status'],
@@ -90,6 +98,10 @@ export function OneClickHomePage() {
   });
 
   const domainsQuery = useGlossaryDomainsQuery();
+  const asrEnginesQuery = useAsrEngineOptions(engines);
+  const effectiveLocalOnly = localOnly || asrEnginesQuery.privacy === 'local-only';
+  const selectedCloudEngines = cloudEngineSpecs(engines, asrEnginesQuery.options);
+  const blockedCloudEngines = effectiveLocalOnly ? selectedCloudEngines : [];
 
   const domainNames = useMemo(
     () => (domainsQuery.data?.domains ?? []).map((d) => d.name),
@@ -101,6 +113,26 @@ export function OneClickHomePage() {
     if (diarizeTouched || !pipelineQuery.data) return;
     setDiarizeEnabled(pipelineQuery.data.effective_diarization !== 'none');
   }, [diarizeTouched, pipelineQuery.data]);
+
+  useEffect(() => {
+    const pipeline = pipelineQuery.data;
+    if (!pipeline || asrTouched) return;
+    const nextEngines = pipeline.engines?.length
+      ? pipeline.engines
+      : pipeline.effective_engines?.length
+        ? pipeline.effective_engines
+        : ['cohere', 'breeze', 'qwen3'];
+    setEngines(nextEngines);
+    const configuredTiming = pipeline.timing_engine ?? pipeline.effective_timing_engine;
+    setTimingEngine(configuredTiming && nextEngines.includes(configuredTiming)
+      ? configuredTiming
+      : nextEngines[0] ?? 'cohere');
+  }, [asrTouched, pipelineQuery.data]);
+
+  useEffect(() => {
+    if (engineLanguagesTouched || !pipelineQuery.data) return;
+    setEngineLanguages({ ...(pipelineQuery.data.engine_languages ?? {}) });
+  }, [engineLanguagesTouched, pipelineQuery.data]);
 
   useEffect(() => {
     if (domainTouched || !pipelineQuery.data) return;
@@ -230,6 +262,10 @@ export function OneClickHomePage() {
 
   const handleSubmit = async () => {
     if (submittingRef.current || isRed || queuedFiles.length === 0) return;
+    if (blockedCloudEngines.length > 0) {
+      setUploadError(`僅限本機模式不可使用雲端 ASR：${blockedCloudEngines.join('、')}，請改選本機引擎。`);
+      return;
+    }
     submittingRef.current = true;
     setSubmitting(true);
     setUploadError(null);
@@ -248,6 +284,14 @@ export function OneClickHomePage() {
         if (trimmedTitle) {
           formData.append('title', trimmedTitle);
         }
+        if (asrTouched) {
+          formData.append('engines', engines.join(','));
+          if (timingEngine) formData.append('timing_engine', timingEngine);
+        }
+        if (engineLanguagesTouched) {
+          formData.append('engine_languages', JSON.stringify(engineLanguages));
+        }
+        if (localOnly) formData.append('local_only', 'true');
         if (diarizeTouched) {
           if (!diarizeEnabled) {
             formData.append('diarization', 'none');
@@ -397,8 +441,54 @@ export function OneClickHomePage() {
               拖入會議錄音（m4a、mp3、wav、mp4），可多檔
             </p>
             <p className="text-ui-sm text-text-muted">
-              或點擊此處瀏覽本機檔案 · 全程本機運算不外傳
+              {effectiveLocalOnly
+                ? '或點擊此處瀏覽本機檔案 · 本次僅限本機，雲端 ASR 將阻擋建立'
+                : selectedCloudEngines.length > 0
+                  ? `或點擊此處瀏覽檔案 · 雲端 ASR（${selectedCloudEngines.join('、')}）會傳送音訊至所設服務`
+                  : '或點擊此處瀏覽本機檔案 · ASR 於本機執行，後續 LLM 傳輸依系統設定'}
             </p>
+          </div>
+
+          <div className="rounded-md bg-canvas/60 border border-border p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-ui-sm font-medium text-text-main">快速選擇轉錄引擎</span>
+              <label className="inline-flex items-center gap-2 text-ui-sm text-text-main cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="僅限本機"
+                  checked={localOnly || asrEnginesQuery.privacy === 'local-only'}
+                  disabled={submitting || asrEnginesQuery.privacy === 'local-only'}
+                  onChange={(event) => {
+                    setLocalOnly(event.target.checked);
+                    setUploadError(null);
+                  }}
+                  className="rounded border-border bg-canvas text-primary"
+                />
+                <span>僅限本機</span>
+              </label>
+            </div>
+            <AsrEngineSelector
+              options={asrEnginesQuery.options}
+              selectedEngines={engines}
+              onSelectedEnginesChange={(nextEngines) => {
+                setAsrTouched(true);
+                setUploadError(null);
+                setEngines(nextEngines);
+              }}
+              timingEngine={timingEngine}
+              onTimingEngineChange={(engine) => {
+                setAsrTouched(true);
+                setTimingEngine(engine);
+              }}
+              engineLanguages={engineLanguages}
+              onEngineLanguageChange={(engine, language) => {
+                setEngineLanguagesTouched(true);
+                setEngineLanguages((prev) => ({ ...prev, [engine]: language }));
+              }}
+              globalLanguage={pipelineQuery.data?.language ?? pipelineQuery.data?.effective_language ?? 'zh'}
+              localOnly={effectiveLocalOnly}
+              compact
+            />
           </div>
 
           {uploadError ? (

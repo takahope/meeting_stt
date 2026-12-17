@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import { useGlossaryDomainsQuery, useGlossaryStatsQuery } from '../glossary/api';
+import { AsrEngineSelector, useAsrEngineOptions } from '../settings/AsrEngineSelector';
 import { LlmSpecSelect } from '../settings/LlmSpecSelect';
 import { resolveSpecLocality } from '../settings/llmHelpers';
 import { Badge } from '../ui/Badge';
@@ -12,11 +13,10 @@ import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { isSummaryActive } from './jobFormatters';
 import {
-  COHERE_LANGUAGE_OPTIONS,
   KNOWN_DIARIZATIONS,
   KNOWN_ENGINES,
   LANGUAGE_OPTIONS,
-  type EngineLanguageKey,
+  cloudEngineSpecs,
 } from '../../lib/pipelineOptions';
 
 export type RerunStageOption = 'from_audio' | 'from_fusion' | 'summary_only';
@@ -29,7 +29,7 @@ interface RerunFormState {
   diarization: string;
   speakers: string;
   language: string;
-  engine_languages: Record<EngineLanguageKey, string>;
+  engine_languages: Record<string, string>;
   domain: string;
   correction_llm: string;
   summary_llm: string;
@@ -101,11 +101,7 @@ function buildGlobalFormState(
     diarization: pipeline?.diarization ?? pipeline?.effective_diarization ?? 'nemotron3',
     speakers: keepSpeakers,
     language: pipeline?.language ?? pipeline?.effective_language ?? 'zh',
-    engine_languages: {
-      cohere: pipeline?.engine_languages?.cohere ?? '',
-      breeze: pipeline?.engine_languages?.breeze ?? '',
-      qwen3: pipeline?.engine_languages?.qwen3 ?? '',
-    },
+    engine_languages: { ...(pipeline?.engine_languages ?? {}) },
     domain: pipeline?.domain ?? pipeline?.effective_domain ?? '',
     correction_llm: pipeline?.correction_llm ?? '',
     summary_llm: pipeline?.summary_llm ?? '',
@@ -151,11 +147,9 @@ function buildOriginalFormState(
     rp.engine_languages && typeof rp.engine_languages === 'object'
       ? (rp.engine_languages as Record<string, unknown>)
       : {};
-  const origEngineLangs: Record<EngineLanguageKey, string> = {
-    cohere: typeof rawEl.cohere === 'string' ? rawEl.cohere : '',
-    breeze: typeof rawEl.breeze === 'string' ? rawEl.breeze : '',
-    qwen3: typeof rawEl.qwen3 === 'string' ? rawEl.qwen3 : '',
-  };
+  const origEngineLangs: Record<string, string> = Object.fromEntries(
+    Object.entries(rawEl).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  );
 
   const origDomain =
     typeof rp.domain === 'string'
@@ -292,7 +286,6 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
 
   const domainsQuery = useGlossaryDomainsQuery();
   const statsQuery = useGlossaryStatsQuery();
-
   const stageOptions = useMemo(
     () => computeStageOptions(job, statusQuery.data),
     [job, statusQuery.data],
@@ -311,6 +304,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
   const [form, setForm] = useState<RerunFormState>(() =>
     buildOriginalFormState(job, pipelineQuery.data, llmSettingsQuery.data),
   );
+  const asrEnginesQuery = useAsrEngineOptions(form.engines, open);
   const [lastActiveDiarization, setLastActiveDiarization] = useState<string>('nemotron3');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -414,7 +408,9 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
   const effectiveLocalOnly =
     selectedStage === 'summary_only'
       ? origLocalOnly || serviceLocalOnly
-      : form.local_only || serviceLocalOnly;
+      : form.local_only ||
+        serviceLocalOnly ||
+        (!llmSettingsQuery.data && asrEnginesQuery.privacy === 'local-only');
   const effectivePrivacy = effectiveLocalOnly ? 'local-only' : servicePrivacy;
 
   const domainOptions = useMemo(() => {
@@ -440,14 +436,6 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
         ? 'none'
         : null;
 
-  const engineChoices = useMemo(
-    () => Array.from(new Set([...KNOWN_ENGINES, ...form.engines])),
-    [form.engines],
-  );
-  const audioTimingChoices = useMemo(
-    () => Array.from(new Set([...KNOWN_ENGINES, ...form.engines, form.timing_engine].filter(Boolean))),
-    [form.engines, form.timing_engine],
-  );
   const fusionTimingChoices = useMemo(() => {
     const base = origEngines.length > 0 ? origEngines : [...KNOWN_ENGINES];
     return Array.from(new Set([...base, form.timing_engine].filter(Boolean)));
@@ -496,12 +484,6 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
     setSubmitError(null);
   };
 
-  const toggleEngine = (engine: string) => {
-    const exists = form.engines.includes(engine);
-    const next = exists ? form.engines.filter((e) => e !== engine) : [...form.engines, engine];
-    updateForm('engines', next);
-  };
-
   const isPending = rerunMutation.isPending || summarizeMutation.isPending;
   const selectedMeta = stageOptions.find((o) => o.stage === selectedStage);
 
@@ -538,7 +520,13 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
       if (!Number.isInteger(conc) || conc <= 0) {
         return '並行數須為大於 0 的整數';
       }
-      if (form.engine_languages.cohere.trim().toLowerCase() === 'auto') {
+      const blockedAsr = effectiveLocalOnly
+        ? cloudEngineSpecs(form.engines, asrEnginesQuery.options)
+        : [];
+      if (blockedAsr.length > 0) {
+        return `僅限本機模式不可使用雲端 ASR：${blockedAsr.join('、')}`;
+      }
+      if (form.engines.includes('cohere') && form.engine_languages.cohere?.trim().toLowerCase() === 'auto') {
         return 'Cohere 不支援自動偵測，請改選特定語言或跟隨全域';
       }
     }
@@ -608,11 +596,9 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
         diarization: form.diarization,
         speakers: form.diarization === 'none' ? '' : form.speakers.trim(),
         language: form.language,
-        engine_languages: {
-          cohere: form.engine_languages.cohere.trim() || null,
-          breeze: form.engine_languages.breeze.trim() || null,
-          qwen3: form.engine_languages.qwen3.trim() || null,
-        },
+        engine_languages: Object.fromEntries(
+          form.engines.map((engine) => [engine, form.engine_languages[engine]?.trim() || null]),
+        ),
         domain: form.domain.trim(),
         correction_llm: form.no_correction ? '' : form.correction_llm,
         summary_llm: form.no_summary ? '' : form.summary_llm,
@@ -797,49 +783,27 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
           <div className="rounded-md bg-surface border border-border p-3.5 flex flex-col gap-3">
             <h2 className="text-ui-sm font-semibold text-text-main">轉錄與說話者設定</h2>
 
-            <div className="flex flex-col gap-1.5">
-              <span className="text-ui-xs font-medium text-text-muted">
-                啟用的 ASR 引擎（engines）
-              </span>
-              <div className="flex items-center gap-4 flex-wrap">
-                {engineChoices.map((eng) => {
-                  const checked = form.engines.includes(eng);
-                  return (
-                    <label
-                      key={eng}
-                      className="inline-flex items-center gap-1.5 text-ui-sm font-mono text-text-main cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label={`啟用 ${eng} 引擎`}
-                        checked={checked}
-                        onChange={() => toggleEngine(eng)}
-                        className="w-4 h-4 rounded border-border bg-canvas text-primary"
-                      />
-                      <span>{eng}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
+            <AsrEngineSelector
+              options={asrEnginesQuery.options}
+              selectedEngines={form.engines}
+              onSelectedEnginesChange={(engines) => updateForm('engines', engines)}
+              timingEngine={form.timing_engine}
+              onTimingEngineChange={(engine) => updateForm('timing_engine', engine)}
+              engineLanguages={form.engine_languages}
+              onEngineLanguageChange={(engine, language) =>
+                updateForm('engine_languages', {
+                  ...form.engine_languages,
+                  [engine]: language,
+                })
+              }
+              globalLanguage={form.language}
+              localOnly={effectiveLocalOnly}
+              languageLabelSuffix="語言覆寫"
+              allowEmptySelection
+              compact
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <label className="flex flex-col gap-1">
-                <span className="text-ui-xs font-medium text-text-muted">計時引擎</span>
-                <select
-                  aria-label="計時引擎"
-                  value={form.timing_engine}
-                  onChange={(e) => updateForm('timing_engine', e.target.value)}
-                  className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main font-mono"
-                >
-                  {audioTimingChoices.map((eng) => (
-                    <option key={eng} value={eng}>
-                      {eng}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
               <label className="flex flex-col gap-1">
                 <span className="text-ui-xs font-medium text-text-muted">並行數</span>
                 <input
@@ -928,51 +892,6 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
                   className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main font-mono disabled:opacity-50"
                 />
               </label>
-            </div>
-
-            <div className="pt-2 border-t border-border/60 flex flex-col gap-2">
-              <span className="text-ui-xs font-medium text-text-muted">各引擎語言覆寫（選填）</span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {KNOWN_ENGINES.map((eng) => {
-                  const val = form.engine_languages[eng];
-                  const options = eng === 'cohere' ? COHERE_LANGUAGE_OPTIONS : LANGUAGE_OPTIONS;
-                  const hasCustom =
-                    Boolean(val) && !options.some((opt) => opt.value === val);
-                  const followLabel =
-                    eng === 'cohere' && form.language === 'auto'
-                      ? '跟隨全域（將退回 zh）'
-                      : `跟隨全域（${form.language}）`;
-                  return (
-                    <label key={eng} className="flex flex-col gap-1">
-                      <span className="text-ui-xs font-medium text-text-muted font-mono">
-                        {eng} 語言覆寫
-                      </span>
-                      <select
-                        aria-label={`${eng} 語言覆寫`}
-                        value={val}
-                        onChange={(e) =>
-                          updateForm('engine_languages', {
-                            ...form.engine_languages,
-                            [eng]: e.target.value,
-                          })
-                        }
-                        className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
-                      >
-                        <option value="">{followLabel}</option>
-                        {options.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                        {hasCustom ? <option value={val}>{val}</option> : null}
-                      </select>
-                    </label>
-                  );
-                })}
-              </div>
-              <p className="text-ui-xs text-text-muted">
-                Cohere 不支援自動偵測，全域為 auto 時將退回繁中 (zh)。
-              </p>
             </div>
           </div>
         ) : null}

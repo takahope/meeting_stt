@@ -20,12 +20,16 @@ import {
 } from '../../components/glossary/api';
 import { formatDuration, formatFileSize } from '../../components/jobs/jobFormatters';
 import { stripFileExtension } from '../../components/oneclick/formatters';
+import { AsrEngineSelector, useAsrEngineOptions } from '../../components/settings/AsrEngineSelector';
 import { Button } from '../../components/ui/Button';
-import { KNOWN_DIARIZATIONS, KNOWN_ENGINES } from '../../lib/pipelineOptions';
+import {
+  KNOWN_DIARIZATIONS,
+  KNOWN_ENGINES,
+  cloudEngineSpecs,
+} from '../../lib/pipelineOptions';
 
 type JobInputMode = 'recording' | 'raw_asr';
 
-const ASR_ENGINE_OPTIONS = KNOWN_ENGINES;
 const DIARIZATION_BACKEND_OPTIONS = KNOWN_DIARIZATIONS;
 const SUPPORTED_AUDIO_EXTENSIONS = ['.m4a', '.mp3', '.mp4', '.wav'] as const;
 
@@ -103,6 +107,7 @@ export function NewJobPage() {
   // 管線參數（預設由 /api/v1/settings/pipeline 同步）
   const [engines, setEngines] = useState<string[]>(['cohere', 'breeze', 'qwen3']);
   const [timingEngine, setTimingEngine] = useState('cohere');
+  const [engineLanguages, setEngineLanguages] = useState<Record<string, string>>({});
   const [engineConcurrency, setEngineConcurrency] = useState('3');
   const [diarizationEnabled, setDiarizationEnabled] = useState(true);
   const [diarizationBackend, setDiarizationBackend] = useState('nemotron3');
@@ -139,6 +144,7 @@ export function NewJobPage() {
 
   const domainsQuery = useGlossaryDomainsQuery();
   const statsQuery = useGlossaryStatsQuery();
+  const asrEnginesQuery = useAsrEngineOptions(engines);
 
   const isRed = statusQuery.data?.ready === 'red';
   const redReasons = statusQuery.data?.reasons ?? [];
@@ -187,6 +193,9 @@ export function NewJobPage() {
 
     if (!touched.has('language')) {
       setLanguage(pl.language ?? pl.effective_language ?? 'zh');
+    }
+    if (!touched.has('engineLanguages')) {
+      setEngineLanguages({ ...(pl.engine_languages ?? {}) });
     }
     if (!touched.has('domain')) {
       setDomain(pl.domain ?? '');
@@ -244,7 +253,10 @@ export function NewJobPage() {
     [llmSettingsQuery.data?.providers],
   );
   const serviceLocalOnly = llmSettingsQuery.data?.privacy === 'local-only';
-  const effectiveLocalOnly = localOnly || serviceLocalOnly;
+  const effectiveLocalOnly =
+    localOnly ||
+    serviceLocalOnly ||
+    (!llmSettingsQuery.data && asrEnginesQuery.privacy === 'local-only');
 
   const cloudProfileSet = useMemo(() => {
     const set = new Set<string>();
@@ -284,16 +296,10 @@ export function NewJobPage() {
 
   const timingEngineOptions = useMemo(() => {
     if (mode === 'recording') {
-      return engines.length > 0 ? engines : [...ASR_ENGINE_OPTIONS];
+      return engines.length > 0 ? engines : [...KNOWN_ENGINES];
     }
-    return [...ASR_ENGINE_OPTIONS];
+    return [...KNOWN_ENGINES];
   }, [mode, engines]);
-
-  useEffect(() => {
-    if (mode === 'recording' && engines.length > 0 && !engines.includes(timingEngine)) {
-      setTimingEngine(engines[0]);
-    }
-  }, [mode, engines, timingEngine]);
 
   const selectedCorrProvider = useMemo(
     () => providers.find((p) => `profile:${p.name}` === correctionLlm),
@@ -372,27 +378,6 @@ export function NewJobPage() {
     setFileError('不支援的檔案格式，請選擇錄音檔（.m4a、.mp3、.mp4、.wav）或 raw_asr.json');
   };
 
-  const handleToggleEngine = (eng: string, checked: boolean) => {
-    setPipelineError(null);
-    if (!checked) {
-      if (engines.length <= 1 && engines.includes(eng)) {
-        return;
-      }
-      const nextEngines = engines.filter((e) => e !== eng);
-      touchedRef.current.add('engines');
-      setEngines(nextEngines);
-      if (timingEngine === eng && nextEngines.length > 0) {
-        touchedRef.current.add('timingEngine');
-        setTimingEngine(nextEngines[0]);
-      }
-      return;
-    }
-    if (engines.includes(eng)) return;
-    const nextEngines = ASR_ENGINE_OPTIONS.filter((e) => e === eng || engines.includes(e));
-    touchedRef.current.add('engines');
-    setEngines(nextEngines);
-  };
-
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragActive(true);
@@ -443,6 +428,17 @@ export function NewJobPage() {
         setPipelineError('至少需啟用一個 ASR 引擎');
         return;
       }
+      const blockedAsr = effectiveLocalOnly
+        ? cloudEngineSpecs(engines, asrEnginesQuery.options)
+        : [];
+      if (blockedAsr.length > 0) {
+        setPipelineError(`僅限本機模式不可使用雲端 ASR：${blockedAsr.join('、')}`);
+        return;
+      }
+      if (engineLanguages.cohere?.trim().toLowerCase() === 'auto') {
+        setPipelineError('Cohere 不支援自動偵測，請改選特定語言或跟隨全域');
+        return;
+      }
       const parsedConcurrency = Number(engineConcurrency);
       if (!Number.isInteger(parsedConcurrency) || parsedConcurrency < 1) {
         setPipelineError('並行數須為正整數');
@@ -469,6 +465,9 @@ export function NewJobPage() {
       }
       if (touched.has('engineConcurrency')) {
         fd.append('engine_concurrency', String(parsedConcurrency));
+      }
+      if (touched.has('engineLanguages')) {
+        fd.append('engine_languages', JSON.stringify(engineLanguages));
       }
       if (touched.has('diarization')) {
         fd.append('diarization', diarizationEnabled ? diarizationBackend : 'none');
@@ -879,62 +878,31 @@ export function NewJobPage() {
 
               {mode === 'recording' ? (
                 <>
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-ui-xs font-medium text-text-muted">
-                      啟用的 ASR 引擎（engines）
-                    </span>
-                    <div
-                      role="group"
-                      aria-label="啟用的 ASR 引擎"
-                      className="flex items-center gap-4 flex-wrap"
-                    >
-                      {ASR_ENGINE_OPTIONS.map((eng) => {
-                        const checked = engines.includes(eng);
-                        const isLastChecked = checked && engines.length <= 1;
-                        return (
-                          <label
-                            key={eng}
-                            className={`inline-flex items-center gap-1.5 text-ui-sm font-mono ${
-                              isLastChecked
-                                ? 'text-text-muted cursor-not-allowed'
-                                : 'text-text-main cursor-pointer'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              aria-label={`啟用 ${eng} 引擎`}
-                              checked={checked}
-                              disabled={isLastChecked}
-                              onChange={(e) => handleToggleEngine(eng, e.target.checked)}
-                              className="w-4 h-4 rounded border-border bg-canvas text-primary disabled:opacity-50"
-                            />
-                            <span>{eng}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <AsrEngineSelector
+                    options={asrEnginesQuery.options}
+                    selectedEngines={engines}
+                    onSelectedEnginesChange={(nextEngines) => {
+                      touchedRef.current.add('engines');
+                      setPipelineError(null);
+                      setEngines(nextEngines);
+                    }}
+                    timingEngine={timingEngine}
+                    onTimingEngineChange={(engine) => {
+                      touchedRef.current.add('timingEngine');
+                      setTimingEngine(engine);
+                    }}
+                    engineLanguages={engineLanguages}
+                    onEngineLanguageChange={(engine, value) => {
+                      touchedRef.current.add('engineLanguages');
+                      setPipelineError(null);
+                      setEngineLanguages((prev) => ({ ...prev, [engine]: value }));
+                    }}
+                    globalLanguage={language}
+                    localOnly={effectiveLocalOnly}
+                    compact
+                  />
 
                   <div className="grid grid-cols-2 gap-3">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-ui-xs font-medium text-text-muted">計時引擎（timing_engine）</span>
-                      <select
-                        aria-label="計時引擎"
-                        value={timingEngine}
-                        onChange={(e) => {
-                          touchedRef.current.add('timingEngine');
-                          setTimingEngine(e.target.value);
-                        }}
-                        className="h-8 px-2.5 rounded-md bg-canvas border border-border text-ui-sm text-text-main"
-                      >
-                        {timingEngineOptions.map((eng) => (
-                          <option key={eng} value={eng}>
-                            {eng}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
                     <label className="flex flex-col gap-1">
                       <span className="text-ui-xs font-medium text-text-muted">
                         並行數（engine_concurrency）

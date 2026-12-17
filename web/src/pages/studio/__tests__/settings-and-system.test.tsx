@@ -8,6 +8,7 @@ import {
   makeGlossaryDomainsResponse,
   makeGlossaryStats,
   makePipelineSettings,
+  makeSettingsAsr,
   makeSettingsLlm,
   makeSystemStatus,
 } from '../../../test/factories';
@@ -1268,6 +1269,95 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
 
       await user.click(screen.getByRole('button', { name: '儲存' }));
       await waitFor(() => expect(capturedPut).toEqual({ voiceprint_enabled: false }));
+    });
+
+    it('動態混搭雲端 ASR、連動計時與語言覆寫並提示比例時間分配', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Record<string, unknown> | null = null;
+      const providers: Schemas['AsrProviderOut'][] = [
+        {
+          name: 'gemini-t1', kind: 'gemini-transcribe', model: 'gemini-transcribe-1',
+          effective_locality: 'cloud', locality: null, supports_word_timestamps: true,
+          whole_audio: true, has_api_key: true, api_key_masked: 'key-…', api_key_env: null,
+          auth_mode: 'ai-studio', base_url: null, project: null, location: null,
+          max_upload_mb: 24, timeout_sec: 120, mode: 'verbatim',
+        },
+        {
+          name: 'openai-w1', kind: 'openai-audio-compat', model: 'whisper-1',
+          effective_locality: 'cloud', locality: 'cloud', supports_word_timestamps: false,
+          whole_audio: false, has_api_key: true, api_key_masked: 'key-…', api_key_env: null,
+          auth_mode: 'ai-studio', base_url: 'https://api.openai.com/v1', project: null, location: null,
+          max_upload_mb: 24, timeout_sec: 120, mode: 'verbatim',
+        },
+      ];
+      server.use(
+        http.get('/api/v1/settings/asr', () =>
+          HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers })),
+        ),
+        http.get('/api/v1/settings/llm', () =>
+          HttpResponse.json(makeSettingsLlm({ privacy: 'allow-cloud' })),
+        ),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          capturedPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(makePipelineSettings(capturedPut));
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+      const gemini = await screen.findByRole('checkbox', { name: '啟用 asr:gemini-t1 引擎' });
+      expect(screen.getByRole('link', { name: '管理 ASR 引擎' })).toHaveAttribute(
+        'href', '/studio/settings/asr',
+      );
+      await user.click(gemini);
+      for (const engine of ['cohere', 'breeze', 'qwen3']) {
+        await user.click(screen.getByRole('checkbox', { name: `啟用 ${engine} 引擎` }));
+      }
+      await user.selectOptions(screen.getByLabelText('asr:gemini-t1 覆寫'), 'auto');
+      await user.click(screen.getByRole('checkbox', { name: '啟用 asr:openai-w1 引擎' }));
+      await user.selectOptions(screen.getByLabelText('計時引擎'), 'asr:openai-w1');
+      expect(screen.getByText(/字幕將自動改用段落比例時間分配/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      await waitFor(() => expect(capturedPut).not.toBeNull());
+      expect(capturedPut).toEqual({
+        engines: ['asr:gemini-t1', 'asr:openai-w1'],
+        timing_engine: 'asr:openai-w1',
+        engine_languages: { 'asr:gemini-t1': 'auto' },
+      });
+    });
+
+    it('全域 local-only 阻擋含雲端 ASR 的預設儲存', async () => {
+      const user = userEvent.setup();
+      let putCount = 0;
+      const cloud: Schemas['AsrProviderOut'] = {
+        name: 'gemini-t1', kind: 'gemini-transcribe', model: 'gemini-transcribe-1',
+        effective_locality: 'cloud', locality: null, supports_word_timestamps: true,
+        whole_audio: true, has_api_key: true, api_key_masked: 'key-…', api_key_env: null,
+        auth_mode: 'ai-studio', base_url: null, project: null, location: null,
+        max_upload_mb: 24, timeout_sec: 120, mode: 'verbatim',
+      };
+      server.use(
+        http.get('/api/v1/settings/asr', () =>
+          HttpResponse.json(makeSettingsAsr({ privacy: 'local-only', providers: [cloud] })),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm({ privacy: 'local-only' }))),
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(makePipelineSettings({
+            engines: ['asr:gemini-t1'], effective_engines: ['asr:gemini-t1'],
+            timing_engine: 'asr:gemini-t1', effective_timing_engine: 'asr:gemini-t1',
+          })),
+        ),
+        http.put('/api/v1/settings/pipeline', () => {
+          putCount += 1;
+          return HttpResponse.json(makePipelineSettings());
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+      await user.selectOptions(await screen.findByLabelText(/^語言/), 'en');
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(/僅限本機.*asr:gemini-t1/);
+      expect(putCount).toBe(0);
     });
   });
 
