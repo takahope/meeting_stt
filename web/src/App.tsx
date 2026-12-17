@@ -14,6 +14,7 @@ import { EvalLearnPage } from './pages/studio/EvalLearnPage';
 import { GlossaryPage } from './pages/studio/GlossaryPage';
 import { JobDetailPage } from './pages/studio/JobDetailPage';
 import { JobsPage } from './pages/studio/JobsPage';
+import { AsrSettingsPage } from './pages/studio/AsrSettingsPage';
 import { LlmSettingsPage } from './pages/studio/LlmSettingsPage';
 import { MaintenancePage } from './pages/studio/MaintenancePage';
 import { NewJobPage } from './pages/studio/NewJobPage';
@@ -90,6 +91,7 @@ export function AppRoutes() {
         <Route path="voiceprints" element={<VoiceprintsPage />} />
         <Route path="maintenance" element={<MaintenancePage />} />
         <Route path="settings/llm" element={<LlmSettingsPage />} />
+        <Route path="settings/asr" element={<AsrSettingsPage />} />
         <Route path="settings/pipeline" element={<PipelineSettingsPage />} />
         <Route path="system" element={<SystemStatusPage />} />
       </Route>

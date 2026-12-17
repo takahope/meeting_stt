@@ -32,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/studio/voiceprints', label: '聲紋管理', icon: AudioLines },
   { to: '/studio/maintenance', label: '維護', icon: Wrench },
   { to: '/studio/settings/pipeline', label: '流程設定', icon: Sliders },
+  { to: '/studio/settings/asr', label: 'ASR 引擎', icon: AudioLines },
   { to: '/studio/settings/llm', label: 'LLM 設定', icon: Cpu },
   { to: '/studio/system', label: '系統狀態', icon: Activity },
 ];
