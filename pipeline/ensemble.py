@@ -48,6 +48,7 @@ def run_ensemble(
     executor: Callable[[list[AsrEngine], Any], Any] | None = None,
     timings: dict[str, float] | None = None,
     engine_languages: Mapping[str, str] | None = None,
+    whole_audio_path: str | Path | None = None,
 ) -> dict[str, list[EngineResult]]:
     """以引擎組合對所有 Segment 進行轉錄，回傳各引擎的結果清單。
 
@@ -74,6 +75,7 @@ def run_ensemble(
             engine_concurrency,
             timings,
             engine_languages=engine_languages,
+            whole_audio_path=whole_audio_path,
         )
 
     # 依序執行（engine_concurrency == 1 或只有單一引擎）
@@ -86,6 +88,7 @@ def run_ensemble(
             segments,
             prompts.get(engine.name),
             effective_lang,
+            whole_audio_path=whole_audio_path,
         )
         if timings is not None:
             timings[engine.name] = time.monotonic() - t0
@@ -100,6 +103,7 @@ def _run_parallel(
     max_workers: int,
     timings: dict[str, float] | None = None,
     engine_languages: Mapping[str, str] | None = None,
+    whole_audio_path: str | Path | None = None,
 ) -> dict[str, list[EngineResult]]:
     """以子程序並行執行引擎（Mac 多子程序路徑，M0 §3）。
 
@@ -109,6 +113,21 @@ def _run_parallel(
     import subprocess  # noqa: PLC0415
 
     results: dict[str, list[EngineResult]] = {}
+
+    # HTTP／SDK 引擎（包含自建 local 端點）一律程序內執行，設定與金鑰不落地。
+    in_process = [engine for engine in engines if getattr(engine, "run_in_process", False) is True]
+    local_engines = [engine for engine in engines if engine not in in_process]
+    for engine in in_process:
+        started = time.monotonic()
+        effective_lang = resolve_engine_language(engine.name, language, engine_languages)
+        results[engine.name] = _run_one_engine(
+            engine, segments, prompts.get(engine.name), effective_lang,
+            whole_audio_path=whole_audio_path,
+        )
+        if timings is not None:
+            timings[engine.name] = time.monotonic() - started
+    if not local_engines:
+        return results
 
     with tempfile.TemporaryDirectory(prefix="ensemble_") as tmpdir:
         tmp = Path(tmpdir)
@@ -131,7 +150,7 @@ def _run_parallel(
 
         # 準備各引擎的子程序任務
         tasks: list[tuple[AsrEngine, Path]] = []  # (engine, result_json_path)
-        for engine in engines:
+        for engine in local_engines:
             out_path = tmp / f"{engine.name}_result.json"
             tasks.append((engine, out_path))
 
@@ -233,6 +252,7 @@ def _run_one_engine(
     segments: list[SegmentAudio],
     prompt: EnginePrompt | None,
     language: str | None,
+    whole_audio_path: str | Path | None = None,
 ) -> list[EngineResult]:
     """執行單一引擎：load → transcribe → release（即使失敗也 release）。
 
@@ -263,7 +283,12 @@ def _run_one_engine(
         ]
 
     try:
-        raw_results = engine.transcribe(segments, prompt, language)
+        if whole_audio_path is not None and getattr(engine, "supports_whole_audio", False) is True:
+            raw_results = engine.transcribe_whole_audio(
+                whole_audio_path, segments, prompt, language
+            )
+        else:
+            raw_results = engine.transcribe(segments, prompt, language)
     except Exception as exc:  # noqa: BLE001
         error_msg = f"transcribe() 失敗：{exc}"
         raw_results = [

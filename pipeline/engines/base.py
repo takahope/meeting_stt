@@ -52,6 +52,7 @@ class EnginePrompt:
     """
 
     text: str | None
+    terms: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,339 @@
+"""Gemini Transcribe 與 OpenAI 相容雲端／HTTP ASR 引擎。
+
+雲端 SDK 與 HTTP 相依皆延遲載入。金鑰只保留於程序記憶體；文字轉繁與
+幻覺過濾由 ``pipeline.ensemble`` 統一處理，避免重複轉換。
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+import wave
+from pathlib import Path
+from typing import Any
+
+from pipeline.config import AsrProviderProfile
+from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
+from pipeline.models import WordToken
+
+
+def project_whole_audio_words(
+    segments: list[SegmentAudio], words: list[WordToken]
+) -> list[EngineResult]:
+    """將全場絕對時間 Word 依中點與最近邊界投影至各說話者段落。"""
+    grouped: list[list[WordToken]] = [[] for _ in segments]
+    for word in words:
+        midpoint = (word.start + word.end) / 2
+        candidates = [
+            (0.0, index) for index, segment in enumerate(segments)
+            if segment.start <= midpoint <= segment.end
+        ]
+        if not candidates:
+            candidates = [
+                (
+                    min(abs(midpoint - segment.start), abs(midpoint - segment.end)),
+                    index,
+                )
+                for index, segment in enumerate(segments)
+            ]
+        if candidates:
+            grouped[min(candidates)[1]].append(word)
+    return [
+        EngineResult(
+            segment_id=segment.segment_id,
+            text="".join(word.word for word in grouped[index]),
+            words=grouped[index] or None,
+            error=None,
+        )
+        for index, segment in enumerate(segments)
+    ]
+
+
+def _response_dict(response: Any) -> dict[str, Any]:
+    if isinstance(response, dict):
+        return response
+    if hasattr(response, "model_dump"):
+        return response.model_dump()
+    if hasattr(response, "to_dict"):
+        return response.to_dict()
+    text = getattr(response, "text", None)
+    if isinstance(text, str):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            return {"text": text}
+    return {"text": text or ""}
+
+
+def _response_text_and_words(response: Any) -> tuple[str, list[WordToken] | None]:
+    payload = _response_dict(response)
+    text = str(payload.get("text") or "")
+    raw_words = payload.get("words")
+    if raw_words is None:
+        return text, None
+    words: list[WordToken] = []
+    for raw in raw_words:
+        word = raw.get("word") if isinstance(raw, dict) else getattr(raw, "word", None)
+        start = raw.get("start") if isinstance(raw, dict) else getattr(raw, "start", None)
+        end = raw.get("end") if isinstance(raw, dict) else getattr(raw, "end", None)
+        if word is None or start is None or end is None:
+            return text, None
+        words.append(WordToken(str(word), float(start), float(end)))
+    return text, words
+
+
+class GeminiTranscribeEngine:
+    """Google Gemini Transcribe 整場／逐段轉接器（支援替換 client）。"""
+
+    run_in_process = True
+    supports_biasing = True
+
+    def __init__(self, profile: AsrProviderProfile, *, client: Any | None = None) -> None:
+        self.profile = profile
+        self.name = f"asr:{profile.name}"
+        self._model_id = profile.model
+        self.supports_word_timestamps = profile.supports_word_timestamps
+        self.whole_audio = profile.whole_audio
+        self.supports_whole_audio = profile.whole_audio and profile.supports_word_timestamps
+        self._injected_client = client
+        self._client = client
+
+    def load(self) -> None:
+        if self._client is not None:
+            return
+        try:
+            from google import genai  # type: ignore[import-not-found]  # noqa: PLC0415
+        except ImportError as exc:
+            raise RuntimeError("缺少 Gemini ASR 相依套件，請安裝 cloud-asr extras（google-genai）") from exc
+        kwargs: dict[str, Any] = {}
+        if self.profile.auth_mode == "vertex-ai":
+            kwargs.update(
+                vertexai=True,
+                project=self.profile.project,
+                location=self.profile.location,
+            )
+        if self.profile.api_key:
+            kwargs["api_key"] = self.profile.api_key
+        self._client = genai.Client(**kwargs)
+
+    def release(self) -> None:
+        if self._injected_client is None:
+            self._client = None
+
+    def _request(
+        self,
+        audio_path: Path,
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> Any:
+        self.load()
+        assert self._client is not None
+        uploaded = self._client.files.upload(file=str(audio_path))
+        try:
+            config: dict[str, Any] = {
+                "timestamp_granularities": ["word"],
+                "mode": self.profile.mode,
+                "background": True,
+            }
+            if prompt is not None and prompt.terms:
+                config["custom_vocabulary"] = list(prompt.terms[:1000])
+            effective_language = normalize_language_hint(language)
+            if effective_language:
+                config["language"] = effective_language
+            instruction = (prompt.text + "\n" if prompt and prompt.text else "") + "請完整轉錄音訊並回傳逐字與單字時間戳記。"
+            operation = self._client.models.generate_content(
+                model=self.profile.model,
+                contents=[instruction, uploaded],
+                config=config,
+            )
+            deadline = time.monotonic() + self.profile.timeout_sec
+            while not getattr(operation, "done", True):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Gemini Transcribe 背景轉錄逾時")
+                time.sleep(0.1)
+                operation = self._client.operations.get(operation=operation)
+            if getattr(operation, "error", None):
+                raise RuntimeError(f"Gemini Transcribe 轉錄失敗：{operation.error}")
+            return operation
+        finally:
+            name = getattr(uploaded, "name", None)
+            if name:
+                try:
+                    self._client.files.delete(name=name)
+                except Exception:
+                    pass
+
+    def transcribe_whole_audio(
+        self,
+        audio_wav_path: str | Path,
+        segments: list[SegmentAudio],
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> list[EngineResult]:
+        _text, words = _response_text_and_words(
+            self._request(Path(audio_wav_path), prompt, language)
+        )
+        if words is None:
+            return self.transcribe(segments, prompt, language)
+        return project_whole_audio_words(segments, words)
+
+    def transcribe(
+        self,
+        segments: list[SegmentAudio],
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> list[EngineResult]:
+        results: list[EngineResult] = []
+        for segment in segments:
+            try:
+                text, words = _response_text_and_words(
+                    self._request(Path(segment.wav_path), prompt, language)
+                )
+                results.append(EngineResult(segment.segment_id, text, words, None))
+            except Exception as exc:
+                results.append(EngineResult(segment.segment_id, None, None, str(exc)))
+        return results
+
+
+class OpenAiAudioCompatEngine:
+    """OpenAI ``/audio/transcriptions`` multipart 相容轉接器。"""
+
+    run_in_process = True
+    supports_biasing = True
+
+    def __init__(
+        self,
+        profile: AsrProviderProfile,
+        *,
+        transport: Any | None = None,
+        client: Any | None = None,
+    ) -> None:
+        self.profile = profile
+        self.name = f"asr:{profile.name}"
+        self._model_id = profile.model
+        self.supports_word_timestamps = profile.supports_word_timestamps
+        self.whole_audio = profile.whole_audio
+        self.supports_whole_audio = profile.whole_audio and profile.supports_word_timestamps
+        self._transport = transport
+        self._injected_client = client
+        self._client = client
+
+    def load(self) -> None:
+        if self._client is not None:
+            return
+        try:
+            import httpx  # noqa: PLC0415
+        except ImportError as exc:
+            raise RuntimeError("缺少 OpenAI 相容 ASR 相依套件，請安裝 cloud-asr extras（httpx）") from exc
+        self._client = httpx.Client(
+            transport=self._transport,
+            timeout=self.profile.timeout_sec,
+        )
+
+    def release(self) -> None:
+        if self._client is not None and self._injected_client is None:
+            self._client.close()
+            self._client = None
+
+    @property
+    def _url(self) -> str:
+        base = self.profile.base_url.rstrip("/")
+        return base if base.endswith("/audio/transcriptions") else base + "/audio/transcriptions"
+
+    def _request(
+        self,
+        audio_path: Path,
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> tuple[str, list[WordToken] | None]:
+        self.load()
+        assert self._client is not None
+        data: dict[str, str] = {
+            "model": self.profile.model,
+            "response_format": "verbose_json" if self.profile.supports_word_timestamps else "json",
+        }
+        if self.profile.supports_word_timestamps:
+            data["timestamp_granularities[]"] = "word"
+        if prompt is not None and prompt.text:
+            data["prompt"] = prompt.text
+        effective_language = normalize_language_hint(language)
+        if effective_language:
+            data["language"] = effective_language
+        headers = {"Authorization": f"Bearer {self.profile.api_key}"} if self.profile.api_key else {}
+        with audio_path.open("rb") as audio_file:
+            response = self._client.post(
+                self._url,
+                data=data,
+                files={"file": (audio_path.name, audio_file, "audio/wav")},
+                headers=headers,
+            )
+        if response.status_code >= 400:
+            detail = response.text[:300]
+            raise RuntimeError(f"OpenAI 相容 ASR HTTP {response.status_code}：{detail}")
+        return _response_text_and_words(response.json())
+
+    def _whole_words(
+        self,
+        audio_path: Path,
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> list[WordToken] | None:
+        if audio_path.stat().st_size <= self.profile.max_upload_mb * 1024 * 1024:
+            return self._request(audio_path, prompt, language)[1]
+
+        all_words: list[WordToken] = []
+        with wave.open(str(audio_path), "rb") as source:
+            params = source.getparams()
+            frame_rate = source.getframerate()
+            max_data_bytes = max(1, int(self.profile.max_upload_mb * 1024 * 1024) - 1024)
+            frames_per_chunk = max(1, max_data_bytes // params.sampwidth // params.nchannels)
+            with tempfile.TemporaryDirectory(prefix="openai_asr_chunks_") as temp_dir:
+                chunk_index = 0
+                while True:
+                    offset_frames = source.tell()
+                    frames = source.readframes(frames_per_chunk)
+                    if not frames:
+                        break
+                    chunk_path = Path(temp_dir) / f"chunk_{chunk_index}.wav"
+                    with wave.open(str(chunk_path), "wb") as chunk:
+                        chunk.setparams(params)
+                        chunk.writeframes(frames)
+                    _text, words = self._request(chunk_path, prompt, language)
+                    if words is None:
+                        return None
+                    offset = offset_frames / frame_rate
+                    all_words.extend(
+                        WordToken(word.word, word.start + offset, word.end + offset)
+                        for word in words
+                    )
+                    chunk_index += 1
+        return all_words or None
+
+    def transcribe_whole_audio(
+        self,
+        audio_wav_path: str | Path,
+        segments: list[SegmentAudio],
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> list[EngineResult]:
+        words = self._whole_words(Path(audio_wav_path), prompt, language)
+        if words is None:
+            return self.transcribe(segments, prompt, language)
+        return project_whole_audio_words(segments, words)
+
+    def transcribe(
+        self,
+        segments: list[SegmentAudio],
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> list[EngineResult]:
+        results: list[EngineResult] = []
+        for segment in segments:
+            try:
+                text, words = self._request(Path(segment.wav_path), prompt, language)
+                results.append(EngineResult(segment.segment_id, text, words, None))
+            except Exception as exc:
+                results.append(EngineResult(segment.segment_id, None, None, str(exc)))
+        return results

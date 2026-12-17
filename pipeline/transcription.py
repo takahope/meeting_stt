@@ -91,7 +91,7 @@ def run_transcription(
         asr_prompts_path = Path(asr_prompts_path)
         from pipeline.glossary.prompts import AsrPrompts, to_engine_prompts  # noqa: PLC0415
         ap = AsrPrompts.from_json(asr_prompts_path.read_text(encoding="utf-8"))
-        prompts_dict = to_engine_prompts(ap)
+        prompts_dict = to_engine_prompts(ap, engine_names=[engine.name for engine in engine_list])
         asr_prompts_ref = {
             "domain_tag": ap.domain_tag,
             "generated_at": ap.generated_at,
@@ -175,6 +175,7 @@ def run_transcription(
                 engine_concurrency=engine_concurrency,
                 timings=engine_times,
                 engine_languages=engine_languages,
+                whole_audio_path=wav_path,
             )
 
     # 組裝 RawAsr
@@ -237,8 +238,9 @@ def compile_glossary_asr_prompts(
 
     呼叫端負責在用完後刪除回傳的暫存檔。
     """
-    if not glossary_url or language != "zh":
+    if not glossary_url:
         return None
+    language = "zh" if language == "auto" else language
     try:
         import os  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
@@ -290,7 +292,7 @@ def transcribe_recording(
     ASR 提示詞，用完即刪除暫存檔。名稱錯誤時拋出 ``KeyError`` / ``ValueError``。
     """
     from pipeline.diarization_backends import get_backend  # noqa: PLC0415
-    from pipeline.engines.mac import get_engine  # noqa: PLC0415
+    from pipeline.engines import get_engine  # noqa: PLC0415
 
     engine_list = [get_engine(name) for name in engines]
     backend = get_backend(diarization)

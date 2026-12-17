@@ -72,6 +72,7 @@ def validate_engine_languages(
     allow_none_values: bool = False,
     prefix: str = "pipeline.engine_languages",
     suffix: str = "",
+    asr_profiles: Mapping[str, "AsrProviderProfile"] | None = None,
 ) -> dict[str, str | None] | None:
     """驗證並正規化各 ASR 引擎個別語言覆寫表。"""
     if raw is None:
@@ -80,11 +81,16 @@ def validate_engine_languages(
         raise ValueError(f"{prefix} 須為表（dict）{suffix}")
 
     allowed = "、".join(KNOWN_ASR_ENGINES)
+    configured = asr_profiles or {}
     parsed: dict[str, str | None] = {}
     for eng_name, lang_val in raw.items():
-        if eng_name not in KNOWN_ASR_ENGINES:
+        is_cloud = (
+            eng_name.startswith("asr:")
+            and eng_name[4:] in configured
+        )
+        if eng_name not in KNOWN_ASR_ENGINES and not is_cloud:
             raise ValueError(
-                f"{prefix} 包含不支援的引擎：{eng_name!r}；目前僅支援 {allowed}{suffix}"
+                f"{prefix} 包含不支援的引擎：{eng_name!r}；目前支援 {allowed} 與已設定的 asr:<name>{suffix}"
             )
         if lang_val is None:
             if not allow_none_values:
@@ -108,6 +114,43 @@ def validate_engine_languages(
     if not allow_none_values and not parsed:
         return None
     return parsed
+
+
+@dataclass
+class AsrProviderProfile:
+    """具名 ASR 雲端／HTTP Provider 設定（``[asr_providers.<name>]``）。"""
+
+    kind: Literal["gemini-transcribe", "openai-audio-compat"]
+    name: str = ""
+    model: str = ""
+    auth_mode: Literal["ai-studio", "vertex-ai"] = "ai-studio"
+    project: str | None = None
+    location: str | None = None
+    mode: Literal["verbatim", "smart"] = "verbatim"
+    base_url: str = ""
+    api_key_env: str | None = None
+    locality: Literal["local", "cloud"] | None = None
+    supports_word_timestamps: bool = True
+    whole_audio: bool = True
+    max_upload_mb: float = 24.0
+    timeout_sec: float = 120.0
+    api_key: str | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def effective_locality(self) -> Literal["local", "cloud"]:
+        if self.locality is not None:
+            return self.locality
+        if self.kind == "gemini-transcribe":
+            return "cloud"
+        from urllib.parse import urlparse  # noqa: PLC0415
+        import ipaddress  # noqa: PLC0415
+        host = urlparse(self.base_url).hostname or ""
+        try:
+            address = ipaddress.ip_address(host)
+            is_local = address.is_loopback or address.is_private or address.is_link_local
+        except ValueError:
+            is_local = host.lower() in {"localhost", "localhost.localdomain"} or host.lower().endswith(".local")
+        return "local" if is_local else "cloud"
 
 
 @dataclass
@@ -332,6 +375,7 @@ class Config:
     jobs_db: str | None = None
     domain: str | None = None
     providers: dict[str, ProviderProfile] = field(default_factory=dict)
+    asr_providers: dict[str, AsrProviderProfile] = field(default_factory=dict)
     pipeline: PipelineSettings = field(default_factory=PipelineSettings)
     voiceprint: VoiceprintSettings = field(default_factory=VoiceprintSettings)
 
@@ -436,7 +480,70 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
     return result
 
 
-def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
+def _parse_asr_providers(data: dict, path: Path) -> dict[str, AsrProviderProfile]:
+    raw = data.get("asr_providers") or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"設定檔 [asr_providers] 段落格式不合法（{path}）")
+    result: dict[str, AsrProviderProfile] = {}
+    for name, values in raw.items():
+        prefix = f"設定檔 asr_providers.{name}."
+        suffix = f"（{path}）"
+        if not _PROVIDER_NAME_RE.match(name) or not isinstance(values, dict):
+            raise ValueError(f"設定檔 asr_providers 名稱或段落不合法：{name!r}{suffix}")
+        kind = values.get("kind")
+        if kind not in ("gemini-transcribe", "openai-audio-compat"):
+            raise ValueError(f"{prefix}kind 不支援：{kind!r}{suffix}")
+        model = values.get("model", "")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"{prefix}model 為必填非空字串{suffix}")
+        locality = values.get("locality")
+        if locality not in (None, "local", "cloud"):
+            raise ValueError(f"{prefix}locality 應為 'local' 或 'cloud'{suffix}")
+        auth_mode = values.get("auth_mode", "ai-studio")
+        if auth_mode not in ("ai-studio", "vertex-ai"):
+            raise ValueError(f"{prefix}auth_mode 應為 'ai-studio' 或 'vertex-ai'{suffix}")
+        mode = values.get("mode", "verbatim")
+        if mode not in ("verbatim", "smart"):
+            raise ValueError(f"{prefix}mode 應為 'verbatim' 或 'smart'{suffix}")
+        project = values.get("project")
+        location = values.get("location")
+        if kind == "gemini-transcribe" and auth_mode == "vertex-ai" and (not project or not location):
+            raise ValueError(f"{prefix}project 與 location 在 vertex-ai 模式為必填{suffix}")
+        base_url = values.get("base_url", "")
+        if kind == "openai-audio-compat" and (not isinstance(base_url, str) or not base_url):
+            raise ValueError(f"{prefix}base_url 為必填{suffix}")
+        supports_words = values.get("supports_word_timestamps", True)
+        whole_audio = values.get("whole_audio", True)
+        if not isinstance(supports_words, bool) or not isinstance(whole_audio, bool):
+            raise ValueError(f"{prefix}supports_word_timestamps 與 whole_audio 須為布林值{suffix}")
+        max_upload_mb = values.get("max_upload_mb", 24)
+        timeout_sec = values.get("timeout_sec", 120)
+        for key, number in (("max_upload_mb", max_upload_mb), ("timeout_sec", timeout_sec)):
+            if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or number <= 0:
+                raise ValueError(f"{prefix}{key} 須為大於 0 的數值{suffix}")
+        api_key_env = values.get("api_key_env")
+        if api_key_env is not None and (not isinstance(api_key_env, str) or not api_key_env):
+            raise ValueError(f"{prefix}api_key_env 須為非空字串{suffix}")
+        result[name] = AsrProviderProfile(
+            name=name,
+            kind=kind,
+            model=model,
+            auth_mode=auth_mode,
+            project=project,
+            location=location,
+            mode=mode,
+            base_url=base_url,
+            api_key_env=api_key_env,
+            locality=locality,
+            supports_word_timestamps=supports_words,
+            whole_audio=whole_audio,
+            max_upload_mb=float(max_upload_mb),
+            timeout_sec=float(timeout_sec),
+        )
+    return result
+
+
+def _parse_pipeline(data: dict, path: Path, asr_profiles: Mapping[str, AsrProviderProfile]) -> PipelineSettings:
     """把 TOML data 中的 ``[pipeline]`` 區段解析為 ``PipelineSettings``。
 
     Raises
@@ -456,6 +563,11 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
     if engines is not None:
         if not isinstance(engines, list) or not all(isinstance(e, str) for e in engines):
             raise ValueError(f"設定檔 pipeline.engines 須為字串陣列（{path}）")
+        for engine in engines:
+            if engine not in (*KNOWN_ASR_ENGINES, "whisper") and not (
+                engine.startswith("asr:") and engine[4:] in asr_profiles
+            ):
+                raise ValueError(f"設定檔 pipeline.engines 包含未設定的引擎：{engine!r}（{path}）")
 
     # timing_engine
     timing_engine = pipeline_raw.get("timing_engine")
@@ -511,6 +623,7 @@ def _parse_pipeline(data: dict, path: Path) -> PipelineSettings:
         allow_none_values=False,
         prefix="設定檔 pipeline.engine_languages",
         suffix=f"（{path}）",
+        asr_profiles=asr_profiles,
     )
     engine_languages: dict[str, str] | None = (
         {k: v for k, v in raw_el.items() if v is not None} or None
@@ -619,7 +732,8 @@ def load_config(config_path: Path | None = None) -> Config:
             )
 
         providers = _parse_providers(data, path)
-        pipeline = _parse_pipeline(data, path)
+        asr_providers = _parse_asr_providers(data, path)
+        pipeline = _parse_pipeline(data, path, asr_providers)
         voiceprint = _parse_voiceprint(data, path)
 
         return Config(
@@ -633,6 +747,7 @@ def load_config(config_path: Path | None = None) -> Config:
             jobs_db=data.get("jobs_db"),
             domain=data.get("domain"),
             providers=providers,
+            asr_providers=asr_providers,
             pipeline=pipeline,
             voiceprint=voiceprint,
         )
