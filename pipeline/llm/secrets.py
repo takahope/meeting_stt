@@ -57,7 +57,20 @@ def read_api_key(name: str, *, secrets_path: Path | None = None) -> str | None:
     return data.get("providers", {}).get(name, {}).get("api_key")
 
 
-def write_api_key(name: str, key: str, *, secrets_path: Path | None = None) -> None:
+def read_asr_api_key(name: str, *, secrets_path: Path | None = None) -> str | None:
+    """讀取 ``[asr_providers.<name>]`` 的獨立 ASR API 金鑰。"""
+    path = _get_secrets_path(secrets_path)
+    if not path.is_file():
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except Exception:
+        return None
+    return data.get("asr_providers", {}).get(name, {}).get("api_key")
+
+
+def _write_api_key_in_section(name: str, key: str, section: str, *, secrets_path: Path | None = None) -> None:
     """寫入指定 Provider 的 API 金鑰（原子操作，0600 權限）。
 
     若 secrets 檔已存在，合併現有內容後寫回（不覆寫其他 Provider 的金鑰）。
@@ -83,11 +96,11 @@ def write_api_key(name: str, key: str, *, secrets_path: Path | None = None) -> N
             existing = {}
 
     # 更新指定 Provider 的金鑰
-    if "providers" not in existing:
-        existing["providers"] = {}
-    if name not in existing["providers"]:
-        existing["providers"][name] = {}
-    existing["providers"][name]["api_key"] = key
+    if section not in existing:
+        existing[section] = {}
+    if name not in existing[section]:
+        existing[section][name] = {}
+    existing[section][name]["api_key"] = key
 
     # 序列化
     toml_str = _serialize_secrets(existing)
@@ -108,6 +121,17 @@ def write_api_key(name: str, key: str, *, secrets_path: Path | None = None) -> N
             pass
         raise
     os.replace(str(tmp_path), str(path))
+    os.chmod(path, 0o600)
+
+
+def write_api_key(name: str, key: str, *, secrets_path: Path | None = None) -> None:
+    """寫入 LLM ``[providers.<name>]`` 金鑰。"""
+    _write_api_key_in_section(name, key, "providers", secrets_path=secrets_path)
+
+
+def write_asr_api_key(name: str, key: str, *, secrets_path: Path | None = None) -> None:
+    """寫入 ASR ``[asr_providers.<name>]`` 金鑰，不影響 LLM 金鑰。"""
+    _write_api_key_in_section(name, key, "asr_providers", secrets_path=secrets_path)
 
 
 def _escape_toml_string(s: str) -> str:
@@ -125,7 +149,7 @@ def _serialize_secrets(data: dict) -> str:
     return serialize_toml(data)
 
 
-def delete_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
+def _delete_api_key_in_section(name: str, section: str, *, secrets_path: Path | None = None) -> bool:
     """刪除指定 Provider 的 API 金鑰。
 
     Parameters
@@ -149,7 +173,7 @@ def delete_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
         except Exception:
             existing = {}
 
-    providers = existing.get("providers", {})
+    providers = existing.get(section, {})
     if name not in providers or "api_key" not in providers.get(name, {}):
         return False
 
@@ -157,9 +181,9 @@ def delete_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
     if not providers[name]:
         del providers[name]
     if providers:
-        existing["providers"] = providers
-    elif "providers" in existing:
-        del existing["providers"]
+        existing[section] = providers
+    elif section in existing:
+        del existing[section]
 
     from pipeline.toml_writer import serialize_toml  # noqa: PLC0415
     toml_str = serialize_toml(existing)
@@ -176,7 +200,16 @@ def delete_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
             pass
         raise
     os.replace(str(tmp_path), str(path))
+    os.chmod(path, 0o600)
     return True
+
+
+def delete_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
+    return _delete_api_key_in_section(name, "providers", secrets_path=secrets_path)
+
+
+def delete_asr_api_key(name: str, *, secrets_path: Path | None = None) -> bool:
+    return _delete_api_key_in_section(name, "asr_providers", secrets_path=secrets_path)
 
 
 def mask_api_key(key: str) -> str:

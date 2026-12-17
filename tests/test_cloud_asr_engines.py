@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import httpx
+
+from pipeline.config import AsrProviderProfile
+from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio
+from pipeline.engines.cloud import GeminiTranscribeEngine, OpenAiAudioCompatEngine
+from pipeline.ensemble import run_ensemble
+
+
+def _segments(tmp_path: Path) -> list[SegmentAudio]:
+    return [
+        SegmentAudio(1, 0.0, 1.0, "SPEAKER_00", str(tmp_path / "one.wav")),
+        SegmentAudio(2, 2.0, 3.0, "SPEAKER_01", str(tmp_path / "two.wav")),
+    ]
+
+
+def _profile(kind: str = "openai-audio-compat", **changes) -> AsrProviderProfile:
+    values = dict(
+        name="cloud",
+        kind=kind,
+        model="test-model",
+        base_url="https://example.test/v1",
+        api_key="super-secret-key",
+    )
+    values.update(changes)
+    return AsrProviderProfile(**values)
+
+
+def test_gemini_whole_audio_injects_vocabulary_and_projects_words(tmp_path: Path) -> None:
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"wav")
+    uploaded = SimpleNamespace(name="files/one")
+    response = {
+        "text": "我们开会",
+        "words": [
+            {"word": "我们", "start": 0.2, "end": 0.5},
+            {"word": "开会", "start": 2.2, "end": 2.5},
+        ],
+    }
+    files = MagicMock()
+    files.upload.return_value = uploaded
+    models = MagicMock()
+    models.generate_content.return_value = response
+    client = SimpleNamespace(files=files, models=models)
+    engine = GeminiTranscribeEngine(_profile("gemini-transcribe"), client=client)
+
+    results = engine.transcribe_whole_audio(
+        audio,
+        _segments(tmp_path),
+        EnginePrompt("領域詞：GCB", terms=["GCB", "ISMS"]),
+        "auto",
+    )
+
+    config = models.generate_content.call_args.kwargs["config"]
+    assert config["timestamp_granularities"] == ["word"]
+    assert config["custom_vocabulary"] == ["GCB", "ISMS"]
+    assert config["mode"] == "verbatim"
+    assert "language" not in config
+    # OpenCC 只在 ensemble 統一後處理，引擎不重複轉換。
+    assert [r.text for r in results] == ["我们", "开会"]
+    assert results[1].words[0].start == 2.2
+    files.delete.assert_called_once_with(name="files/one")
+
+
+def test_openai_word_timestamps_form_and_principal_projection(tmp_path: Path) -> None:
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"small")
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "text": "我们开会",
+                "words": [
+                    {"word": "我们", "start": 0.2, "end": 0.5},
+                    {"word": "开会", "start": 1.4, "end": 1.6},
+                ],
+            },
+        )
+
+    engine = OpenAiAudioCompatEngine(
+        _profile(max_upload_mb=24),
+        transport=httpx.MockTransport(handler),
+    )
+    results = engine.transcribe_whole_audio(
+        audio,
+        _segments(tmp_path),
+        EnginePrompt("GCB、ISMS", terms=["GCB", "ISMS"]),
+        "en",
+    )
+
+    assert len(requests) == 1
+    body = requests[0].content.decode("utf-8")
+    assert 'name="response_format"\r\n\r\nverbose_json' in body
+    assert 'name="timestamp_granularities[]"\r\n\r\nword' in body
+    assert 'name="prompt"\r\n\r\nGCB、ISMS' in body
+    assert requests[0].headers["authorization"] == "Bearer super-secret-key"
+    # 夾縫 1.5 距離第一段結尾（0.5）比第二段起點（0.5）相同，歸前段。
+    assert results[0].text == "我们开会"
+    assert results[1].text == ""
+
+
+def test_openai_without_word_timestamps_uses_segments_and_returns_none(tmp_path: Path) -> None:
+    for segment in _segments(tmp_path):
+        Path(segment.wav_path).write_bytes(b"audio")
+    formats: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content.decode("utf-8")
+        formats.append("verbose_json" if "verbose_json" in body else "json")
+        return httpx.Response(200, json={"text": "plain text"})
+
+    engine = OpenAiAudioCompatEngine(
+        _profile(supports_word_timestamps=False),
+        transport=httpx.MockTransport(handler),
+    )
+    results = engine.transcribe(_segments(tmp_path), EnginePrompt(None), "en")
+
+    assert len(formats) == 2
+    assert all(fmt == "json" for fmt in formats)
+    assert [r.words for r in results] == [None, None]
+
+
+def test_openai_text_only_whole_response_falls_back_to_segments(tmp_path: Path) -> None:
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"whole")
+    segments = _segments(tmp_path)
+    for segment in segments:
+        Path(segment.wav_path).write_bytes(b"part")
+    requested_files: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_files.append(request.content.decode("utf-8"))
+        return httpx.Response(200, json={"text": "segment text"})
+
+    engine = OpenAiAudioCompatEngine(_profile(), transport=httpx.MockTransport(handler))
+    results = engine.transcribe_whole_audio(audio, segments, None, "en")
+
+    assert len(requested_files) == 3
+    assert [r.text for r in results] == ["segment text", "segment text"]
+    assert all(r.words is None for r in results)
+
+
+def test_openai_empty_word_list_is_silence_not_missing_timestamp_support(tmp_path: Path) -> None:
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"whole")
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"text": "", "words": []})
+
+    engine = OpenAiAudioCompatEngine(_profile(), transport=httpx.MockTransport(handler))
+    results = engine.transcribe_whole_audio(audio, _segments(tmp_path), None, "en")
+
+    assert calls == 1
+    assert [r.text for r in results] == ["", ""]
+
+
+def test_openai_oversized_wav_is_split_and_offsets_are_absolute(tmp_path: Path) -> None:
+    audio = tmp_path / "large.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 1600)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={"text": "x", "words": [{"word": "x", "start": 0.005, "end": 0.01}]},
+        )
+
+    engine = OpenAiAudioCompatEngine(
+        _profile(max_upload_mb=0.001),
+        transport=httpx.MockTransport(handler),
+    )
+    results = engine.transcribe_whole_audio(
+        audio,
+        [SegmentAudio(1, 0.0, 0.02, "S", str(audio)), SegmentAudio(2, 0.03, 0.05, "S", str(audio))],
+        None,
+        "en",
+    )
+
+    assert calls > 1
+    all_words = [word for result in results for word in (result.words or [])]
+    assert any(word.start > 0.02 for word in all_words)
+    assert [r.error for r in results] == [None, None]
+
+
+def test_mixed_parallel_keeps_secrets_out_of_local_tasks_and_isolates_cloud_errors(tmp_path: Path) -> None:
+    from pipeline.engines.mac.cohere import CohereMacEngine
+
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"small")
+    segments = _segments(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": "denied"})
+
+    cloud = OpenAiAudioCompatEngine(_profile(), transport=httpx.MockTransport(handler))
+    tasks: list[str] = []
+
+    def fake_popen(command, **kwargs):
+        task_text = Path(command[2]).read_text(encoding="utf-8")
+        tasks.append(task_text)
+        task = json.loads(task_text)
+        Path(task["out_path"]).write_text(json.dumps([
+            {"segment_id": 1, "text": "本地一", "words": None, "error": None},
+            {"segment_id": 2, "text": "本地二", "words": None, "error": None},
+        ]), encoding="utf-8")
+        process = MagicMock()
+        process.returncode = 0
+        return process
+
+    with patch.object(subprocess, "Popen", side_effect=fake_popen):
+        results = run_ensemble(
+            segments,
+            [CohereMacEngine(), cloud],
+            {},
+            "zh",
+            engine_concurrency=2,
+            whole_audio_path=audio,
+        )
+
+    assert len(tasks) == 1
+    assert "super-secret-key" not in tasks[0]
+    assert [r.text for r in results["cohere"]] == ["本地一", "本地二"]
+    assert all(r.error is not None for r in results["asr:cloud"])

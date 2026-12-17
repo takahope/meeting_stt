@@ -119,6 +119,7 @@ class AsrPrompts:
     generated_at: str
     prompts: dict[str, str | None]
     terms: list[TermEntry] = field(default_factory=list)
+    prompt_terms: list[str] = field(default_factory=list)
 
     # ── 序列化 ────────────────────────────────────────────────────────
 
@@ -134,6 +135,7 @@ class AsrPrompts:
                 {"term_id": t.term_id, "canonical_term": t.canonical_term}
                 for t in self.terms
             ],
+            "prompt_terms": self.prompt_terms,
         }
         return json.dumps(obj, ensure_ascii=False, indent=2)
 
@@ -161,12 +163,21 @@ class AsrPrompts:
                 generated_at=obj["generated_at"],
                 prompts=obj["prompts"],
                 terms=terms,
+                prompt_terms=list(obj.get("prompt_terms", [])),
             )
         except KeyError as exc:
             raise ValueError(f"asr_prompts.json 缺少必要欄位：{exc}") from exc
 
 
 # ── 核心函式 ──────────────────────────────────────────────────────────────
+
+
+def _ranked_prompt_terms(ranked: list) -> list[str]:
+    """依排序保留完整去重標準詞，供 Gemini custom_vocabulary 使用。"""
+    return list(dict.fromkeys(
+        term.canonical_term for term, _aliases in ranked[:1000]
+        if term.canonical_term
+    ))
 
 
 def build_pre_asr_prompts(
@@ -194,15 +205,34 @@ def build_pre_asr_prompts(
     """
     generated_at = datetime.now(tz=timezone.utc).astimezone().isoformat()
 
-    # 非中文語境：回傳空提示詞
+    # 非中文語境：保留本機引擎既有空提示詞契約，但雲端仍可使用該語言詞庫。
     if language != "zh":
+        cloud_ranked = sorted(
+            [
+                pair
+                for status in ("active", "candidate")
+                for pair in repo.list_terms_with_aliases(
+                    domain_tag=domain_tag, language=language, status=status
+                )
+            ],
+            key=lambda ta: (-(ta[0].priority_weight * math.log(ta[0].hit_count + 2)), ta[0].id),
+        )
+        cloud_terms = _ranked_prompt_terms(cloud_ranked)
+        cloud_prompt = (
+            render("asr_breeze.txt", vocabulary="、".join(cloud_terms))
+            if cloud_terms else None
+        )
         return AsrPrompts(
             schema_version=_SCHEMA_VERSION,
             domain_tag=domain_tag,
             language=language,
             generated_at=generated_at,
-            prompts={"breeze": None, "qwen3": None, "cohere": None, "whisper": None},
+            prompts={
+                "breeze": None, "qwen3": None, "cohere": None, "whisper": None,
+                "openai-audio-compat": cloud_prompt,
+            },
             terms=[],
+            prompt_terms=cloud_terms,
         )
 
     # ── 取得 active 與 candidate 詞條 ─────────────────────────────────
@@ -273,8 +303,10 @@ def build_pre_asr_prompts(
             "qwen3": qwen3_prompt,
             "cohere": None,     # cohere 不支援詞彙注入
             "whisper": breeze_prompt,  # whisper 使用同一範本（§5.4）
+            "openai-audio-compat": breeze_prompt,
         },
         terms=term_entries,
+        prompt_terms=_ranked_prompt_terms(ranked),
     )
 
 
@@ -325,6 +357,7 @@ def _truncate_to_token_budget(
 
 def to_engine_prompts(
     asr_prompts: AsrPrompts,
+    engine_names: list[str] | None = None,
 ) -> "dict[str, EnginePrompt | None]":
     """將 AsrPrompts 轉換為各引擎可直接使用的 EnginePrompt 映射。
 
@@ -346,9 +379,16 @@ def to_engine_prompts(
             return None
         return EnginePrompt(text=text)
 
-    return {
+    result = {
         "breeze": _ep("breeze"),
         "qwen3": _ep("qwen3"),
         "cohere": None,
         "whisper": _ep("whisper"),
     }
+    for name in engine_names or []:
+        if name.startswith("asr:"):
+            result[name] = EnginePrompt(
+                text=asr_prompts.prompts.get("openai-audio-compat"),
+                terms=list(asr_prompts.prompt_terms),
+            )
+    return result
