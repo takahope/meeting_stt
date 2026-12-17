@@ -207,9 +207,16 @@ def run_transcription(
 
     engines_info: dict[str, RawEngineInfo] = {}
     for eng in engine_list:
+        profile = getattr(eng, "profile", None)
         engines_info[eng.name] = RawEngineInfo(
+            spec=eng.name,
             model=getattr(eng, "_model_id", eng.name),
             runtime=runtime_label,
+            locality=(
+                profile.effective_locality
+                if profile is not None
+                else "local"
+            ),
             seconds=round(engine_times.get(eng.name, 0.0), 3),
         )
 
@@ -233,6 +240,8 @@ def compile_glossary_asr_prompts(
     language: str,
     log: "Callable[[str], None] | None" = None,
     warnings: "list[str] | None" = None,
+    engines: "list[str] | None" = None,
+    engine_languages: Mapping[str, str] | None = None,
 ) -> "Path | None":
     """由詞庫編譯本次的 ASR 提示詞暫存檔；不適用或失敗時回傳 None（失敗時寫入 warnings）。
 
@@ -240,17 +249,39 @@ def compile_glossary_asr_prompts(
     """
     if not glossary_url:
         return None
-    language = "zh" if language == "auto" else language
     try:
         import os  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
 
+        from pipeline.config import resolve_engine_language  # noqa: PLC0415
         from pipeline.glossary.prompts import build_pre_asr_prompts  # noqa: PLC0415
         from pipeline.glossary.repo import open_glossary_repo  # noqa: PLC0415
 
         g_repo = open_glossary_repo(glossary_url)
         try:
             prompts = build_pre_asr_prompts(g_repo, domain_tag=domain, language=language)
+            compiled_by_language = {language: prompts}
+            for engine_name in engines or []:
+                if not engine_name.startswith("asr:"):
+                    continue
+                effective_language = resolve_engine_language(
+                    engine_name,
+                    language,
+                    engine_languages,
+                ) or language
+                if effective_language not in compiled_by_language:
+                    compiled_by_language[effective_language] = build_pre_asr_prompts(
+                        g_repo,
+                        domain_tag=domain,
+                        language=effective_language,
+                    )
+                engine_prompts = compiled_by_language[effective_language]
+                prompts.prompts[engine_name] = engine_prompts.prompts.get(
+                    "openai-audio-compat"
+                )
+                prompts.prompt_terms_by_engine[engine_name] = list(
+                    engine_prompts.prompt_terms
+                )
         finally:
             g_repo.close()
         fd, tmp_name = tempfile.mkstemp(prefix="asr_prompts_", suffix=".json")
@@ -300,7 +331,13 @@ def transcribe_recording(
     auto_prompts: Path | None = None
     if asr_prompts_path is None:
         auto_prompts = compile_glossary_asr_prompts(
-            glossary_url, domain=domain, language=language, log=log, warnings=warnings
+            glossary_url,
+            domain=domain,
+            language=language,
+            log=log,
+            warnings=warnings,
+            engines=engines,
+            engine_languages=engine_languages,
         )
         asr_prompts_path = auto_prompts
     try:

@@ -125,6 +125,55 @@ def test_put_asr_settings_roundtrip_preserves_and_deletes_secrets(tmp_path: Path
     assert client.get("/api/v1/settings/asr").json()["providers"] == []
 
 
+def _rollback_fixture(tmp_path: Path):
+    config = OPENAI_CONFIG + """\n[asr_providers.obsolete]\nkind = "openai-audio-compat"\nbase_url = "https://obsolete.example.test/v1"\nmodel = "old-model"\n"""
+    secrets = """[asr_providers.remote]\napi_key = "remote-old-key"\n\n[asr_providers.lan]\napi_key = "lan-old-key"\n\n[asr_providers.obsolete]\napi_key = "obsolete-old-key"\n\n[providers.llm]\napi_key = "llm-untouched-key"\n"""
+    client, cfg, sec = _client(tmp_path, config, secrets=secrets)
+    body = {"providers": [
+        _draft("remote", model="new-model", api_key="remote-new-key"),
+        _draft("lan", base_url="http://192.168.1.20:8000/v1", model="new-lan", api_key=""),
+    ]}
+    return client, cfg, sec, body
+
+
+def test_put_asr_settings_restores_secrets_when_config_replacement_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, cfg, sec, body = _rollback_fixture(tmp_path)
+    before = (cfg.read_bytes(), sec.read_bytes(), stat.S_IMODE(sec.stat().st_mode))
+    original_replace = os.replace
+    failed = False
+
+    def fail_config_replace(source, target):
+        nonlocal failed
+        if Path(target) == cfg and not failed:
+            failed = True
+            raise OSError("config disk full")
+        return original_replace(source, target)
+
+    monkeypatch.setattr("pipeline.review_api.os.replace", fail_config_replace)
+    response = client.put("/api/v1/settings/asr", json=body)
+
+    assert response.status_code == 500
+    assert (cfg.read_bytes(), sec.read_bytes(), stat.S_IMODE(sec.stat().st_mode)) == before
+
+
+def test_put_asr_settings_restores_both_files_when_secret_update_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, cfg, sec, body = _rollback_fixture(tmp_path)
+    before = (cfg.read_bytes(), sec.read_bytes(), stat.S_IMODE(sec.stat().st_mode))
+
+    def fail_secret_write(*args, **kwargs):
+        raise OSError("secrets disk full")
+
+    monkeypatch.setattr("pipeline.llm.secrets.write_asr_api_key", fail_secret_write)
+    response = client.put("/api/v1/settings/asr", json=body)
+
+    assert response.status_code == 500
+    assert (cfg.read_bytes(), sec.read_bytes(), stat.S_IMODE(sec.stat().st_mode)) == before
+
+
 @pytest.mark.parametrize("field", ["max_upload_mb", "timeout_sec"])
 def test_put_asr_settings_rejects_boolean_numeric_settings(tmp_path: Path, field: str) -> None:
     """布林值不是合法的上傳大小或逾時數值，不能被 Pydantic 靜默轉成 1。"""
@@ -246,6 +295,47 @@ def test_default_mac_env_check_selects_only_required_modules(monkeypatch: pytest
     assert checked == []
     assert review_api._default_mac_env_check(["cohere", "asr:remote"], "none") == (True, [])
     assert checked == ["mlx_audio"]
+
+
+def test_job_detail_exposes_raw_engine_profile_model_locality_and_elapsed_time(tmp_path: Path) -> None:
+    from pipeline.raw_asr import RawAsr, RawEngineInfo, write_raw_asr
+
+    client, _, _ = _client(tmp_path)
+    raw_path = tmp_path / "raw_asr.json"
+    write_raw_asr(raw_path, RawAsr(
+        recording="meeting.wav",
+        language="zh",
+        diarization_backend="none",
+        asr_prompts_ref={},
+        segments=[],
+        engines={
+            "asr:gemini-prod": RawEngineInfo(
+                spec="asr:gemini-prod",
+                model="gemini-transcribe-1",
+                runtime="google-genai",
+                locality="cloud",
+                seconds=9.75,
+            ),
+        },
+    ))
+    repo = open_job_repo(f"sqlite:///{tmp_path / 'jobs.db'}")
+    try:
+        repo.create_job(
+            "job-engine-info", "meeting.wav", "資安",
+            raw_asr_path=str(raw_path), job_status="llm_done",
+        )
+    finally:
+        repo.close()
+
+    response = client.get("/api/v1/jobs/job-engine-info")
+    assert response.status_code == 200, response.text
+    assert response.json()["asr_engines"] == [{
+        "name": "asr:gemini-prod",
+        "spec": "asr:gemini-prod",
+        "model": "gemini-transcribe-1",
+        "locality": "cloud",
+        "seconds": 9.75,
+    }]
 
 
 def test_pure_cloud_system_status_is_not_red_and_uses_selective_env(tmp_path: Path) -> None:

@@ -5,6 +5,10 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { LocalityBadge } from './LocalityBadge';
+import {
+  ASR_PROVIDER_CAPABILITIES,
+  comparableAsrProviderPayload,
+} from './asrProviderFields';
 
 export type AsrEditorTarget =
   | { mode: 'edit'; provider: Schemas['AsrProviderOut'] }
@@ -48,6 +52,7 @@ export function AsrProviderEditor({
   const initial = target.mode === 'edit' ? target.provider : null;
   const preset = target.mode === 'create' ? target.preset : null;
   const kind = initial?.kind ?? preset!.kind;
+  const capability = ASR_PROVIDER_CAPABILITIES[kind];
   const [name, setName] = useState(() =>
     initial ? initial.name : suggestAsrProfileName(preset!.id, existingNames),
   );
@@ -88,7 +93,7 @@ export function AsrProviderEditor({
       mode: kind === 'gemini-transcribe' ? mode : 'verbatim',
       base_url: kind === 'openai-audio-compat' ? baseUrl.trim() : null,
       api_key_env: apiKeyEnv.trim() || null,
-      locality: kind === 'gemini-transcribe' ? 'cloud' : locality || null,
+      locality: (capability.fixedLocality ?? locality) || null,
       supports_word_timestamps: supportsWordTimestamps,
       whole_audio: wholeAudio,
       max_upload_mb: Number(maxUploadMb),
@@ -100,36 +105,10 @@ export function AsrProviderEditor({
   };
 
   const originalSignature = initial
-    ? JSON.stringify({
-        model: initial.model,
-        auth_mode: initial.auth_mode,
-        project: initial.project,
-        location: initial.location,
-        mode: initial.mode,
-        base_url: initial.base_url,
-        api_key_env: initial.api_key_env,
-        locality: kind === 'gemini-transcribe' ? 'cloud' : initial.locality,
-        supports_word_timestamps: initial.supports_word_timestamps,
-        whole_audio: initial.whole_audio,
-        max_upload_mb: initial.max_upload_mb,
-        timeout_sec: initial.timeout_sec,
-      })
+    ? JSON.stringify(comparableAsrProviderPayload(initial))
     : null;
   const currentProvider = buildPayload(false);
-  const currentSignature = JSON.stringify({
-    model: currentProvider.model,
-    auth_mode: currentProvider.auth_mode,
-    project: currentProvider.project,
-    location: currentProvider.location,
-    mode: currentProvider.mode,
-    base_url: currentProvider.base_url,
-    api_key_env: currentProvider.api_key_env,
-    locality: currentProvider.locality,
-    supports_word_timestamps: currentProvider.supports_word_timestamps,
-    whole_audio: currentProvider.whole_audio,
-    max_upload_mb: currentProvider.max_upload_mb,
-    timeout_sec: currentProvider.timeout_sec,
-  });
+  const currentSignature = JSON.stringify(comparableAsrProviderPayload(currentProvider));
 
   const validate = (): boolean => {
     let error: string | null = null;
@@ -139,9 +118,9 @@ export function AsrProviderEditor({
       error = `設定檔名稱「${name.trim()}」已存在，請使用其他名稱`;
     } else if (!model.trim()) {
       error = '請輸入模型名稱';
-    } else if (kind === 'openai-audio-compat' && !baseUrl.trim()) {
+    } else if (capability.requiresBaseUrl && !baseUrl.trim()) {
       error = '請輸入 OpenAI 相容端點的 Base URL';
-    } else if (kind === 'gemini-transcribe' && authMode === 'vertex-ai' && !project.trim()) {
+    } else if (capability.requiresVertexProject && authMode === 'vertex-ai' && !project.trim()) {
       error = '使用 Vertex AI 時請輸入 GCP Project ID；若透過 ADC 認證，API 金鑰可留空';
     } else if (!Number.isFinite(Number(maxUploadMb)) || Number(maxUploadMb) <= 0) {
       error = '單檔分段上限必須是大於 0 的數值';
@@ -462,7 +441,7 @@ export function AsrProviderEditor({
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder={kind === 'gemini-transcribe' ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'}
+                placeholder={capability.apiKeyEnvPlaceholder}
                 value={apiKeyEnv}
                 onChange={(event) => setApiKeyEnv(event.target.value)}
                 className={monoFieldClass}

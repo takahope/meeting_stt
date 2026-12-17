@@ -120,6 +120,7 @@ class AsrPrompts:
     prompts: dict[str, str | None]
     terms: list[TermEntry] = field(default_factory=list)
     prompt_terms: list[str] = field(default_factory=list)
+    prompt_terms_by_engine: dict[str, list[str]] = field(default_factory=dict)
 
     # ── 序列化 ────────────────────────────────────────────────────────
 
@@ -137,6 +138,8 @@ class AsrPrompts:
             ],
             "prompt_terms": self.prompt_terms,
         }
+        if self.prompt_terms_by_engine:
+            obj["prompt_terms_by_engine"] = self.prompt_terms_by_engine
         return json.dumps(obj, ensure_ascii=False, indent=2)
 
     @classmethod
@@ -164,6 +167,10 @@ class AsrPrompts:
                 prompts=obj["prompts"],
                 terms=terms,
                 prompt_terms=list(obj.get("prompt_terms", [])),
+                prompt_terms_by_engine={
+                    str(name): list(terms)
+                    for name, terms in obj.get("prompt_terms_by_engine", {}).items()
+                },
             )
         except KeyError as exc:
             raise ValueError(f"asr_prompts.json 缺少必要欄位：{exc}") from exc
@@ -207,12 +214,14 @@ def build_pre_asr_prompts(
 
     # 非中文語境：保留本機引擎既有空提示詞契約，但雲端仍可使用該語言詞庫。
     if language != "zh":
+        query_languages = ("zh", "en") if language == "auto" else (language,)
         cloud_ranked = sorted(
             [
                 pair
+                for query_language in query_languages
                 for status in ("active", "candidate")
                 for pair in repo.list_terms_with_aliases(
-                    domain_tag=domain_tag, language=language, status=status
+                    domain_tag=domain_tag, language=query_language, status=status
                 )
             ],
             key=lambda ta: (-(ta[0].priority_weight * math.log(ta[0].hit_count + 2)), ta[0].id),
@@ -388,7 +397,13 @@ def to_engine_prompts(
     for name in engine_names or []:
         if name.startswith("asr:"):
             result[name] = EnginePrompt(
-                text=asr_prompts.prompts.get("openai-audio-compat"),
-                terms=list(asr_prompts.prompt_terms),
+                text=asr_prompts.prompts.get(
+                    name,
+                    asr_prompts.prompts.get("openai-audio-compat"),
+                ),
+                terms=list(asr_prompts.prompt_terms_by_engine.get(
+                    name,
+                    asr_prompts.prompt_terms,
+                )),
             )
     return result

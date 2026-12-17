@@ -7,6 +7,7 @@ import {
   type AsrEditorTarget,
 } from '../../components/settings/AsrProviderEditor';
 import { ConfigConflictAlert } from '../../components/settings/ConfigConflictAlert';
+import { toPutAsrProvider } from '../../components/settings/asrProviderFields';
 import { LocalityBadge } from '../../components/settings/LocalityBadge';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -26,25 +27,6 @@ const SELF_HOSTED_PRESET: Schemas['AsrPresetOut'] = {
   supports_word_timestamps: true,
   whole_audio: true,
 };
-
-function toPutProvider(provider: Schemas['AsrProviderOut']): Schemas['PutAsrProviderIn'] {
-  return {
-    name: provider.name,
-    kind: provider.kind,
-    model: provider.model,
-    auth_mode: provider.auth_mode,
-    project: provider.project ?? null,
-    location: provider.location ?? null,
-    mode: provider.mode,
-    base_url: provider.base_url ?? null,
-    api_key_env: provider.api_key_env ?? null,
-    locality: provider.locality ?? null,
-    supports_word_timestamps: provider.supports_word_timestamps,
-    whole_audio: provider.whole_audio,
-    max_upload_mb: provider.max_upload_mb,
-    timeout_sec: provider.timeout_sec,
-  };
-}
 
 export function AsrSettingsPage() {
   const queryClient = useQueryClient();
@@ -89,7 +71,7 @@ export function AsrSettingsPage() {
   });
 
   const handleSave = async (provider: Schemas['PutAsrProviderIn'], isNew: boolean) => {
-    const base = providers.map(toPutProvider);
+    const base = providers.map(toPutAsrProvider);
     const next = isNew
       ? [...base, provider]
       : base.map((item) => (item.name === provider.name ? provider : item));
@@ -104,7 +86,7 @@ export function AsrSettingsPage() {
   };
 
   const handleDelete = async (name: string) => {
-    const next = providers.filter((item) => item.name !== name).map(toPutProvider);
+    const next = providers.filter((item) => item.name !== name).map(toPutAsrProvider);
     try {
       await saveMutation.mutateAsync(next);
       setEditorTarget(null);

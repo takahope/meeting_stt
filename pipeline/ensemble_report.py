@@ -91,16 +91,25 @@ def build_ensemble_report(
 
     all_engines = sorted(set(list(engine_ok) + list(engine_fail) + list(raw_asr.engines)))
 
-    lines.append("| 引擎 | 成功段落 | 失敗段落 | 成功率 | 耗時（秒）|")
-    lines.append("|------|---------|---------|--------|-----------|")
+    lines.append("| 設定檔／規格 | 模型 | 位置 | 成功段落 | 失敗段落 | 成功率 | 耗時（秒）|")
+    lines.append("|-------------|------|------|---------|---------|--------|-----------|")
     for name in all_engines:
         ok = engine_ok.get(name, 0)
         fail = engine_fail.get(name, 0)
         total = ok + fail
         rate = f"{ok / total * 100:.1f}%" if total > 0 else "—"
         eng_info = raw_asr.engines.get(name)
+        spec = (eng_info.spec or name) if eng_info else name
+        model = eng_info.model if eng_info else "—"
+        locality = (
+            {"local": "本機", "cloud": "雲端"}.get(eng_info.locality or "", "—")
+            if eng_info and eng_info.locality
+            else ("雲端" if name.startswith("asr:") else "本機")
+        )
         seconds = f"{eng_info.seconds:.1f}" if eng_info and eng_info.seconds is not None else "—"
-        lines.append(f"| {name} | {ok} | {fail} | {rate} | {seconds} |")
+        lines.append(
+            f"| {spec} | {model} | {locality} | {ok} | {fail} | {rate} | {seconds} |"
+        )
     lines.append("")
 
     # ── 2. 各 Engine 被校正的字元比例 ────────────────────────────────────────

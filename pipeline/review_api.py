@@ -153,7 +153,7 @@ def create_app(
     _queued_job_ids: list[str] = []              # 佇列中等待的任務 ID（依 FIFO 順序）
     _summary_tasks: dict[str, _SummaryTaskState] = {}  # 單獨補產會議總結執行期狀態（以 job_id 為鍵）
     _queue_lock = threading.Lock()
-    _config_lock = threading.Lock()
+    _config_lock = threading.RLock()
 
     def _make_tracked_task(job_id_str: str, inner: Callable[[], None]) -> Callable[[], None]:
         """包裝任務以追蹤執行中的 job_id 與排隊順位。"""
@@ -450,6 +450,7 @@ def create_app(
     from fastapi.responses import FileResponse  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
     from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator  # noqa: PLC0415
+    from pydantic_core import PydanticUndefined  # noqa: PLC0415
 
     # ── 任務與詞庫請求／回應 Pydantic 模型（延遲定義以維持選填依賴安全）──
 
@@ -457,6 +458,15 @@ def create_app(
         """健康檢查回應模型。"""
 
         status: str = Field(..., description="服務健康狀態")
+
+    class JobAsrEngineOut(BaseModel):
+        """任務各 ASR 引擎的可比較中繼資料（不含音訊或憑證）。"""
+
+        name: str
+        spec: str
+        model: str
+        locality: Literal["local", "cloud"]
+        seconds: float
 
     class JobOut(BaseModel):
         """單筆任務摘要模型（已過濾敏感會議內容）。"""
@@ -478,6 +488,7 @@ def create_app(
         warnings: list[str] = Field(default_factory=list)
         result_summary: dict[str, Any] | None = None
         request_params: dict[str, Any] | None = None
+        asr_engines: list[JobAsrEngineOut] = Field(default_factory=list)
         # ticket 41 新增欄位
         title: str | None = None
         kind: str = "raw_asr"
@@ -3175,6 +3186,29 @@ def create_app(
 
         item = _with_live_job_fields(_sanitize_job(record))
         item["has_playable_audio"] = has_playable
+        item["asr_engines"] = []
+        raw_path = _resolve_job_raw_asr_path(record)
+        if raw_path is not None:
+            try:
+                from pipeline.raw_asr import read_raw_asr  # noqa: PLC0415
+
+                raw_data = read_raw_asr(raw_path)
+                item["asr_engines"] = [
+                    JobAsrEngineOut(
+                        name=name,
+                        spec=info.spec or name,
+                        model=info.model,
+                        locality=(
+                            info.locality
+                            or ("cloud" if name.startswith("asr:") else "local")
+                        ),
+                        seconds=info.seconds,
+                    )
+                    for name, info in raw_data.engines.items()
+                ]
+            except Exception:  # noqa: BLE001
+                # 舊任務缺檔或格式錯誤時，任務詳情維持既可用行為。
+                pass
         return JobOut(**item)
 
     # ── GET /api/v1/jobs/{id}/files/{kind} ────────────────────────────────
@@ -4382,38 +4416,8 @@ def create_app(
         supports_word_timestamps: bool = True
         whole_audio: bool = True
 
-    class AsrProviderOut(BaseModel):
-        """不含明文凭證的具名 ASR Provider 設定。"""
-
-        name: str
-        kind: Literal["gemini-transcribe", "openai-audio-compat"]
-        model: str
-        auth_mode: Literal["ai-studio", "vertex-ai"] = "ai-studio"
-        project: str | None = None
-        location: str | None = None
-        mode: Literal["verbatim", "smart"] = "verbatim"
-        base_url: str | None = None
-        api_key_env: str | None = None
-        locality: Literal["local", "cloud"] | None = None
-        effective_locality: Literal["local", "cloud"]
-        supports_word_timestamps: bool
-        whole_audio: bool
-        max_upload_mb: float
-        timeout_sec: float
-        has_api_key: bool
-        api_key_masked: str | None = None
-
-    class SettingsAsrResponse(BaseModel):
-        """GET／PUT ASR 設定回應。"""
-
-        privacy: str | None = None
-        builtins: list[BuiltinAsrEngineOut] = Field(default_factory=list)
-        providers: list[AsrProviderOut] = Field(default_factory=list)
-        presets: list[AsrPresetOut] = Field(default_factory=list)
-        config_path: str | None = None
-
-    class PutAsrProviderIn(BaseModel):
-        """可編輯 ASR Provider；api_key 省略保留、空字串刪除。"""
+    class AsrProviderEditableFields:
+        """API 輸入與輸出共用的可編輯 ASR Provider 欄位型別。"""
 
         name: str
         kind: Literal["gemini-transcribe", "openai-audio-compat"] = "openai-audio-compat"
@@ -4429,6 +4433,34 @@ def create_app(
         whole_audio: bool = True
         max_upload_mb: float = 24.0
         timeout_sec: float = 120.0
+
+    class AsrProviderOut(AsrProviderEditableFields, BaseModel):
+        """不含明文凭證的具名 ASR Provider 設定。"""
+
+        effective_locality: Literal["local", "cloud"]
+        has_api_key: bool
+        api_key_masked: str | None = None
+
+    # 輸出維持既有 required 契約；輸入欄位仍沿用共用型別中的草稿預設值。
+    for _required_asr_out_field in (
+        "kind", "model", "supports_word_timestamps", "whole_audio",
+        "max_upload_mb", "timeout_sec",
+    ):
+        AsrProviderOut.model_fields[_required_asr_out_field].default = PydanticUndefined
+    AsrProviderOut.model_rebuild(force=True)
+
+    class SettingsAsrResponse(BaseModel):
+        """GET／PUT ASR 設定回應。"""
+
+        privacy: str | None = None
+        builtins: list[BuiltinAsrEngineOut] = Field(default_factory=list)
+        providers: list[AsrProviderOut] = Field(default_factory=list)
+        presets: list[AsrPresetOut] = Field(default_factory=list)
+        config_path: str | None = None
+
+    class PutAsrProviderIn(AsrProviderEditableFields, BaseModel):
+        """可編輯 ASR Provider；api_key 省略保留、空字串刪除。"""
+
         api_key: str | None = None
 
         @field_validator("max_upload_mb", "timeout_sec", mode="before")
@@ -4582,6 +4614,27 @@ def create_app(
         except Exception as exc:
             tmp_p.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"設定檔寫入失敗：{exc}") from exc
+
+    def _restore_file_snapshot(
+        path: Path,
+        content: bytes | None,
+        mode: int | None,
+    ) -> None:
+        """以 atomic replace 還原完整檔案；原本不存在則移除本次新建檔。"""
+        if content is None:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(path.name + ".asr-rollback.tmp")
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+            if mode is not None:
+                os.chmod(tmp_path, mode)
+            os.replace(str(tmp_path), str(path))
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     def _atomic_config_write(
         update_fn: "Callable[[dict[str, Any]], dict[str, Any] | None]",
@@ -5038,24 +5091,51 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _update_asr(existing: dict[str, Any]) -> dict[str, Any]:
-            old_profiles = existing.get("asr_providers", {}) or {}
-            for removed in old_profiles:
-                if removed not in raw_profiles:
-                    delete_asr_api_key(removed, secrets_path=secrets_path)
             if raw_profiles:
                 existing["asr_providers"] = raw_profiles
             else:
                 existing.pop("asr_providers", None)
             return existing
 
-        _atomic_config_write(_update_asr)
-        for profile in body.providers:
-            if profile.api_key is None:
-                continue
-            if profile.api_key == "":
-                delete_asr_api_key(profile.name, secrets_path=secrets_path)
-            else:
-                write_asr_api_key(profile.name, profile.api_key, secrets_path=secrets_path)
+        # config.toml 與 secrets.toml 視為單一交易：任一寫入失敗即還原兩個完整快照。
+        from pipeline.llm.secrets import _get_secrets_path  # noqa: PLC0415
+
+        config_write_path = _effective_config_write_path()
+        effective_secrets_path = _get_secrets_path(secrets_path)
+        with _config_lock:
+            snapshots = {
+                path: (
+                    path.read_bytes() if path.is_file() else None,
+                    (path.stat().st_mode & 0o777) if path.is_file() else None,
+                )
+                for path in (config_write_path, effective_secrets_path)
+            }
+            try:
+                _atomic_config_write(_update_asr)
+                for removed in getattr(cfg, "asr_providers", {}):
+                    if removed not in raw_profiles:
+                        delete_asr_api_key(removed, secrets_path=secrets_path)
+                for profile in body.providers:
+                    if profile.api_key is None:
+                        continue
+                    if profile.api_key == "":
+                        delete_asr_api_key(profile.name, secrets_path=secrets_path)
+                    else:
+                        write_asr_api_key(profile.name, profile.api_key, secrets_path=secrets_path)
+            except Exception as exc:
+                rollback_errors: list[str] = []
+                for path in (effective_secrets_path, config_write_path):
+                    content, mode = snapshots[path]
+                    try:
+                        _restore_file_snapshot(path, content, mode)
+                    except Exception as rollback_exc:  # noqa: BLE001
+                        rollback_errors.append(f"{path.name}: {rollback_exc}")
+                if isinstance(exc, HTTPException) and not rollback_errors:
+                    raise
+                detail = f"ASR 設定寫入失敗：{exc}"
+                if rollback_errors:
+                    detail += "；還原失敗：" + "、".join(rollback_errors)
+                raise HTTPException(status_code=500, detail=detail) from exc
         _sys_status_cache[0] = None
         return _build_asr_settings_response()
 
