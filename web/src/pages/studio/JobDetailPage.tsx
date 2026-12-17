@@ -43,6 +43,7 @@ import {
 import { RerunJobModal, type RerunStageOption } from '../../components/jobs/RerunJobModal';
 import { useJobSpeakersVoiceprintsQuery } from '../../components/voiceprints/api';
 import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
+import { LocalityBadge } from '../../components/settings/LocalityBadge';
 import { clearReviewDraft } from '../../components/review/reviewUtils';
 import { Badge } from '../../components/ui/Badge';
 import { MarkdownContent } from '../../components/ui/MarkdownContent';
@@ -666,6 +667,45 @@ export function JobDetailPage() {
             </section>
           ) : null}
         </div>
+
+        {job.asr_engines && job.asr_engines.length > 0 ? (
+          <section className="shrink-0 rounded-md bg-surface border border-border overflow-hidden">
+            <div
+              role="region"
+              aria-label="轉錄引擎資訊"
+              tabIndex={0}
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-[-2px]"
+            >
+              <table className="w-full min-w-[640px] text-left text-ui-xs">
+                <caption className="px-4 py-2.5 text-left text-ui-sm font-semibold text-text-main border-b border-border">
+                  轉錄引擎資訊
+                </caption>
+                <thead className="bg-surface-elevated/40 text-text-muted">
+                  <tr>
+                    <th scope="col" className="px-4 py-2 font-medium">設定檔／規格</th>
+                    <th scope="col" className="px-4 py-2 font-medium">模型</th>
+                    <th scope="col" className="px-4 py-2 font-medium">位置</th>
+                    <th scope="col" className="px-4 py-2 font-medium text-right">轉錄耗時</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {job.asr_engines.map((engine) => (
+                    <tr key={engine.name}>
+                      <th scope="row" className="px-4 py-2.5 font-mono font-medium text-text-main">
+                        {engine.spec}
+                      </th>
+                      <td className="px-4 py-2.5 font-mono text-text-main">{engine.model}</td>
+                      <td className="px-4 py-2.5"><LocalityBadge locality={engine.locality} /></td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-text-main">
+                        {engine.seconds.toFixed(2)} 秒
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ) : null}
 
         {/* 下方工作區：左主區（產物預覽與下載）＋右可收合側欄（說話者與聲紋確認） */}
         <div className="flex-1 min-h-0 flex flex-col xl:flex-row gap-4 xl:overflow-hidden">

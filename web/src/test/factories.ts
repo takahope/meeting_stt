@@ -39,6 +39,7 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
       language: 'zh',
       domain: '資安',
     },
+    asr_engines: [],
     title: '資安週會',
     kind: 'recording',
     audio_duration_sec: 1200,

@@ -99,6 +99,8 @@ class RawEngineInfo:
     model: str
     runtime: str
     seconds: float
+    spec: str | None = None
+    locality: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +149,16 @@ def _segment_to_dict(seg: RawSegment) -> dict[str, Any]:
 
 
 def _engine_info_to_dict(info: RawEngineInfo) -> dict[str, Any]:
-    return {"model": info.model, "runtime": info.runtime, "seconds": info.seconds}
+    data: dict[str, Any] = {
+        "model": info.model,
+        "runtime": info.runtime,
+        "seconds": info.seconds,
+    }
+    if info.spec is not None:
+        data["spec"] = info.spec
+    if info.locality is not None:
+        data["locality"] = info.locality
+    return data
 
 
 def write_raw_asr(path: Path, raw_asr: RawAsr) -> None:
@@ -243,7 +254,19 @@ def _parse_engine_info(d: Any, name: str) -> RawEngineInfo:
     model = _require(d, "model", str, ctx)
     runtime = _require(d, "runtime", str, ctx)
     seconds = float(_require(d, "seconds", (int, float), ctx))
-    return RawEngineInfo(model=model, runtime=runtime, seconds=seconds)
+    spec = d.get("spec")
+    locality = d.get("locality")
+    if spec is not None and not isinstance(spec, str):
+        raise RawAsrValidationError(f"raw_asr.json {ctx}.spec 應為 str 或 null")
+    if locality not in (None, "local", "cloud"):
+        raise RawAsrValidationError(f"raw_asr.json {ctx}.locality 應為 local、cloud 或 null")
+    return RawEngineInfo(
+        model=model,
+        runtime=runtime,
+        seconds=seconds,
+        spec=spec,
+        locality=locality,
+    )
 
 
 def _is_chinese(language: str) -> bool:

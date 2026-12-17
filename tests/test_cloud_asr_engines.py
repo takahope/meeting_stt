@@ -241,3 +241,65 @@ def test_mixed_parallel_keeps_secrets_out_of_local_tasks_and_isolates_cloud_erro
     assert "super-secret-key" not in tasks[0]
     assert [r.text for r in results["cohere"]] == ["本地一", "本地二"]
     assert all(r.error is not None for r in results["asr:cloud"])
+
+
+def test_raw_engine_metadata_round_trip_preserves_profile_model_locality_and_time(tmp_path: Path) -> None:
+    from pipeline.raw_asr import RawAsr, RawEngineInfo, read_raw_asr, write_raw_asr
+
+    path = tmp_path / "raw_asr.json"
+    write_raw_asr(path, RawAsr(
+        recording="meeting.wav",
+        language="zh",
+        diarization_backend="none",
+        asr_prompts_ref={},
+        segments=[],
+        engines={
+            "asr:gemini-prod": RawEngineInfo(
+                spec="asr:gemini-prod",
+                model="gemini-transcribe-1",
+                runtime="google-genai",
+                locality="cloud",
+                seconds=12.345,
+            ),
+        },
+    ))
+
+    info = read_raw_asr(path).engines["asr:gemini-prod"]
+    assert info.spec == "asr:gemini-prod"
+    assert info.model == "gemini-transcribe-1"
+    assert info.locality == "cloud"
+    assert info.seconds == 12.345
+
+
+def test_transcription_records_cloud_profile_and_locality(tmp_path: Path) -> None:
+    from pipeline.diarization_backends import get_backend
+    from pipeline.raw_asr import read_raw_asr
+    from pipeline.transcription import run_transcription
+
+    audio = tmp_path / "meeting.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 1600)
+
+    engine = OpenAiAudioCompatEngine(
+        _profile(name="openai-prod"),
+        transport=httpx.MockTransport(lambda _request: httpx.Response(
+            200,
+            json={"text": "text", "words": [{"word": "text", "start": 0.0, "end": 0.05}]},
+        )),
+    )
+    output = run_transcription(
+        audio,
+        [engine],
+        get_backend("none"),
+        language="en",
+        output_dir=tmp_path / "out",
+    )
+
+    info = read_raw_asr(output).engines["asr:openai-prod"]
+    assert info.spec == "asr:openai-prod"
+    assert info.model == "test-model"
+    assert info.locality == "cloud"
+    assert info.seconds >= 0

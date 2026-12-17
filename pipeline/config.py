@@ -84,11 +84,11 @@ def validate_engine_languages(
     configured = asr_profiles or {}
     parsed: dict[str, str | None] = {}
     for eng_name, lang_val in raw.items():
-        is_cloud = (
+        is_configured_asr_profile = (
             eng_name.startswith("asr:")
             and eng_name[4:] in configured
         )
-        if eng_name not in KNOWN_ASR_ENGINES and not is_cloud:
+        if eng_name not in KNOWN_ASR_ENGINES and not is_configured_asr_profile:
             raise ValueError(
                 f"{prefix} 包含不支援的引擎：{eng_name!r}；目前支援 {allowed} 與已設定的 asr:<name>{suffix}"
             )

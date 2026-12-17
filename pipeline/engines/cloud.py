@@ -84,8 +84,23 @@ def _response_text_and_words(response: Any) -> tuple[str, list[WordToken] | None
     return text, words
 
 
-class GeminiTranscribeEngine:
-    """Google Gemini Transcribe 整場／逐段轉接器（支援替換 client）。"""
+def _collect_segment_results(
+    segments: list[SegmentAudio],
+    request_one: Any,
+) -> list[EngineResult]:
+    """逐段收集結果，把單段供應商錯誤留在對應段落。"""
+    results: list[EngineResult] = []
+    for segment in segments:
+        try:
+            text, words = request_one(Path(segment.wav_path))
+            results.append(EngineResult(segment.segment_id, text, words, None))
+        except Exception as exc:
+            results.append(EngineResult(segment.segment_id, None, None, str(exc)))
+    return results
+
+
+class _CloudAsrEngineBase:
+    """雲端引擎共用的設定檔能力與逐段錯誤隔離。"""
 
     run_in_process = True
     supports_biasing = True
@@ -99,6 +114,32 @@ class GeminiTranscribeEngine:
         self.supports_whole_audio = profile.whole_audio and profile.supports_word_timestamps
         self._injected_client = client
         self._client = client
+
+    def transcribe(
+        self,
+        segments: list[SegmentAudio],
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> list[EngineResult]:
+        return _collect_segment_results(
+            segments,
+            lambda audio_path: self._request(audio_path, prompt, language),
+        )
+
+    def _request(
+        self,
+        audio_path: Path,
+        prompt: EnginePrompt | None,
+        language: str | None,
+    ) -> tuple[str, list[WordToken] | None]:
+        raise NotImplementedError
+
+    def test_connection(self) -> str:
+        raise NotImplementedError
+
+
+class GeminiTranscribeEngine(_CloudAsrEngineBase):
+    """Google Gemini Transcribe 整場／逐段轉接器（支援替換 client）。"""
 
     def load(self) -> None:
         if self._client is not None:
@@ -127,7 +168,7 @@ class GeminiTranscribeEngine:
         audio_path: Path,
         prompt: EnginePrompt | None,
         language: str | None,
-    ) -> Any:
+    ) -> tuple[str, list[WordToken] | None]:
         self.load()
         assert self._client is not None
         uploaded = self._client.files.upload(file=str(audio_path))
@@ -156,7 +197,7 @@ class GeminiTranscribeEngine:
                 operation = self._client.operations.get(operation=operation)
             if getattr(operation, "error", None):
                 raise RuntimeError(f"Gemini Transcribe 轉錄失敗：{operation.error}")
-            return operation
+            return _response_text_and_words(operation)
         finally:
             name = getattr(uploaded, "name", None)
             if name:
@@ -172,65 +213,21 @@ class GeminiTranscribeEngine:
         prompt: EnginePrompt | None,
         language: str | None,
     ) -> list[EngineResult]:
-        _text, words = _response_text_and_words(
-            self._request(Path(audio_wav_path), prompt, language)
-        )
+        _text, words = self._request(Path(audio_wav_path), prompt, language)
         if words is None:
             return self.transcribe(segments, prompt, language)
         return project_whole_audio_words(segments, words)
 
-    def transcribe(
-        self,
-        segments: list[SegmentAudio],
-        prompt: EnginePrompt | None,
-        language: str | None,
-    ) -> list[EngineResult]:
-        results: list[EngineResult] = []
-        for segment in segments:
-            try:
-                text, words = _response_text_and_words(
-                    self._request(Path(segment.wav_path), prompt, language)
-                )
-                results.append(EngineResult(segment.segment_id, text, words, None))
-            except Exception as exc:
-                results.append(EngineResult(segment.segment_id, None, None, str(exc)))
-        return results
+    def test_connection(self) -> str:
+        self.load()
+        assert self._client is not None
+        listed = self._client.models.list(config={"page_size": 1})
+        first = next(iter(listed), None)
+        return str(getattr(first, "name", None) or self.profile.model)
 
 
-def test_asr_connection(profile: AsrProviderProfile) -> dict[str, str]:
-    """以最小的模型查詢驗證連線與憑證，不上傳會議音訊。"""
-    if profile.kind == "gemini-transcribe":
-        engine = GeminiTranscribeEngine(profile)
-        try:
-            engine.load()
-            assert engine._client is not None
-            listed = engine._client.models.list(config={"page_size": 1})
-            first = next(iter(listed), None)
-            summary = getattr(first, "name", None) or profile.model
-        finally:
-            engine.release()
-    else:
-        engine = OpenAiAudioCompatEngine(profile)
-        try:
-            engine.load()
-            assert engine._client is not None
-            headers = {"Authorization": f"Bearer {profile.api_key}"} if profile.api_key else {}
-            response = engine._client.get(profile.base_url.rstrip("/") + "/models", headers=headers)
-            if response.status_code >= 400:
-                raise RuntimeError(f"ASR 服務回應 HTTP {response.status_code}：{response.text[:300]}")
-            payload = response.json()
-            models = payload.get("data", []) if isinstance(payload, dict) else []
-            summary = next((item.get("id") for item in models if isinstance(item, dict) and item.get("id")), profile.model)
-        finally:
-            engine.release()
-    return {"message": "ASR 連線與憑證驗證成功", "summary": str(summary)}
-
-
-class OpenAiAudioCompatEngine:
+class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
     """OpenAI ``/audio/transcriptions`` multipart 相容轉接器。"""
-
-    run_in_process = True
-    supports_biasing = True
 
     def __init__(
         self,
@@ -239,15 +236,8 @@ class OpenAiAudioCompatEngine:
         transport: Any | None = None,
         client: Any | None = None,
     ) -> None:
-        self.profile = profile
-        self.name = f"asr:{profile.name}"
-        self._model_id = profile.model
-        self.supports_word_timestamps = profile.supports_word_timestamps
-        self.whole_audio = profile.whole_audio
-        self.supports_whole_audio = profile.whole_audio and profile.supports_word_timestamps
+        super().__init__(profile, client=client)
         self._transport = transport
-        self._injected_client = client
-        self._client = client
 
     def load(self) -> None:
         if self._client is not None:
@@ -352,17 +342,44 @@ class OpenAiAudioCompatEngine:
             return self.transcribe(segments, prompt, language)
         return project_whole_audio_words(segments, words)
 
-    def transcribe(
-        self,
-        segments: list[SegmentAudio],
-        prompt: EnginePrompt | None,
-        language: str | None,
-    ) -> list[EngineResult]:
-        results: list[EngineResult] = []
-        for segment in segments:
-            try:
-                text, words = self._request(Path(segment.wav_path), prompt, language)
-                results.append(EngineResult(segment.segment_id, text, words, None))
-            except Exception as exc:
-                results.append(EngineResult(segment.segment_id, None, None, str(exc)))
-        return results
+    def test_connection(self) -> str:
+        self.load()
+        assert self._client is not None
+        headers = {"Authorization": f"Bearer {self.profile.api_key}"} if self.profile.api_key else {}
+        response = self._client.get(
+            self.profile.base_url.rstrip("/") + "/models",
+            headers=headers,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"ASR 服務回應 HTTP {response.status_code}：{response.text[:300]}")
+        payload = response.json()
+        models = payload.get("data", []) if isinstance(payload, dict) else []
+        return str(next(
+            (item.get("id") for item in models if isinstance(item, dict) and item.get("id")),
+            self.profile.model,
+        ))
+
+
+_CLOUD_ENGINE_REGISTRY: dict[str, type[_CloudAsrEngineBase]] = {
+    "gemini-transcribe": GeminiTranscribeEngine,
+    "openai-audio-compat": OpenAiAudioCompatEngine,
+}
+
+
+def create_cloud_asr_engine(profile: AsrProviderProfile, **kwargs: Any) -> _CloudAsrEngineBase:
+    """依供應商能力登錄建立引擎，避免呼叫端重複分派 kind。"""
+    try:
+        engine_type = _CLOUD_ENGINE_REGISTRY[profile.kind]
+    except KeyError as exc:
+        raise ValueError(f"不支援的 ASR Provider 類型：{profile.kind}") from exc
+    return engine_type(profile, **kwargs)
+
+
+def test_asr_connection(profile: AsrProviderProfile) -> dict[str, str]:
+    """以最小的模型查詢驗證連線與憑證，不上傳會議音訊。"""
+    engine = create_cloud_asr_engine(profile)
+    try:
+        summary = engine.test_connection()
+    finally:
+        engine.release()
+    return {"message": "ASR 連線與憑證驗證成功", "summary": summary}

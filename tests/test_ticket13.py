@@ -146,6 +146,26 @@ class TestEnsembleReport:
         assert "cohere" in report
         assert "| 引擎 |" in report or "引擎" in report
 
+    def test_engine_table_shows_profile_model_locality_and_elapsed_time(self) -> None:
+        from pipeline.ensemble_report import build_ensemble_report
+
+        raw = _make_raw_asr(engines={
+            "asr:gemini-prod": RawEngineInfo(
+                spec="asr:gemini-prod",
+                model="gemini-transcribe-1",
+                runtime="google-genai",
+                locality="cloud",
+                seconds=8.25,
+            ),
+        })
+        report = build_ensemble_report(raw, None, None)
+
+        assert "設定檔／規格" in report
+        assert "模型" in report
+        assert "位置" in report
+        assert "| asr:gemini-prod | gemini-transcribe-1 | 雲端 |" in report
+        assert "| 8.2 |" in report or "| 8.3 |" in report
+
     def test_no_fusion_placeholder_message(self) -> None:
         """無融合時校正欄顯示跳過訊息。"""
         from pipeline.ensemble_report import build_ensemble_report

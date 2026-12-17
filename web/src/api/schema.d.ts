@@ -1784,6 +1784,25 @@ export interface components {
             speaker_label: string;
         };
         /**
+         * JobAsrEngineOut
+         * @description 任務各 ASR 引擎的可比較中繼資料（不含音訊或憑證）。
+         */
+        JobAsrEngineOut: {
+            /**
+             * Locality
+             * @enum {string}
+             */
+            locality: "local" | "cloud";
+            /** Model */
+            model: string;
+            /** Name */
+            name: string;
+            /** Seconds */
+            seconds: number;
+            /** Spec */
+            spec: string;
+        };
+        /**
          * JobEvalRequest
          * @description 任務正確稿唯讀評測請求模型。
          */
@@ -1874,6 +1893,8 @@ export interface components {
          * @description 單筆任務摘要模型（已過濾敏感會議內容）。
          */
         JobOut: {
+            /** Asr Engines */
+            asr_engines?: components["schemas"]["JobAsrEngineOut"][];
             /** Audio Duration Sec */
             audio_duration_sec?: number | null;
             /** Audio Uri */

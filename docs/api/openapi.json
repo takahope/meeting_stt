@@ -255,11 +255,11 @@
           "name",
           "kind",
           "model",
-          "effective_locality",
           "supports_word_timestamps",
           "whole_audio",
           "max_upload_mb",
           "timeout_sec",
+          "effective_locality",
           "has_api_key"
         ],
         "title": "AsrProviderOut",
@@ -1721,6 +1721,44 @@
         "title": "ImportJobSampleRequest",
         "type": "object"
       },
+      "JobAsrEngineOut": {
+        "description": "任務各 ASR 引擎的可比較中繼資料（不含音訊或憑證）。",
+        "properties": {
+          "locality": {
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "title": "Locality",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "seconds": {
+            "title": "Seconds",
+            "type": "number"
+          },
+          "spec": {
+            "title": "Spec",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "spec",
+          "model",
+          "locality",
+          "seconds"
+        ],
+        "title": "JobAsrEngineOut",
+        "type": "object"
+      },
       "JobEvalRequest": {
         "description": "任務正確稿唯讀評測請求模型。",
         "properties": {
@@ -1909,6 +1947,13 @@
       "JobOut": {
         "description": "單筆任務摘要模型（已過濾敏感會議內容）。",
         "properties": {
+          "asr_engines": {
+            "items": {
+              "$ref": "#/components/schemas/JobAsrEngineOut"
+            },
+            "title": "Asr Engines",
+            "type": "array"
+          },
           "audio_duration_sec": {
             "anyOf": [
               {

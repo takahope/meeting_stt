@@ -42,7 +42,7 @@ def get_engine(
         import os  # noqa: PLC0415
         from dataclasses import replace  # noqa: PLC0415
         from pipeline.config import load_config  # noqa: PLC0415
-        from pipeline.engines.cloud import GeminiTranscribeEngine, OpenAiAudioCompatEngine  # noqa: PLC0415
+        from pipeline.engines.cloud import create_cloud_asr_engine  # noqa: PLC0415
         from pipeline.llm.secrets import read_asr_api_key  # noqa: PLC0415
 
         profile_name = name[4:]
@@ -54,9 +54,7 @@ def get_engine(
         if not api_key:
             api_key = read_asr_api_key(profile_name, secrets_path=secrets_path)
         resolved = replace(profile, api_key=api_key)
-        if profile.kind == "gemini-transcribe":
-            return GeminiTranscribeEngine(resolved)
-        return OpenAiAudioCompatEngine(resolved)
+        return create_cloud_asr_engine(resolved)
 
     from pipeline.engines.mac import get_engine as _mac_get  # noqa: PLC0415
     return _mac_get(name, platform=platform)

@@ -1420,6 +1420,47 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       );
     });
 
+    it('顯示各轉錄引擎的設定檔、模型、位置與耗時', async () => {
+      server.use(
+        http.get('/api/v1/jobs/job-engine-info', () =>
+          HttpResponse.json(makeJob({
+            job_id: 'job-engine-info',
+            available_files: [],
+            asr_engines: [
+              {
+                name: 'asr:gemini-prod',
+                spec: 'asr:gemini-prod',
+                model: 'gemini-transcribe-1',
+                locality: 'cloud',
+                seconds: 9.75,
+              },
+              {
+                name: 'breeze',
+                spec: 'breeze',
+                model: 'breeze-asr-25',
+                locality: 'local',
+                seconds: 4.5,
+              },
+            ],
+          })),
+        ),
+        http.get('/api/v1/jobs/job-engine-info/segments', () =>
+          HttpResponse.json({ job_id: 'job-engine-info', segments: [] }),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/job-engine-info']);
+
+      const table = await screen.findByRole('table', { name: '轉錄引擎資訊' });
+      expect(within(table).getByText('asr:gemini-prod')).toBeInTheDocument();
+      expect(within(table).getByText('gemini-transcribe-1')).toBeInTheDocument();
+      expect(within(table).getByText('雲端')).toBeInTheDocument();
+      expect(within(table).getByText('9.75 秒')).toBeInTheDocument();
+      expect(within(table).getByText('breeze-asr-25')).toBeInTheDocument();
+      expect(within(table).getByText('本機')).toBeInTheDocument();
+      expect(within(table).getByText('4.50 秒')).toBeInTheDocument();
+    });
+
     it('進行中時每 2 秒（隱藏 10 秒）輪詢直到終止狀態並顯示進度與警告', async () => {
       vi.useFakeTimers();
       let hiddenFlag = false;
