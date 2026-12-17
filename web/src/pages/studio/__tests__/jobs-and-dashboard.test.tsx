@@ -12,6 +12,7 @@ import {
   makeJobSpeakerVoiceprint,
   makeJobSpeakerVoiceprints,
   makePipelineSettings,
+  makeSettingsAsr,
   makeSettingsLlm,
   makeSpeakerPreviewSegment,
   makeSystemStatus,
@@ -81,6 +82,19 @@ function makePendingTermsResponse(
         ],
       },
     ],
+    ...overrides,
+  };
+}
+
+function makeCloudAsr(
+  overrides: Partial<Schemas['AsrProviderOut']> = {},
+): Schemas['AsrProviderOut'] {
+  return {
+    name: 'gemini-t1', kind: 'gemini-transcribe', model: 'gemini-transcribe-1',
+    effective_locality: 'cloud', locality: null, supports_word_timestamps: true,
+    whole_audio: true, has_api_key: true, api_key_masked: 'key-…', api_key_env: null,
+    auth_mode: 'ai-studio', base_url: null, project: null, location: null,
+    max_upload_mb: 24, timeout_sec: 120, mode: 'verbatim',
     ...overrides,
   };
 }
@@ -1312,6 +1326,89 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByRole('heading', { name: '法務錄音' })).toBeInTheDocument();
       fetchSpy.mockRestore();
       expect(capturedDomain).toBe('法務');
+    });
+
+    it('錄音建單送出動態雲端 ASR、各引擎語言 JSON 與比例計時引擎', async () => {
+      const user = userEvent.setup();
+      let capturedFields: Record<string, string> = {};
+      const originalFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input) === '/api/v1/recordings' && init?.method === 'POST' && init.body instanceof FormData) {
+          for (const [key, value] of init.body.entries()) {
+            if (!(value instanceof File)) capturedFields[key] = String(value);
+          }
+        }
+        return originalFetch(input, init);
+      });
+      const openai = makeCloudAsr({
+        name: 'openai-w1', kind: 'openai-audio-compat', model: 'whisper-1',
+        supports_word_timestamps: false, base_url: 'https://api.openai.com/v1',
+      });
+      server.use(
+        http.get('/api/v1/settings/asr', () =>
+          HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [makeCloudAsr(), openai] })),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm({ privacy: 'allow-cloud' }))),
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(makePipelineSettings({ engines: ['cohere'], effective_engines: ['cohere'] })),
+        ),
+        http.post('/api/v1/recordings', () =>
+          HttpResponse.json({ job_id: 'job-cloud-asr', job_status: 'queued' }, { status: 202 }),
+        ),
+        http.get('/api/v1/jobs/job-cloud-asr', () =>
+          HttpResponse.json(makeJob({ job_id: 'job-cloud-asr', title: '雲端會議', available_files: [] })),
+        ),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+      await user.click(await screen.findByRole('checkbox', { name: '啟用 asr:gemini-t1 引擎' }));
+      await user.click(screen.getByRole('checkbox', { name: '啟用 cohere 引擎' }));
+      await user.selectOptions(screen.getByLabelText('asr:gemini-t1 覆寫'), 'auto');
+      await user.click(screen.getByRole('checkbox', { name: '啟用 asr:openai-w1 引擎' }));
+      await user.selectOptions(screen.getByLabelText('計時引擎'), 'asr:openai-w1');
+      expect(screen.getByText(/段落比例時間分配/)).toBeInTheDocument();
+      await user.upload(
+        screen.getByLabelText('選擇錄音檔或 raw_asr.json 檔案'),
+        new File(['audio'], 'cloud.m4a', { type: 'audio/mp4' }),
+      );
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
+      await screen.findByRole('heading', { name: '雲端會議' });
+      fetchSpy.mockRestore();
+      expect(capturedFields).toMatchObject({
+        engines: 'asr:gemini-t1,asr:openai-w1',
+        timing_engine: 'asr:openai-w1',
+        engine_languages: JSON.stringify({ 'asr:gemini-t1': 'auto' }),
+      });
+    });
+
+    it('單次僅限本機阻擋預設雲端 ASR 建單', async () => {
+      const user = userEvent.setup();
+      let postCount = 0;
+      server.use(
+        http.get('/api/v1/settings/asr', () =>
+          HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [makeCloudAsr()] })),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm({ privacy: 'allow-cloud' }))),
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(makePipelineSettings({
+            engines: ['asr:gemini-t1'], effective_engines: ['asr:gemini-t1'],
+            timing_engine: 'asr:gemini-t1', effective_timing_engine: 'asr:gemini-t1',
+          })),
+        ),
+        http.post('/api/v1/recordings', () => {
+          postCount += 1;
+          return HttpResponse.json({ job_id: 'blocked', job_status: 'queued' });
+        }),
+      );
+      renderAppAt(['/studio/jobs/new']);
+      await user.click(await screen.findByRole('checkbox', { name: '僅限本機' }));
+      await user.upload(
+        screen.getByLabelText('選擇錄音檔或 raw_asr.json 檔案'),
+        new File(['audio'], 'secret.m4a', { type: 'audio/mp4' }),
+      );
+      await user.click(screen.getByRole('button', { name: '建立並開始處理' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(/僅限本機.*asr:gemini-t1/);
+      expect(postCount).toBe(0);
     });
   });
 
@@ -2710,7 +2807,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByRole('heading', { name: '融合來源任務' })).toBeInTheDocument();
     });
 
-    it('前端即時驗證（未選引擎、計時引擎不在已選引擎內、Cohere 設為 auto、local-only 禁選雲端 LLM）顯示繁中錯誤並阻擋送出', async () => {
+    it('前端即時驗證（未選引擎、計時引擎自動連動、local-only 禁選雲端 LLM）顯示繁中錯誤並阻擋送出', async () => {
       const user = userEvent.setup();
       let postCount = 0;
 
@@ -2810,22 +2907,12 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await within(dialog).findByRole('alert')).toHaveTextContent('至少須啟用一個 ASR 引擎');
       expect(postCount).toBe(0);
 
-      // 2. 勾回 breeze，但計時引擎仍是 cohere → 顯示計時引擎不在已選引擎內錯誤
+      // 2. 勾回 breeze 時計時引擎自動連動，不再允許送出不在已選清單的 cohere
       await user.click(within(dialog).getByRole('checkbox', { name: '啟用 breeze 引擎' }));
-      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
-      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-        '計時引擎（cohere）必須包含在已啟用的 ASR 引擎內',
-      );
-      expect(postCount).toBe(0);
+      await waitFor(() => expect(within(dialog).getByLabelText('計時引擎')).toHaveValue('breeze'));
+      expect(within(dialog).queryByLabelText('cohere 語言覆寫')).not.toBeInTheDocument();
 
-      // 3. 切回 timing_engine=breeze，但原參數帶有 cohere: 'auto' → 顯示 Cohere 不支援自動偵測
-      await user.selectOptions(within(dialog).getByLabelText('計時引擎'), 'breeze');
-      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
-      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Cohere 不支援自動偵測');
-      expect(postCount).toBe(0);
-
-      // 4. 改回 cohere 覆寫為跟隨全域（''），勾選 local_only 但融合校正 LLM 仍指向雲端 cloud_gpt → 阻擋並顯示繁中錯誤
-      await user.selectOptions(within(dialog).getByLabelText('cohere 語言覆寫'), '');
+      // 3. 勾選 local_only 但融合校正 LLM 仍指向雲端 cloud_gpt → 阻擋並顯示繁中錯誤
       await user.click(within(dialog).getByRole('checkbox', { name: '僅限本機' }));
       await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
       expect(await within(dialog).findByRole('alert')).toHaveTextContent(
@@ -3152,7 +3239,6 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         engine_languages: {
           cohere: null,
           breeze: 'en',
-          qwen3: null,
         },
       });
 
@@ -3162,6 +3248,42 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         '/studio/jobs/job-audio-src',
       );
       expect(within(infoSection).getByText('從錄音重跑')).toBeInTheDocument();
+    });
+
+    it('從錄音重跑支援雲端語言覆寫，並於單次僅限本機阻擋雲端 ASR', async () => {
+      const user = userEvent.setup();
+      let postCount = 0;
+      server.use(
+        http.get('/api/v1/settings/asr', () =>
+          HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [makeCloudAsr()] })),
+        ),
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm({ privacy: 'allow-cloud' }))),
+        http.get('/api/v1/jobs/job-audio-src', () =>
+          HttpResponse.json(makeJob({
+            job_id: 'job-audio-src', kind: 'recording', has_audio: true,
+            available_files: ['raw_asr'],
+            request_params: { engines: ['cohere'], timing_engine: 'cohere', local_only: false },
+          })),
+        ),
+        http.get('/api/v1/jobs/job-audio-src/segments', () =>
+          HttpResponse.json({ job_id: 'job-audio-src', segments: [] }),
+        ),
+        http.post('/api/v1/jobs/job-audio-src/rerun', () => {
+          postCount += 1;
+          return HttpResponse.json({ job_id: 'blocked', job_status: 'queued' });
+        }),
+      );
+      renderAppAt(['/studio/jobs/job-audio-src']);
+      await user.click(await screen.findByRole('button', { name: '重新執行…' }));
+      const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
+      await user.click(await within(dialog).findByRole('checkbox', { name: '啟用 asr:gemini-t1 引擎' }));
+      await user.click(within(dialog).getByRole('checkbox', { name: '啟用 cohere 引擎' }));
+      await user.selectOptions(within(dialog).getByLabelText('asr:gemini-t1 語言覆寫'), 'auto');
+      expect(within(dialog).getByLabelText('計時引擎')).toHaveValue('asr:gemini-t1');
+      await user.click(within(dialog).getByRole('checkbox', { name: '僅限本機' }));
+      await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/僅限本機.*asr:gemini-t1/);
+      expect(postCount).toBe(0);
     });
 
     it('匯入的 raw_asr 任務（僅 result_summary.engines 有記錄）在沿用轉錄摘要列顯示原使用引擎而非未記錄', async () => {

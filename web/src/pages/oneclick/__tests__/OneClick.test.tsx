@@ -8,6 +8,7 @@ import {
   makeGlossaryDomainsResponse,
   makeJob,
   makePipelineSettings,
+  makeSettingsAsr,
   makeSettingsLlm,
   makeSystemStatus,
 } from '../../../test/factories';
@@ -101,6 +102,90 @@ describe('Ticket 45 一鍵層前端', () => {
     const fileInput = screen.getByLabelText('選擇錄音檔案') as HTMLInputElement;
     expect(fileInput).toBeDisabled();
     expect(dropzone).toHaveAttribute('data-disabled', 'true');
+  });
+
+  it('快速選擇雲端 ASR 時安全顯示傳輸提示並送出引擎語言設定', async () => {
+    const user = userEvent.setup();
+    mockNotification('denied');
+    let capturedFields: Record<string, string> = {};
+    const cloud: Schemas['AsrProviderOut'] = {
+      name: 'gemini-t1', kind: 'gemini-transcribe', model: 'gemini-transcribe-1',
+      effective_locality: 'cloud', locality: null, supports_word_timestamps: true,
+      whole_audio: true, has_api_key: true, api_key_masked: 'key-…', api_key_env: null,
+      auth_mode: 'ai-studio', base_url: null, project: null, location: null,
+      max_upload_mb: 24, timeout_sec: 120, mode: 'verbatim',
+    };
+    const originalFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === '/api/v1/recordings' && init?.method === 'POST' && init.body instanceof FormData) {
+        for (const [key, value] of init.body.entries()) {
+          if (!(value instanceof File)) capturedFields[key] = String(value);
+        }
+      }
+      return originalFetch(input, init);
+    });
+    server.use(
+      http.get('/api/v1/settings/asr', () =>
+        HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [cloud] })),
+      ),
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(makePipelineSettings({ engines: ['cohere'], effective_engines: ['cohere'] })),
+      ),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () =>
+        HttpResponse.json({ job_id: 'job-cloud-oneclick', job_status: 'queued' }, { status: 202 }),
+      ),
+      http.get('/api/v1/jobs/job-cloud-oneclick', () =>
+        HttpResponse.json(makeJob({ job_id: 'job-cloud-oneclick', available_files: [] })),
+      ),
+    );
+    renderAppAt(['/']);
+    await user.click(await screen.findByRole('checkbox', { name: '啟用 asr:gemini-t1 引擎' }));
+    await user.click(screen.getByRole('checkbox', { name: '啟用 cohere 引擎' }));
+    await user.selectOptions(screen.getByLabelText('asr:gemini-t1 覆寫'), 'auto');
+    expect(screen.getByText(/雲端 ASR.*音訊/)).toBeInTheDocument();
+    expect(screen.queryByText(/全程本機運算不外傳/)).not.toBeInTheDocument();
+    await user.upload(screen.getByLabelText('選擇錄音檔案'), new File(['a'], 'cloud.m4a'));
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    await waitFor(() => expect(capturedFields.engines).toBe('asr:gemini-t1'));
+    expect(capturedFields).toMatchObject({
+      timing_engine: 'asr:gemini-t1',
+      engine_languages: JSON.stringify({ 'asr:gemini-t1': 'auto' }),
+    });
+  });
+
+  it('單次僅限本機阻擋雲端 ASR 預設的一鍵建單', async () => {
+    const user = userEvent.setup();
+    let postCount = 0;
+    const cloud: Schemas['AsrProviderOut'] = {
+      name: 'gemini-t1', kind: 'gemini-transcribe', model: 'gemini-transcribe-1',
+      effective_locality: 'cloud', locality: null, supports_word_timestamps: true,
+      whole_audio: true, has_api_key: true, api_key_masked: 'key-…', api_key_env: null,
+      auth_mode: 'ai-studio', base_url: null, project: null, location: null,
+      max_upload_mb: 24, timeout_sec: 120, mode: 'verbatim',
+    };
+    server.use(
+      http.get('/api/v1/settings/asr', () =>
+        HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [cloud] })),
+      ),
+      http.get('/api/v1/settings/pipeline', () =>
+        HttpResponse.json(makePipelineSettings({
+          engines: ['asr:gemini-t1'], effective_engines: ['asr:gemini-t1'],
+          timing_engine: 'asr:gemini-t1', effective_timing_engine: 'asr:gemini-t1',
+        })),
+      ),
+      http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
+      http.post('/api/v1/recordings', () => {
+        postCount += 1;
+        return HttpResponse.json({ job_id: 'blocked', job_status: 'queued' });
+      }),
+    );
+    renderAppAt(['/']);
+    await user.click(await screen.findByRole('checkbox', { name: '僅限本機' }));
+    await user.upload(screen.getByLabelText('選擇錄音檔案'), new File(['a'], 'secret.m4a'));
+    await user.click(screen.getByRole('button', { name: '開始處理' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/僅限本機.*asr:gemini-t1/);
+    expect(postCount).toBe(0);
   });
 
   it('首頁支援多檔拖放與選檔、預設去副檔名標題、移除單檔、首次請求 Notification 權限並防連點送出', async () => {
