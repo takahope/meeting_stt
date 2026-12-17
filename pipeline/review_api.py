@@ -63,9 +63,6 @@ def _default_jobs_base() -> Path:
     return Path.home() / ".local" / "share" / "meeting-stt" / "jobs"
 
 
-_VALID_MAC_ENGINES = frozenset({"cohere", "breeze", "qwen3"})
-
-
 @dataclass
 class _SummaryTaskState:
     """單獨補產會議總結執行期狀態。"""
@@ -110,7 +107,8 @@ def create_app(
     secrets_path: Path | None = None,
     llama_manager: Any | None = None,
     transcribe_fn: Callable[..., Path] | None = None,
-    mac_env_check_fn: Callable[[], "tuple[bool, list[str]]"] | None = None,
+    mac_env_check_fn: Callable[..., "tuple[bool, list[str]]"] | None = None,
+    asr_test_fn: Callable[..., Any] | None = None,
     ffprobe_fn: "Callable[[Path], float | None] | None" = None,
     status_clock: "Callable[[], float] | None" = None,
     voiceprints_db_url: str | None = None,
@@ -198,12 +196,30 @@ def create_app(
             file=sys.stderr,
         )
 
-    def _effective_mac_env_check() -> "tuple[bool, list[str]]":
+    def _effective_mac_env_check(
+        engines: list[str] | None = None,
+        diarization: str | None = None,
+    ) -> "tuple[bool, list[str]]":
+        """依實際本機選擇檢查環境，同時保留舊有零參數注入介面。"""
         if mac_env_check_fn is not None:
+            import inspect  # noqa: PLC0415
+            try:
+                signature = inspect.signature(mac_env_check_fn)
+                accepts_selection = any(
+                    parameter.kind == inspect.Parameter.VAR_KEYWORD
+                    for parameter in signature.parameters.values()
+                ) or (
+                    "engines" in signature.parameters
+                    and "diarization" in signature.parameters
+                )
+            except (TypeError, ValueError):
+                accepts_selection = False
+            if accepts_selection:
+                return mac_env_check_fn(engines=engines, diarization=diarization)
             return mac_env_check_fn()
         if e2e_fake_raw_asr_path is not None:
             return True, []
-        return _default_mac_env_check()
+        return _default_mac_env_check(engines, diarization)
 
     def _e2e_fake_transcribe(
         *,
@@ -1684,12 +1700,7 @@ def create_app(
             orig_audio_path_str = original.get("audio_path")
             if not orig_audio_path_str or not Path(orig_audio_path_str).is_file():
                 raise HTTPException(status_code=409, detail="原任務的音訊檔不存在（已刪除），無法重跑")
-            env_ok, env_missing = _effective_mac_env_check()
-            if not env_ok:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
-                )
+            # 環境檢查延後到最終 engines／diarization 覆寫皆解析完成後執行。
         else:
             orig_raw_asr_path = _resolve_job_raw_asr_path(original)
             if orig_raw_asr_path is None:
@@ -1819,6 +1830,7 @@ def create_app(
                     body.engine_languages,
                     allow_none_values=True,
                     prefix="engine_languages",
+                    asr_profiles=getattr(cfg, "asr_providers", {}),
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1925,6 +1937,15 @@ def create_app(
         else:
             language = default_lang
         rerun_language: str = language or "zh"
+
+        if new_kind == "recording":
+            _validate_asr_engines_and_privacy(cfg, rerun_engines, privacy=privacy)
+            env_ok, env_missing = _effective_mac_env_check(rerun_engines, rerun_diarization)
+            if not env_ok:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
+                )
 
         if "speakers" in fields_set and body is not None:
             speakers: str | None = (body.speakers.strip() or None) if body.speakers is not None else None
@@ -2267,24 +2288,26 @@ def create_app(
         return cleaned
 
     def _validate_mac_engines(raw_items: Any) -> list[str]:
-        """解析、去重並驗證 macOS ASR 引擎清單；空值或未知引擎時拋出 400 HTTPException。"""
-        cleaned: list[str] = []
-        for item in raw_items:
-            name = str(item).strip()
-            if name and name not in cleaned:
-                cleaned.append(name)
-        if not cleaned:
-            raise HTTPException(
-                status_code=400,
-                detail="engines 不可為空，請至少指定一個合法引擎（cohere、breeze、qwen3）",
-            )
-        unknown = [e for e in cleaned if e not in _VALID_MAC_ENGINES]
-        if unknown:
-            raise HTTPException(
-                status_code=400,
-                detail=f"不支援的 ASR 引擎：{', '.join(unknown)}；合法引擎：cohere、breeze、qwen3",
-            )
-        return cleaned
+        """解析、去重並驗證本機與已設定 ``asr:<name>`` 引擎清單。"""
+        from pipeline.asr_settings import validate_asr_engines  # noqa: PLC0415
+        try:
+            return validate_asr_engines(raw_items, getattr(_resolve_config(), "asr_providers", {}))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _validate_asr_engines_and_privacy(
+        cfg: Any,
+        engines: list[str],
+        *,
+        privacy: str,
+    ) -> None:
+        """對最終有效引擎組合執行共用存在性檢查與 ASR 隱私守門。"""
+        from pipeline.asr_settings import validate_asr_engines, validate_asr_privacy  # noqa: PLC0415
+        try:
+            validate_asr_engines(engines, getattr(cfg, "asr_providers", {}))
+            validate_asr_privacy(engines, getattr(cfg, "asr_providers", {}), privacy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     def _validate_llm_specs_and_privacy(
         cfg: Any,
@@ -2344,6 +2367,9 @@ def create_app(
         timing_engine: str | None = Form(
             None, description="計時引擎覆寫（須在本次啟用的 engines 內）"
         ),
+        engine_languages: str | None = Form(
+            None, description="各引擎語言覆寫的 JSON 物件（含 asr:<name> 鍵）"
+        ),
         engine_concurrency: int | None = Form(
             None, description="ASR 引擎並行數覆寫（正整數）"
         ),
@@ -2364,14 +2390,6 @@ def create_app(
             ``{job_id, job_status: "queued"}``
         """
         from pipeline.audio import SUPPORTED_EXTENSIONS  # noqa: PLC0415
-
-        # ── macOS / mac extras 環境檢查（同步 503，不留任何副作用）────────
-        env_ok, env_missing = _effective_mac_env_check()
-        if not env_ok:
-            raise HTTPException(
-                status_code=503,
-                detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
-            )
 
         # ── 副檔名驗證（同步 400）─────────────────────────────────────────
         filename = audio.filename or ""
@@ -2434,6 +2452,22 @@ def create_app(
         effective_engine_languages: dict[str, str] | None = (
             dict(_pl.engine_languages) if _pl and _pl.engine_languages else None
         )
+        if engine_languages is not None and engine_languages.strip():
+            from pipeline.config import validate_engine_languages  # noqa: PLC0415
+            try:
+                raw_form_languages = json.loads(engine_languages)
+                validated_form_languages = validate_engine_languages(
+                    raw_form_languages,
+                    allow_none_values=True,
+                    prefix="engine_languages",
+                    asr_profiles=getattr(cfg, "asr_providers", {}),
+                )
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"engine_languages 格式無效：{exc}") from exc
+            effective_engine_languages = {
+                key: value for key, value in (validated_form_languages or {}).items()
+                if value is not None
+            } or None
 
         dom = (domain_override or "").strip() or _effective_domain(cfg)
         created_by: str = _resolve_actor(x_meeting_user, cfg)
@@ -2471,6 +2505,13 @@ def create_app(
             correction_llm=effective_correction_llm,
             summary_llm=effective_summary_llm,
         )
+        _validate_asr_engines_and_privacy(cfg, effective_engines, privacy=privacy)
+        env_ok, env_missing = _effective_mac_env_check(effective_engines, effective_diarization)
+        if not env_ok:
+            raise HTTPException(
+                status_code=503,
+                detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
+            )
 
         # ── 磁碟空間檢查（同步 507）───────────────────────────────────────
         base_jobs_dir = _effective_jobs_base()
@@ -4318,6 +4359,106 @@ def create_app(
         locality: str = "local"
         error: str | None = None
 
+    class BuiltinAsrEngineOut(BaseModel):
+        """內建本機 ASR 引擎能力中繼資料。"""
+
+        name: str
+        effective_locality: Literal["local"] = "local"
+        supports_biasing: bool
+        supports_word_timestamps: bool = True
+        supports_auto_language: bool
+
+    class AsrPresetOut(BaseModel):
+        """建議的 ASR Provider 初始範本。"""
+
+        id: str
+        label: str
+        kind: Literal["gemini-transcribe", "openai-audio-compat"]
+        model: str
+        auth_mode: Literal["ai-studio", "vertex-ai"] = "ai-studio"
+        base_url: str | None = None
+        project: str | None = None
+        location: str | None = None
+        supports_word_timestamps: bool = True
+        whole_audio: bool = True
+
+    class AsrProviderOut(BaseModel):
+        """不含明文凭證的具名 ASR Provider 設定。"""
+
+        name: str
+        kind: Literal["gemini-transcribe", "openai-audio-compat"]
+        model: str
+        auth_mode: Literal["ai-studio", "vertex-ai"] = "ai-studio"
+        project: str | None = None
+        location: str | None = None
+        mode: Literal["verbatim", "smart"] = "verbatim"
+        base_url: str | None = None
+        api_key_env: str | None = None
+        locality: Literal["local", "cloud"] | None = None
+        effective_locality: Literal["local", "cloud"]
+        supports_word_timestamps: bool
+        whole_audio: bool
+        max_upload_mb: float
+        timeout_sec: float
+        has_api_key: bool
+        api_key_masked: str | None = None
+
+    class SettingsAsrResponse(BaseModel):
+        """GET／PUT ASR 設定回應。"""
+
+        privacy: str | None = None
+        builtins: list[BuiltinAsrEngineOut] = Field(default_factory=list)
+        providers: list[AsrProviderOut] = Field(default_factory=list)
+        presets: list[AsrPresetOut] = Field(default_factory=list)
+        config_path: str | None = None
+
+    class PutAsrProviderIn(BaseModel):
+        """可編輯 ASR Provider；api_key 省略保留、空字串刪除。"""
+
+        name: str
+        kind: Literal["gemini-transcribe", "openai-audio-compat"] = "openai-audio-compat"
+        model: str = ""
+        auth_mode: Literal["ai-studio", "vertex-ai"] = "ai-studio"
+        project: str | None = None
+        location: str | None = None
+        mode: Literal["verbatim", "smart"] = "verbatim"
+        base_url: str | None = None
+        api_key_env: str | None = None
+        locality: Literal["local", "cloud"] | None = None
+        supports_word_timestamps: bool = True
+        whole_audio: bool = True
+        max_upload_mb: float = 24.0
+        timeout_sec: float = 120.0
+        api_key: str | None = None
+
+        @field_validator("max_upload_mb", "timeout_sec", mode="before")
+        @classmethod
+        def _reject_boolean_numbers(cls, value: Any) -> Any:
+            if isinstance(value, bool):
+                raise ValueError("max_upload_mb 與 timeout_sec 須為大於 0 的數值，不可為布林值")
+            return value
+
+    class PutSettingsAsrRequest(BaseModel):
+        """全量覆寫具名 ASR Provider 清單。"""
+
+        providers: list[PutAsrProviderIn] = Field(default_factory=list)
+
+    class TestAsrConnectionRequest(PutAsrProviderIn):
+        """已存設定設定檔（僅 name）或完整 ASR 草稿的測試請求。"""
+
+        name: str
+        model: str = ""
+
+    class TestAsrConnectionResponse(BaseModel):
+        """ASR 模型與憑證探測結果。"""
+
+        ok: bool
+        latency_ms: float = 0.0
+        message: str = ""
+        summary: str | None = None
+        locality: Literal["local", "cloud"] | None = None
+        error: str | None = None
+
     # ── 設定 API 輔助函式 ─────────────────────────────────────────────────────
 
     _SETTINGS_PRESETS: list[dict[str, str]] = [
@@ -4572,7 +4713,6 @@ def create_app(
         cfg = _resolve_config()
         pl = getattr(cfg, "pipeline", None)
         from pipeline.config import (  # noqa: PLC0415
-            KNOWN_ASR_ENGINES,
             PipelineSettings as _PS,
             VoiceprintSettings as _VPS,
             resolve_engine_language,
@@ -4585,8 +4725,9 @@ def create_app(
             vp = _VPS()
 
         effective_lang = pl.language or "zh"
+        effective_engines = pl.engines or ["cohere", "breeze", "qwen3"]
         eff_engine_langs: dict[str, str] = {}
-        for eng_name in KNOWN_ASR_ENGINES:
+        for eng_name in effective_engines:
             resolved = resolve_engine_language(eng_name, effective_lang, pl.engine_languages) or "zh"
             if eng_name == "cohere":
                 resolved = normalize_language_hint(resolved) or "zh"
@@ -4609,8 +4750,8 @@ def create_app(
             engine_languages=pl.engine_languages,
             voiceprint_enabled=raw_vp_enabled,
             # effective（套用 [pipeline] 後的展開值）
-            effective_engines=pl.engines or ["cohere", "breeze", "qwen3"],
-            effective_timing_engine=pl.timing_engine or "cohere",
+            effective_engines=effective_engines,
+            effective_timing_engine=(pl.timing_engine or "cohere") if (pl.timing_engine or "cohere") in effective_engines else effective_engines[0],
             effective_diarization=pl.diarization or "nemotron3",
             effective_engine_concurrency=pl.engine_concurrency or 3,
             effective_language=effective_lang,
@@ -4652,6 +4793,25 @@ def create_app(
         cfg = _resolve_config()
         new_profiles = getattr(cfg, "providers", {})
         effective_privacy = getattr(cfg, "privacy", None) or "allow-cloud"
+        if body.engines is not None:
+            _validate_mac_engines(body.engines)
+        pl_now = getattr(cfg, "pipeline", None)
+        resolved_engines = (
+            body.engines if "engines" in body.model_fields_set and body.engines is not None
+            else list(getattr(pl_now, "engines", None) or ["cohere", "breeze", "qwen3"])
+        )
+        _validate_asr_engines_and_privacy(cfg, resolved_engines, privacy=effective_privacy)
+        configured_timing = getattr(pl_now, "timing_engine", None)
+        if "timing_engine" in body.model_fields_set and body.timing_engine:
+            resolved_timing = body.timing_engine
+        else:
+            fallback_timing = configured_timing or "cohere"
+            resolved_timing = fallback_timing if fallback_timing in resolved_engines else resolved_engines[0]
+        if resolved_timing not in resolved_engines:
+            raise HTTPException(
+                status_code=400,
+                detail=f"pipeline.timing_engine（{resolved_timing!r}）必須在 engines（{', '.join(resolved_engines)}）內",
+            )
 
         for field_label, spec in [
             ("pipeline.correction_llm", body.correction_llm),
@@ -4689,6 +4849,7 @@ def create_app(
             validated_engine_languages = validate_engine_languages(
                 body.engine_languages,
                 allow_none_values=True,
+                asr_profiles=getattr(cfg, "asr_providers", {}),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4761,6 +4922,200 @@ def create_app(
         _atomic_config_write(_update)
         _sys_status_cache[0] = None
         return _build_pipeline_settings_response()
+
+    # ── ASR 引擎設定（Ticket 71）─────────────────────────────────────────
+
+    _ASR_PRESETS = [
+        AsrPresetOut(id="gemini-ai-studio", label="Google AI Studio", kind="gemini-transcribe", model="gemini-transcribe-1"),
+        AsrPresetOut(id="gemini-vertex", label="Google Vertex AI", kind="gemini-transcribe", model="gemini-transcribe-1", auth_mode="vertex-ai", location="global"),
+        AsrPresetOut(id="openai-whisper", label="OpenAI Whisper", kind="openai-audio-compat", model="whisper-1", base_url="https://api.openai.com/v1"),
+        AsrPresetOut(id="openai-gpt4o", label="OpenAI GPT-4o Transcribe", kind="openai-audio-compat", model="gpt-4o-transcribe", base_url="https://api.openai.com/v1"),
+        AsrPresetOut(id="groq-whisper", label="Groq Whisper", kind="openai-audio-compat", model="whisper-large-v3-turbo", base_url="https://api.groq.com/openai/v1"),
+    ]
+    _ASR_BUILTINS = [
+        BuiltinAsrEngineOut(name="cohere", supports_biasing=False, supports_auto_language=False),
+        BuiltinAsrEngineOut(name="breeze", supports_biasing=True, supports_auto_language=True),
+        BuiltinAsrEngineOut(name="qwen3", supports_biasing=True, supports_auto_language=True),
+    ]
+
+    def _asr_profile_values(profile: PutAsrProviderIn) -> dict[str, Any]:
+        values = profile.model_dump(exclude={"api_key"}, exclude_none=True)
+        values.pop("name", None)
+        return values
+
+    def _asr_api_key(profile_name: str, profile: Any) -> str | None:
+        from pipeline.llm.secrets import read_asr_api_key  # noqa: PLC0415
+        if profile.api_key_env:
+            value = os.environ.get(profile.api_key_env) or None
+            if value:
+                return value
+        return read_asr_api_key(profile_name, secrets_path=secrets_path)
+
+    def _asr_provider_out(name: str, profile: Any) -> AsrProviderOut:
+        from pipeline.llm.secrets import mask_api_key  # noqa: PLC0415
+        key = _asr_api_key(name, profile)
+        return AsrProviderOut(
+            name=name,
+            kind=profile.kind,
+            model=profile.model,
+            auth_mode=profile.auth_mode,
+            project=profile.project,
+            location=profile.location,
+            mode=profile.mode,
+            base_url=profile.base_url or None,
+            api_key_env=profile.api_key_env,
+            locality=profile.locality,
+            effective_locality=profile.effective_locality,
+            supports_word_timestamps=profile.supports_word_timestamps,
+            whole_audio=profile.whole_audio,
+            max_upload_mb=profile.max_upload_mb,
+            timeout_sec=profile.timeout_sec,
+            has_api_key=bool(key),
+            api_key_masked=mask_api_key(key) if key else None,
+        )
+
+    def _build_asr_settings_response() -> SettingsAsrResponse:
+        cfg = _resolve_config()
+        return SettingsAsrResponse(
+            privacy=getattr(cfg, "privacy", None),
+            builtins=_ASR_BUILTINS,
+            providers=[
+                _asr_provider_out(name, profile)
+                for name, profile in getattr(cfg, "asr_providers", {}).items()
+            ],
+            presets=_ASR_PRESETS,
+            config_path=str(_effective_config_write_path()),
+        )
+
+    @app.get("/api/v1/settings/asr", response_model=SettingsAsrResponse)
+    def get_settings_asr(_auth: None = Depends(_check_auth)) -> SettingsAsrResponse:
+        """回傳本機引擎、ASR Provider 範本與遮罩後的設定；永不回傳明文金鑰。"""
+        return _build_asr_settings_response()
+
+    @app.put("/api/v1/settings/asr", response_model=SettingsAsrResponse)
+    def put_settings_asr(
+        body: PutSettingsAsrRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> SettingsAsrResponse:
+        """原子更新 config 與獨立 secrets 區段，並阻擋刪除仍被預設流程引用的設定。"""
+        from pipeline.asr_settings import validate_asr_privacy  # noqa: PLC0415
+        from pipeline.config import _PROVIDER_NAME_RE, _parse_asr_providers  # noqa: PLC0415
+        from pipeline.llm.secrets import delete_asr_api_key, write_asr_api_key  # noqa: PLC0415
+
+        names = [profile.name for profile in body.providers]
+        if len(names) != len(set(names)):
+            raise HTTPException(status_code=400, detail="providers 不可包含重複名稱")
+        for name in names:
+            if not _PROVIDER_NAME_RE.match(name):
+                raise HTTPException(status_code=400, detail=f"ASR Provider 名稱不合法：{name!r}")
+        raw_profiles = {profile.name: _asr_profile_values(profile) for profile in body.providers}
+        try:
+            new_profiles = _parse_asr_providers({"asr_providers": raw_profiles}, _effective_config_write_path())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        cfg = _resolve_config()
+        pl = getattr(cfg, "pipeline", None)
+        referenced = {
+            engine for engine in (getattr(pl, "engines", None) or [])
+            if engine.startswith("asr:") and engine[4:] not in new_profiles
+        }
+        default_timing = getattr(pl, "timing_engine", None)
+        if default_timing and default_timing.startswith("asr:") and default_timing[4:] not in new_profiles:
+            referenced.add(default_timing)
+        for engine in (getattr(pl, "engine_languages", None) or {}):
+            if engine.startswith("asr:") and engine[4:] not in new_profiles:
+                referenced.add(engine)
+        if referenced:
+            raise HTTPException(
+                status_code=409,
+                detail=f"設定檔仍被預設流程引用，請先更新 engines、timing_engine 或 engine_languages：{'、'.join(sorted(referenced))}",
+            )
+        try:
+            effective_engines = list(getattr(pl, "engines", None) or ["cohere", "breeze", "qwen3"])
+            validate_asr_privacy(effective_engines, new_profiles, getattr(cfg, "privacy", None) or "allow-cloud")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        def _update_asr(existing: dict[str, Any]) -> dict[str, Any]:
+            old_profiles = existing.get("asr_providers", {}) or {}
+            for removed in old_profiles:
+                if removed not in raw_profiles:
+                    delete_asr_api_key(removed, secrets_path=secrets_path)
+            if raw_profiles:
+                existing["asr_providers"] = raw_profiles
+            else:
+                existing.pop("asr_providers", None)
+            return existing
+
+        _atomic_config_write(_update_asr)
+        for profile in body.providers:
+            if profile.api_key is None:
+                continue
+            if profile.api_key == "":
+                delete_asr_api_key(profile.name, secrets_path=secrets_path)
+            else:
+                write_asr_api_key(profile.name, profile.api_key, secrets_path=secrets_path)
+        _sys_status_cache[0] = None
+        return _build_asr_settings_response()
+
+    @app.post("/api/v1/settings/asr/test", response_model=TestAsrConnectionResponse)
+    def test_settings_asr(
+        body: TestAsrConnectionRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> TestAsrConnectionResponse:
+        """測試已存或草稿 ASR 設定；測試替身邊界之外不儲存、不轉錄任何音訊。"""
+        from dataclasses import replace  # noqa: PLC0415
+        from pipeline.config import _parse_asr_providers  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        saved = getattr(cfg, "asr_providers", {}).get(body.name)
+        is_saved_only = saved is not None and body.model_fields_set <= {"name"}
+        if saved is not None and is_saved_only:
+            profile = replace(saved)
+        elif saved is None and body.model_fields_set <= {"name"}:
+            return TestAsrConnectionResponse(ok=False, message="測試失敗", error=f"找不到 ASR 設定檔：{body.name!r}")
+        else:
+            try:
+                profile = _parse_asr_providers(
+                    {"asr_providers": {body.name: _asr_profile_values(body)}},
+                    _effective_config_write_path(),
+                )[body.name]
+            except ValueError as exc:
+                return TestAsrConnectionResponse(ok=False, message="測試失敗", error=str(exc))
+        if body.api_key:
+            profile = replace(profile, api_key=body.api_key)
+        elif profile.api_key is None:
+            profile = replace(profile, api_key=_asr_api_key(profile.name, profile))
+
+        probe = asr_test_fn
+        if probe is None:
+            from pipeline.engines.cloud import test_asr_connection  # noqa: PLC0415
+            probe = test_asr_connection
+        started = time.monotonic()
+        try:
+            result = probe(profile)
+            if isinstance(result, str):
+                result = {"message": result}
+            result = result or {}
+            return TestAsrConnectionResponse(
+                ok=True,
+                latency_ms=(time.monotonic() - started) * 1000,
+                message=str(result.get("message") or "ASR 連線與憑證驗證成功"),
+                summary=str(result["summary"]) if result.get("summary") is not None else profile.model,
+                locality=profile.effective_locality,
+            )
+        except Exception as exc:
+            detail = str(exc) or type(exc).__name__
+            if profile.api_key:
+                detail = detail.replace(profile.api_key, "***")
+            return TestAsrConnectionResponse(
+                ok=False,
+                latency_ms=(time.monotonic() - started) * 1000,
+                message="ASR 連線測試失敗",
+                locality=profile.effective_locality,
+                error=detail,
+            )
 
     # ── 聲紋設定 Pydantic 模型與端點（Ticket 62）──────────────────────────
 
@@ -7158,18 +7513,22 @@ def create_app(
         pl = getattr(cfg, "pipeline", None)
         dom = _effective_domain(cfg)
 
-        # ── 平台 ──────────────────────────────────────────────────────────
-        env_ok, env_missing = _effective_mac_env_check()
+        # ── 平台（只檢查實際選用本機元件）────────────────────────────────
+        active_engines: list[str] = (pl.engines if pl and pl.engines else ["cohere", "breeze", "qwen3"])
+        diarization_name = (pl.diarization if pl and pl.diarization else "nemotron3")
+        env_ok, env_missing = _effective_mac_env_check(active_engines, diarization_name)
         platform_st = {
             "is_macos": sys.platform == "darwin",
             "mac_extras_ok": env_ok,
             "missing": env_missing,
         }
 
-        # ── ASR 引擎 ──────────────────────────────────────────────────────
-        active_engines: list[str] = (pl.engines if pl and pl.engines else ["cohere", "breeze", "qwen3"])
+        # ── ASR 引擎（本機檢查套件；HTTP／雲端設定檔不需本機模型）─────────
         engines_out: list[dict[str, Any]] = []
         for eng_name in active_engines:
+            if eng_name.startswith("asr:") and eng_name[4:] in getattr(cfg, "asr_providers", {}):
+                engines_out.append({"name": eng_name, "importable": True, "model_cached": True})
+                continue
             mod_name = _ENGINE_RUNTIME_MODULE.get(eng_name)
             model_id = _status_model_ids().get(eng_name, "")
             importable = _check_importable(mod_name) if mod_name else False
@@ -7177,7 +7536,6 @@ def create_app(
             engines_out.append({"name": eng_name, "importable": importable, "model_cached": cached})
 
         # ── 說話者辨識 ────────────────────────────────────────────────────
-        diarization_name = (pl.diarization if pl and pl.diarization else "nemotron3")
         if diarization_name == "none":
             diarization_out = {
                 "name": "none",
@@ -7489,34 +7847,66 @@ def _status_model_ids() -> dict[str, str]:
     }
 
 
-def _default_mac_env_check() -> "tuple[bool, list[str]]":
-    """檢查 macOS 與 mac extras 是否就緒。
-
-    回傳 ``(ok, missing)``：``ok=True`` 表示可執行轉錄；
-    ``missing`` 為缺少套件清單（ok=False 時非空）。
-    """
+def _default_mac_env_check(
+    engines: list[str] | None = None,
+    diarization: str | None = None,
+) -> "tuple[bool, list[str]]":
+    """只檢查實際選用的本機 ASR 與說話者辨識套件；零參數保留舊完整檢查。"""
     import importlib.util  # noqa: PLC0415
     import sys as _sys  # noqa: PLC0415
 
-    missing: list[str] = []
     if _sys.platform != "darwin":
-        missing.append(f"macOS（目前平台：{_sys.platform}）")
-        return False, missing
+        return False, [f"macOS（目前平台：{_sys.platform}）"]
 
-    required = [
-        ("mlx", "mlx"),
-        ("mlx_audio", "mlx-audio"),
-        ("mlx_whisper", "mlx-whisper"),
-        ("torch", "torch>=2.15"),
-        ("torchaudio", "torchaudio>=2.11"),
-        ("pyannote.audio", "pyannote.audio>=4.2"),
-        ("qwen3_asr_mlx", "qwen3-asr-mlx"),
-        ("transformers", "transformers>=5.27"),
+    if engines is None and diarization is None:
+        required = [
+            ("mlx", "mlx"),
+            ("mlx_audio", "mlx-audio"),
+            ("mlx_whisper", "mlx-whisper"),
+            ("torch", "torch>=2.15"),
+            ("torchaudio", "torchaudio>=2.11"),
+            ("pyannote.audio", "pyannote.audio>=4.2"),
+            ("qwen3_asr_mlx", "qwen3-asr-mlx"),
+            ("transformers", "transformers>=5.27"),
+        ]
+        missing = [
+            package for module, package in required
+            if importlib.util.find_spec(module) is None
+        ]
+        return len(missing) == 0, missing
+
+    selected = ["cohere", "breeze", "qwen3"] if engines is None else engines
+    backend = "nemotron3" if diarization is None else diarization
+    required: list[tuple[str, str]] = []
+
+    def _add(module: str, package: str) -> None:
+        if (module, package) not in required:
+            required.append((module, package))
+
+    if "cohere" in selected:
+        _add("mlx_audio", "mlx-audio")
+    if "breeze" in selected:
+        _add("mlx", "mlx")
+        _add("mlx_whisper", "mlx-whisper")
+    if "qwen3" in selected:
+        _add("mlx", "mlx")
+        _add("qwen3_asr_mlx", "qwen3-asr-mlx")
+    if backend == "nemotron3":
+        _add("torch", "torch>=2.15")
+        _add("torchaudio", "torchaudio>=2.11")
+        _add("transformers", "transformers>=5.27")
+    elif backend == "pyannote-community-1":
+        _add("torch", "torch>=2.15")
+        _add("torchaudio", "torchaudio>=2.11")
+        _add("pyannote.audio", "pyannote.audio>=4.2")
+    elif engines is None:
+        # 相容舊零參數呼叫：完整檢查所有可能的說話者後端。
+        _add("pyannote.audio", "pyannote.audio>=4.2")
+
+    missing = [
+        package for module, package in required
+        if importlib.util.find_spec(module) is None
     ]
-    for module_name, pkg_name in required:
-        if importlib.util.find_spec(module_name) is None:
-            missing.append(pkg_name)
-
     return len(missing) == 0, missing
 
 

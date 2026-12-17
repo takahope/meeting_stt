@@ -30,6 +30,241 @@
         "title": "AppliedCorrectionOut",
         "type": "object"
       },
+      "AsrPresetOut": {
+        "description": "建議的 ASR Provider 初始範本。",
+        "properties": {
+          "auth_mode": {
+            "default": "ai-studio",
+            "enum": [
+              "ai-studio",
+              "vertex-ai"
+            ],
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "gemini-transcribe",
+              "openai-audio-compat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "supports_word_timestamps": {
+            "default": true,
+            "title": "Supports Word Timestamps",
+            "type": "boolean"
+          },
+          "whole_audio": {
+            "default": true,
+            "title": "Whole Audio",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "model"
+        ],
+        "title": "AsrPresetOut",
+        "type": "object"
+      },
+      "AsrProviderOut": {
+        "description": "不含明文凭證的具名 ASR Provider 設定。",
+        "properties": {
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Env"
+          },
+          "api_key_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Masked"
+          },
+          "auth_mode": {
+            "default": "ai-studio",
+            "enum": [
+              "ai-studio",
+              "vertex-ai"
+            ],
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "effective_locality": {
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "title": "Effective Locality",
+            "type": "string"
+          },
+          "has_api_key": {
+            "title": "Has Api Key",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "gemini-transcribe",
+              "openai-audio-compat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "max_upload_mb": {
+            "title": "Max Upload Mb",
+            "type": "number"
+          },
+          "mode": {
+            "default": "verbatim",
+            "enum": [
+              "verbatim",
+              "smart"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "supports_word_timestamps": {
+            "title": "Supports Word Timestamps",
+            "type": "boolean"
+          },
+          "timeout_sec": {
+            "title": "Timeout Sec",
+            "type": "number"
+          },
+          "whole_audio": {
+            "title": "Whole Audio",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "model",
+          "effective_locality",
+          "supports_word_timestamps",
+          "whole_audio",
+          "max_upload_mb",
+          "timeout_sec",
+          "has_api_key"
+        ],
+        "title": "AsrProviderOut",
+        "type": "object"
+      },
       "AudioTokenResponse": {
         "description": "短效單任務音訊存取票券回應模型。",
         "properties": {
@@ -311,6 +546,18 @@
             "description": "ASR 引擎並行數覆寫（正整數）",
             "title": "Engine Concurrency"
           },
+          "engine_languages": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "各引擎語言覆寫的 JSON 物件（含 asr:<name> 鍵）",
+            "title": "Engine Languages"
+          },
           "engines": {
             "anyOf": [
               {
@@ -457,6 +704,41 @@
           "audio"
         ],
         "title": "Body_upload_voiceprint_sample_api_v1_voiceprints_profiles__profile_id__samples_post",
+        "type": "object"
+      },
+      "BuiltinAsrEngineOut": {
+        "description": "內建本機 ASR 引擎能力中繼資料。",
+        "properties": {
+          "effective_locality": {
+            "const": "local",
+            "default": "local",
+            "title": "Effective Locality",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "supports_auto_language": {
+            "title": "Supports Auto Language",
+            "type": "boolean"
+          },
+          "supports_biasing": {
+            "title": "Supports Biasing",
+            "type": "boolean"
+          },
+          "supports_word_timestamps": {
+            "default": true,
+            "title": "Supports Word Timestamps",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "supports_biasing",
+          "supports_auto_language"
+        ],
+        "title": "BuiltinAsrEngineOut",
         "type": "object"
       },
       "ConfirmJobSpeakerItem": {
@@ -2929,6 +3211,142 @@
         "title": "ProviderOut",
         "type": "object"
       },
+      "PutAsrProviderIn": {
+        "description": "可編輯 ASR Provider；api_key 省略保留、空字串刪除。",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Env"
+          },
+          "auth_mode": {
+            "default": "ai-studio",
+            "enum": [
+              "ai-studio",
+              "vertex-ai"
+            ],
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "kind": {
+            "default": "openai-audio-compat",
+            "enum": [
+              "gemini-transcribe",
+              "openai-audio-compat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "max_upload_mb": {
+            "default": 24.0,
+            "title": "Max Upload Mb",
+            "type": "number"
+          },
+          "mode": {
+            "default": "verbatim",
+            "enum": [
+              "verbatim",
+              "smart"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "supports_word_timestamps": {
+            "default": true,
+            "title": "Supports Word Timestamps",
+            "type": "boolean"
+          },
+          "timeout_sec": {
+            "default": 120.0,
+            "title": "Timeout Sec",
+            "type": "number"
+          },
+          "whole_audio": {
+            "default": true,
+            "title": "Whole Audio",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PutAsrProviderIn",
+        "type": "object"
+      },
       "PutJobFinalRequest": {
         "description": "送出人工定稿請求模型（``transcript`` 或 ``segments`` 二擇一）。",
         "properties": {
@@ -3379,6 +3797,20 @@
           "name"
         ],
         "title": "PutProviderIn",
+        "type": "object"
+      },
+      "PutSettingsAsrRequest": {
+        "description": "全量覆寫具名 ASR Provider 清單。",
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/PutAsrProviderIn"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "title": "PutSettingsAsrRequest",
         "type": "object"
       },
       "PutSettingsLlmRequest": {
@@ -3971,6 +4403,56 @@
         "title": "RuleOvercorrectionOut",
         "type": "object"
       },
+      "SettingsAsrResponse": {
+        "description": "GET／PUT ASR 設定回應。",
+        "properties": {
+          "builtins": {
+            "items": {
+              "$ref": "#/components/schemas/BuiltinAsrEngineOut"
+            },
+            "title": "Builtins",
+            "type": "array"
+          },
+          "config_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Path"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/AsrPresetOut"
+            },
+            "title": "Presets",
+            "type": "array"
+          },
+          "privacy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Privacy"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/AsrProviderOut"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "title": "SettingsAsrResponse",
+        "type": "object"
+      },
       "SettingsLlmResponse": {
         "description": "GET/PUT /api/v1/settings/llm 回應模型。",
         "properties": {
@@ -4215,6 +4697,203 @@
           "memory"
         ],
         "title": "SystemStatusResponse",
+        "type": "object"
+      },
+      "TestAsrConnectionRequest": {
+        "description": "已存設定設定檔（僅 name）或完整 ASR 草稿的測試請求。",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Env"
+          },
+          "auth_mode": {
+            "default": "ai-studio",
+            "enum": [
+              "ai-studio",
+              "vertex-ai"
+            ],
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "kind": {
+            "default": "openai-audio-compat",
+            "enum": [
+              "gemini-transcribe",
+              "openai-audio-compat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "max_upload_mb": {
+            "default": 24.0,
+            "title": "Max Upload Mb",
+            "type": "number"
+          },
+          "mode": {
+            "default": "verbatim",
+            "enum": [
+              "verbatim",
+              "smart"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "supports_word_timestamps": {
+            "default": true,
+            "title": "Supports Word Timestamps",
+            "type": "boolean"
+          },
+          "timeout_sec": {
+            "default": 120.0,
+            "title": "Timeout Sec",
+            "type": "number"
+          },
+          "whole_audio": {
+            "default": true,
+            "title": "Whole Audio",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TestAsrConnectionRequest",
+        "type": "object"
+      },
+      "TestAsrConnectionResponse": {
+        "description": "ASR 模型與憑證探測結果。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "TestAsrConnectionResponse",
         "type": "object"
       },
       "TestConnectionRequest": {
@@ -7031,6 +7710,116 @@
           }
         ],
         "summary": "Create Recording Job"
+      }
+    },
+    "/api/v1/settings/asr": {
+      "get": {
+        "description": "回傳本機引擎、ASR Provider 範本與遮罩後的設定；永不回傳明文金鑰。",
+        "operationId": "get_settings_asr_api_v1_settings_asr_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsAsrResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Settings Asr"
+      },
+      "put": {
+        "description": "原子更新 config 與獨立 secrets 區段，並阻擋刪除仍被預設流程引用的設定。",
+        "operationId": "put_settings_asr_api_v1_settings_asr_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSettingsAsrRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsAsrResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Settings Asr"
+      }
+    },
+    "/api/v1/settings/asr/test": {
+      "post": {
+        "description": "測試已存或草稿 ASR 設定；測試替身邊界之外不儲存、不轉錄任何音訊。",
+        "operationId": "test_settings_asr_api_v1_settings_asr_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestAsrConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestAsrConnectionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Test Settings Asr"
       }
     },
     "/api/v1/settings/llm": {
