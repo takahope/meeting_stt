@@ -6,6 +6,7 @@ import {
   makeJob,
   makeJobSpeakerVoiceprints,
   makePipelineSettings,
+  makeSettingsAsr,
   makeSettingsLlm,
   makeSystemStatus,
   makeVoiceprintProfileDetail,
@@ -16,6 +17,18 @@ export const defaultHandlers = [
   http.get('/health', () => HttpResponse.json({ status: 'ok' })),
   http.get('/api/v1/system/status', () => HttpResponse.json(makeSystemStatus())),
   http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+  http.get('/api/v1/settings/asr', () => HttpResponse.json(makeSettingsAsr())),
+  http.put('/api/v1/settings/asr', () => HttpResponse.json(makeSettingsAsr())),
+  http.post('/api/v1/settings/asr/test', () =>
+    HttpResponse.json({
+      ok: true,
+      latency_ms: 12,
+      message: 'ASR 連線與憑證驗證成功',
+      summary: 'gemini-transcribe-1',
+      locality: 'cloud',
+      error: null,
+    }),
+  ),
   http.get('/api/v1/settings/pipeline', () =>
     HttpResponse.json(
       makePipelineSettings({

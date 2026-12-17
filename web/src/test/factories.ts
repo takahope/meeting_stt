@@ -213,6 +213,54 @@ export function makeSettingsLlm(
   };
 }
 
+export function makeAsrProvider(
+  overrides: Partial<Schemas['AsrProviderOut']> = {},
+): Schemas['AsrProviderOut'] {
+  return {
+    name: 'remote-asr',
+    kind: 'openai-audio-compat',
+    model: 'whisper-1',
+    auth_mode: 'ai-studio',
+    project: null,
+    location: null,
+    mode: 'verbatim',
+    base_url: 'https://api.openai.com/v1',
+    api_key_env: null,
+    locality: null,
+    effective_locality: 'cloud',
+    supports_word_timestamps: true,
+    whole_audio: true,
+    max_upload_mb: 24,
+    timeout_sec: 120,
+    has_api_key: false,
+    api_key_masked: null,
+    ...overrides,
+  };
+}
+
+export function makeSettingsAsr(
+  overrides: Partial<Schemas['SettingsAsrResponse']> = {},
+): Schemas['SettingsAsrResponse'] {
+  return {
+    privacy: 'local-only',
+    builtins: [
+      { name: 'cohere', effective_locality: 'local', supports_biasing: false, supports_word_timestamps: true, supports_auto_language: false },
+      { name: 'breeze', effective_locality: 'local', supports_biasing: true, supports_word_timestamps: true, supports_auto_language: true },
+      { name: 'qwen3', effective_locality: 'local', supports_biasing: true, supports_word_timestamps: true, supports_auto_language: true },
+    ],
+    providers: [],
+    presets: [
+      { id: 'gemini-ai-studio', label: 'Google AI Studio', kind: 'gemini-transcribe', model: 'gemini-transcribe-1', auth_mode: 'ai-studio', base_url: null, project: null, location: null, supports_word_timestamps: true, whole_audio: true },
+      { id: 'gemini-vertex', label: 'Google Vertex AI', kind: 'gemini-transcribe', model: 'gemini-transcribe-1', auth_mode: 'vertex-ai', base_url: null, project: null, location: 'global', supports_word_timestamps: true, whole_audio: true },
+      { id: 'openai-whisper', label: 'OpenAI Whisper', kind: 'openai-audio-compat', model: 'whisper-1', auth_mode: 'ai-studio', base_url: 'https://api.openai.com/v1', project: null, location: null, supports_word_timestamps: true, whole_audio: true },
+      { id: 'openai-gpt4o', label: 'OpenAI GPT-4o Transcribe', kind: 'openai-audio-compat', model: 'gpt-4o-transcribe', auth_mode: 'ai-studio', base_url: 'https://api.openai.com/v1', project: null, location: null, supports_word_timestamps: true, whole_audio: true },
+      { id: 'groq-whisper', label: 'Groq Whisper', kind: 'openai-audio-compat', model: 'whisper-large-v3-turbo', auth_mode: 'ai-studio', base_url: 'https://api.groq.com/openai/v1', project: null, location: null, supports_word_timestamps: true, whole_audio: true },
+    ],
+    config_path: '~/.config/meeting-stt/config.toml',
+    ...overrides,
+  };
+}
+
 export function makePipelineSettings(
   overrides: Partial<Schemas['PipelineSettingsOut']> = {},
 ): Schemas['PipelineSettingsOut'] {

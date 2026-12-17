@@ -1230,7 +1230,7 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     """Mac 多引擎轉錄路徑：正規化 → 說話者辨識 → Ensemble → import-raw 後段。"""
     from pipeline.audio import SUPPORTED_EXTENSIONS  # noqa: PLC0415
     from pipeline.diarization_backends import get_backend  # noqa: PLC0415
-    from pipeline.engines.mac import get_engine  # noqa: PLC0415
+    from pipeline.engines import get_engine  # noqa: PLC0415
     from pipeline.outputs import allocate_output_set  # noqa: PLC0415
     from pipeline.raw_asr import write_raw_asr  # noqa: PLC0415
     from pipeline.speakers import parse_display_names  # noqa: PLC0415
@@ -1310,9 +1310,24 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     if not engine_names:
         parser.error("--engines 至少需指定一個引擎")
 
+    from pipeline.asr_settings import validate_asr_engines, validate_asr_privacy  # noqa: PLC0415
+    try:
+        engine_names = validate_asr_engines(engine_names, config.asr_providers, allow_whisper=True)
+        validate_asr_privacy(engine_names, config.asr_providers, args.privacy)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.timing_engine not in engine_names:
+        if args.timing_engine == "cohere" and "cohere" not in engine_names:
+            args.timing_engine = engine_names[0]
+        else:
+            parser.error(f"--timing-engine（{args.timing_engine!r}）必須在 --engines（{', '.join(engine_names)}）內")
+
     # 建立引擎清單與說話者辨識後端（名稱錯誤 → exit 2，尚未建立輸出目錄）
     try:
-        engine_list = [get_engine(name) for name in engine_names]
+        engine_list = [
+            get_engine(name, asr_profiles=config.asr_providers)
+            for name in engine_names
+        ]
     except (KeyError, ValueError) as exc:
         parser.error(str(exc))
     try:

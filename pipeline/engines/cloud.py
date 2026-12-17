@@ -197,6 +197,35 @@ class GeminiTranscribeEngine:
         return results
 
 
+def test_asr_connection(profile: AsrProviderProfile) -> dict[str, str]:
+    """以最小的模型查詢驗證連線與憑證，不上傳會議音訊。"""
+    if profile.kind == "gemini-transcribe":
+        engine = GeminiTranscribeEngine(profile)
+        try:
+            engine.load()
+            assert engine._client is not None
+            listed = engine._client.models.list(config={"page_size": 1})
+            first = next(iter(listed), None)
+            summary = getattr(first, "name", None) or profile.model
+        finally:
+            engine.release()
+    else:
+        engine = OpenAiAudioCompatEngine(profile)
+        try:
+            engine.load()
+            assert engine._client is not None
+            headers = {"Authorization": f"Bearer {profile.api_key}"} if profile.api_key else {}
+            response = engine._client.get(profile.base_url.rstrip("/") + "/models", headers=headers)
+            if response.status_code >= 400:
+                raise RuntimeError(f"ASR 服務回應 HTTP {response.status_code}：{response.text[:300]}")
+            payload = response.json()
+            models = payload.get("data", []) if isinstance(payload, dict) else []
+            summary = next((item.get("id") for item in models if isinstance(item, dict) and item.get("id")), profile.model)
+        finally:
+            engine.release()
+    return {"message": "ASR 連線與憑證驗證成功", "summary": str(summary)}
+
+
 class OpenAiAudioCompatEngine:
     """OpenAI ``/audio/transcriptions`` multipart 相容轉接器。"""
 

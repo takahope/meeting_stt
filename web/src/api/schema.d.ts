@@ -601,6 +601,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/asr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Settings Asr
+         * @description 回傳本機引擎、ASR Provider 範本與遮罩後的設定；永不回傳明文金鑰。
+         */
+        get: operations["get_settings_asr_api_v1_settings_asr_get"];
+        /**
+         * Put Settings Asr
+         * @description 原子更新 config 與獨立 secrets 區段，並阻擋刪除仍被預設流程引用的設定。
+         */
+        put: operations["put_settings_asr_api_v1_settings_asr_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/asr/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Settings Asr
+         * @description 測試已存或草稿 ASR 設定；測試替身邊界之外不儲存、不轉錄任何音訊。
+         */
+        post: operations["test_settings_asr_api_v1_settings_asr_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/llm": {
         parameters: {
             query?: never;
@@ -964,6 +1008,99 @@ export interface components {
             wrong_span: string;
         };
         /**
+         * AsrPresetOut
+         * @description 建議的 ASR Provider 初始範本。
+         */
+        AsrPresetOut: {
+            /**
+             * Auth Mode
+             * @default ai-studio
+             * @enum {string}
+             */
+            auth_mode: "ai-studio" | "vertex-ai";
+            /** Base Url */
+            base_url?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "gemini-transcribe" | "openai-audio-compat";
+            /** Label */
+            label: string;
+            /** Location */
+            location?: string | null;
+            /** Model */
+            model: string;
+            /** Project */
+            project?: string | null;
+            /**
+             * Supports Word Timestamps
+             * @default true
+             */
+            supports_word_timestamps: boolean;
+            /**
+             * Whole Audio
+             * @default true
+             */
+            whole_audio: boolean;
+        };
+        /**
+         * AsrProviderOut
+         * @description 不含明文凭證的具名 ASR Provider 設定。
+         */
+        AsrProviderOut: {
+            /** Api Key Env */
+            api_key_env?: string | null;
+            /** Api Key Masked */
+            api_key_masked?: string | null;
+            /**
+             * Auth Mode
+             * @default ai-studio
+             * @enum {string}
+             */
+            auth_mode: "ai-studio" | "vertex-ai";
+            /** Base Url */
+            base_url?: string | null;
+            /**
+             * Effective Locality
+             * @enum {string}
+             */
+            effective_locality: "local" | "cloud";
+            /** Has Api Key */
+            has_api_key: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "gemini-transcribe" | "openai-audio-compat";
+            /** Locality */
+            locality?: ("local" | "cloud") | null;
+            /** Location */
+            location?: string | null;
+            /** Max Upload Mb */
+            max_upload_mb: number;
+            /**
+             * Mode
+             * @default verbatim
+             * @enum {string}
+             */
+            mode: "verbatim" | "smart";
+            /** Model */
+            model: string;
+            /** Name */
+            name: string;
+            /** Project */
+            project?: string | null;
+            /** Supports Word Timestamps */
+            supports_word_timestamps: boolean;
+            /** Timeout Sec */
+            timeout_sec: number;
+            /** Whole Audio */
+            whole_audio: boolean;
+        };
+        /**
          * AudioTokenResponse
          * @description 短效單任務音訊存取票券回應模型。
          */
@@ -1066,6 +1203,11 @@ export interface components {
              */
             engine_concurrency?: number | null;
             /**
+             * Engine Languages
+             * @description 各引擎語言覆寫的 JSON 物件（含 asr:<name> 鍵）
+             */
+            engine_languages?: string | null;
+            /**
              * Engines
              * @description 逗號分隔的 ASR 引擎組合覆寫（例如 cohere,breeze,qwen3）
              */
@@ -1128,6 +1270,29 @@ export interface components {
              * @default unknown
              */
             language: string;
+        };
+        /**
+         * BuiltinAsrEngineOut
+         * @description 內建本機 ASR 引擎能力中繼資料。
+         */
+        BuiltinAsrEngineOut: {
+            /**
+             * Effective Locality
+             * @default local
+             * @constant
+             */
+            effective_locality: "local";
+            /** Name */
+            name: string;
+            /** Supports Auto Language */
+            supports_auto_language: boolean;
+            /** Supports Biasing */
+            supports_biasing: boolean;
+            /**
+             * Supports Word Timestamps
+             * @default true
+             */
+            supports_word_timestamps: boolean;
         };
         /**
          * ConfirmJobSpeakerItem
@@ -2167,6 +2332,69 @@ export interface components {
             top_p?: number | null;
         };
         /**
+         * PutAsrProviderIn
+         * @description 可編輯 ASR Provider；api_key 省略保留、空字串刪除。
+         */
+        PutAsrProviderIn: {
+            /** Api Key */
+            api_key?: string | null;
+            /** Api Key Env */
+            api_key_env?: string | null;
+            /**
+             * Auth Mode
+             * @default ai-studio
+             * @enum {string}
+             */
+            auth_mode: "ai-studio" | "vertex-ai";
+            /** Base Url */
+            base_url?: string | null;
+            /**
+             * Kind
+             * @default openai-audio-compat
+             * @enum {string}
+             */
+            kind: "gemini-transcribe" | "openai-audio-compat";
+            /** Locality */
+            locality?: ("local" | "cloud") | null;
+            /** Location */
+            location?: string | null;
+            /**
+             * Max Upload Mb
+             * @default 24
+             */
+            max_upload_mb: number;
+            /**
+             * Mode
+             * @default verbatim
+             * @enum {string}
+             */
+            mode: "verbatim" | "smart";
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /** Name */
+            name: string;
+            /** Project */
+            project?: string | null;
+            /**
+             * Supports Word Timestamps
+             * @default true
+             */
+            supports_word_timestamps: boolean;
+            /**
+             * Timeout Sec
+             * @default 120
+             */
+            timeout_sec: number;
+            /**
+             * Whole Audio
+             * @default true
+             */
+            whole_audio: boolean;
+        };
+        /**
          * PutJobFinalRequest
          * @description 送出人工定稿請求模型（``transcript`` 或 ``segments`` 二擇一）。
          */
@@ -2290,6 +2518,14 @@ export interface components {
             top_k?: number | null;
             /** Top P */
             top_p?: number | null;
+        };
+        /**
+         * PutSettingsAsrRequest
+         * @description 全量覆寫具名 ASR Provider 清單。
+         */
+        PutSettingsAsrRequest: {
+            /** Providers */
+            providers?: components["schemas"]["PutAsrProviderIn"][];
         };
         /**
          * PutSettingsLlmRequest
@@ -2494,6 +2730,22 @@ export interface components {
             context: string;
         };
         /**
+         * SettingsAsrResponse
+         * @description GET／PUT ASR 設定回應。
+         */
+        SettingsAsrResponse: {
+            /** Builtins */
+            builtins?: components["schemas"]["BuiltinAsrEngineOut"][];
+            /** Config Path */
+            config_path?: string | null;
+            /** Presets */
+            presets?: components["schemas"]["AsrPresetOut"][];
+            /** Privacy */
+            privacy?: string | null;
+            /** Providers */
+            providers?: components["schemas"]["AsrProviderOut"][];
+        };
+        /**
          * SettingsLlmResponse
          * @description GET/PUT /api/v1/settings/llm 回應模型。
          */
@@ -2589,6 +2841,93 @@ export interface components {
             ready: string;
             /** Reasons */
             reasons: string[];
+        };
+        /**
+         * TestAsrConnectionRequest
+         * @description 已存設定設定檔（僅 name）或完整 ASR 草稿的測試請求。
+         */
+        TestAsrConnectionRequest: {
+            /** Api Key */
+            api_key?: string | null;
+            /** Api Key Env */
+            api_key_env?: string | null;
+            /**
+             * Auth Mode
+             * @default ai-studio
+             * @enum {string}
+             */
+            auth_mode: "ai-studio" | "vertex-ai";
+            /** Base Url */
+            base_url?: string | null;
+            /**
+             * Kind
+             * @default openai-audio-compat
+             * @enum {string}
+             */
+            kind: "gemini-transcribe" | "openai-audio-compat";
+            /** Locality */
+            locality?: ("local" | "cloud") | null;
+            /** Location */
+            location?: string | null;
+            /**
+             * Max Upload Mb
+             * @default 24
+             */
+            max_upload_mb: number;
+            /**
+             * Mode
+             * @default verbatim
+             * @enum {string}
+             */
+            mode: "verbatim" | "smart";
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /** Name */
+            name: string;
+            /** Project */
+            project?: string | null;
+            /**
+             * Supports Word Timestamps
+             * @default true
+             */
+            supports_word_timestamps: boolean;
+            /**
+             * Timeout Sec
+             * @default 120
+             */
+            timeout_sec: number;
+            /**
+             * Whole Audio
+             * @default true
+             */
+            whole_audio: boolean;
+        };
+        /**
+         * TestAsrConnectionResponse
+         * @description ASR 模型與憑證探測結果。
+         */
+        TestAsrConnectionResponse: {
+            /** Error */
+            error?: string | null;
+            /**
+             * Latency Ms
+             * @default 0
+             */
+            latency_ms: number;
+            /** Locality */
+            locality?: ("local" | "cloud") | null;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /** Ok */
+            ok: boolean;
+            /** Summary */
+            summary?: string | null;
         };
         /**
          * TestConnectionRequest
@@ -4368,6 +4707,92 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_settings_asr_api_v1_settings_asr_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsAsrResponse"];
+                };
+            };
+        };
+    };
+    put_settings_asr_api_v1_settings_asr_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutSettingsAsrRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsAsrResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_settings_asr_api_v1_settings_asr_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAsrConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestAsrConnectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
