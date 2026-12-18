@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 
 from pipeline.config import AsrProviderProfile
 from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio
@@ -34,36 +35,77 @@ def _profile(kind: str = "openai-audio-compat", **changes) -> AsrProviderProfile
     return AsrProviderProfile(**values)
 
 
-def test_gemini_whole_audio_injects_vocabulary_and_projects_words(tmp_path: Path) -> None:
+def test_gemini_whole_audio_uses_interactions_api_and_projects_word_annotations(
+    tmp_path: Path,
+) -> None:
+    """真實 SDK schema 必須接受請求，word_info 必須投影回說話者段落。"""
+    interaction_types = pytest.importorskip("google.genai.interactions")
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"wav")
-    uploaded = SimpleNamespace(name="files/one")
-    response = {
-        "text": "我们开会",
-        "words": [
-            {"word": "我们", "start": 0.2, "end": 0.5},
-            {"word": "开会", "start": 2.2, "end": 2.5},
-        ],
-    }
+    uploaded = SimpleNamespace(
+        name="files/one", uri="https://files.test/one", mime_type="audio/wav"
+    )
     files = MagicMock()
     files.upload.return_value = uploaded
-    models = MagicMock()
-    models.generate_content.return_value = response
-    client = SimpleNamespace(files=files, models=models)
+    interactions = MagicMock()
+    captured: dict = {}
+
+    def create(**kwargs):
+        # 不用 MagicMock 接受任意 JSON；讓目前安裝的 SDK 驗證真實請求型別。
+        interaction_types.CreateModelInteraction(**kwargs)
+        captured.update(kwargs)
+        return interaction_types.Interaction(status="in_progress", id="interaction-1")
+
+    interactions.create.side_effect = create
+    interactions.get.return_value = interaction_types.Interaction(
+        status="completed",
+        output_text="我们开会",
+        steps=[{
+            "type": "model_output",
+            "content": [{
+                "type": "text",
+                "text": "我们开会",
+                "annotations": [
+                    {
+                        "type": "word_info",
+                        "text": "我们",
+                        "start_offset": "0.200s",
+                        "end_offset": "0.500s",
+                    },
+                    {
+                        "type": "word_info",
+                        "text": "开会",
+                        "start_offset": "2.200s",
+                        "end_offset": "2.500s",
+                    },
+                ],
+            }],
+        }],
+    )
+    client = SimpleNamespace(files=files, interactions=interactions)
     engine = GeminiTranscribeEngine(_profile("gemini-transcribe"), client=client)
 
     results = engine.transcribe_whole_audio(
         audio,
         _segments(tmp_path),
         EnginePrompt("領域詞：GCB", terms=["GCB", "ISMS"]),
-        "auto",
+        "zh",
     )
 
-    config = models.generate_content.call_args.kwargs["config"]
-    assert config["timestamp_granularities"] == ["word"]
-    assert config["custom_vocabulary"] == ["GCB", "ISMS"]
-    assert config["mode"] == "verbatim"
-    assert "language" not in config
+    transcription = captured["generation_config"]["transcription_config"]
+    assert captured["background"] is True
+    assert captured["input"] == [{
+        "type": "audio",
+        "uri": "https://files.test/one",
+        "mime_type": "audio/wav",
+    }]
+    assert transcription["mode"] == {
+        "type": "verbatim",
+        "timestamp_granularities": ["word"],
+    }
+    assert transcription["custom_vocabulary"] == ["GCB", "ISMS"]
+    assert transcription["language_codes"] == ["zh"]
+    interactions.get.assert_called_once_with("interaction-1")
     # OpenCC 只在 ensemble 統一後處理，引擎不重複轉換。
     assert [r.text for r in results] == ["我们", "开会"]
     assert results[1].words[0].start == 2.2

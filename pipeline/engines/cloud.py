@@ -84,6 +84,43 @@ def _response_text_and_words(response: Any) -> tuple[str, list[WordToken] | None
     return text, words
 
 
+def _field(value: Any, name: str, default: Any = None) -> Any:
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _offset_seconds(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(str(value).removesuffix("s"))
+    except ValueError:
+        return None
+
+
+def _interaction_text_and_words(response: Any) -> tuple[str, list[WordToken] | None]:
+    """解析 Interactions API 的文字與 word_info annotations。"""
+    text = str(_field(response, "output_text", "") or "")
+    text_parts: list[str] = []
+    words: list[WordToken] = []
+    for step in _field(response, "steps", []) or []:
+        for content in _field(step, "content", []) or []:
+            content_text = _field(content, "text")
+            if isinstance(content_text, str):
+                text_parts.append(content_text)
+            for annotation in _field(content, "annotations", []) or []:
+                if _field(annotation, "type") != "word_info":
+                    continue
+                word = _field(annotation, "text")
+                start = _offset_seconds(_field(annotation, "start_offset"))
+                end = _offset_seconds(_field(annotation, "end_offset"))
+                if word is None or start is None or end is None:
+                    return text or "".join(text_parts), None
+                words.append(WordToken(str(word), start, end))
+    return text or "".join(text_parts), words or None
+
+
 def _collect_segment_results(
     segments: list[SegmentAudio],
     request_one: Any,
@@ -149,6 +186,8 @@ class GeminiTranscribeEngine(_CloudAsrEngineBase):
         except ImportError as exc:
             raise RuntimeError("缺少 Gemini ASR 相依套件，請安裝 cloud-asr extras（google-genai）") from exc
         kwargs: dict[str, Any] = {}
+        if self.profile.auth_mode == "ai-studio":
+            kwargs["http_options"] = {"api_version": "v1beta"}
         if self.profile.auth_mode == "vertex-ai":
             kwargs.update(
                 vertexai=True,
@@ -173,31 +212,43 @@ class GeminiTranscribeEngine(_CloudAsrEngineBase):
         assert self._client is not None
         uploaded = self._client.files.upload(file=str(audio_path))
         try:
-            config: dict[str, Any] = {
-                "timestamp_granularities": ["word"],
-                "mode": self.profile.mode,
-                "background": True,
-            }
+            mode: dict[str, Any] | str
+            if self.profile.mode == "verbatim":
+                mode = {"type": "verbatim"}
+                if self.profile.supports_word_timestamps:
+                    mode["timestamp_granularities"] = ["word"]
+            else:
+                # Smart transcription 與單字時間戳不相容；缺時間時沿用逐段降級。
+                mode = "smart"
+            transcription: dict[str, Any] = {"mode": mode}
             if prompt is not None and prompt.terms:
-                config["custom_vocabulary"] = list(prompt.terms[:1000])
+                transcription["custom_vocabulary"] = list(prompt.terms[:1000])
             effective_language = normalize_language_hint(language)
             if effective_language:
-                config["language"] = effective_language
-            instruction = (prompt.text + "\n" if prompt and prompt.text else "") + "請完整轉錄音訊並回傳逐字與單字時間戳記。"
-            operation = self._client.models.generate_content(
+                transcription["language_codes"] = [effective_language]
+            interaction = self._client.interactions.create(
                 model=self.profile.model,
-                contents=[instruction, uploaded],
-                config=config,
+                input=[{
+                    "type": "audio",
+                    "uri": uploaded.uri,
+                    "mime_type": uploaded.mime_type,
+                }],
+                generation_config={"transcription_config": transcription},
+                background=True,
             )
             deadline = time.monotonic() + self.profile.timeout_sec
-            while not getattr(operation, "done", True):
+            while _field(interaction, "status") in ("in_progress", "queued", "idle"):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Gemini Transcribe 背景轉錄逾時")
+                interaction_id = _field(interaction, "id")
+                if not interaction_id:
+                    raise RuntimeError("Gemini Transcribe 背景任務缺少 interaction ID")
                 time.sleep(0.1)
-                operation = self._client.operations.get(operation=operation)
-            if getattr(operation, "error", None):
-                raise RuntimeError(f"Gemini Transcribe 轉錄失敗：{operation.error}")
-            return _response_text_and_words(operation)
+                interaction = self._client.interactions.get(interaction_id)
+            if _field(interaction, "status") != "completed":
+                errors = _field(interaction, "errors")
+                raise RuntimeError(f"Gemini Transcribe 轉錄失敗：{errors or _field(interaction, 'status')}")
+            return _interaction_text_and_words(interaction)
         finally:
             name = getattr(uploaded, "name", None)
             if name:
