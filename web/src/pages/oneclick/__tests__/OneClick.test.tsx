@@ -104,7 +104,7 @@ describe('Ticket 45 一鍵層前端', () => {
     expect(dropzone).toHaveAttribute('data-disabled', 'true');
   });
 
-  it('快速選擇雲端 ASR 時安全顯示傳輸提示並送出引擎語言設定', async () => {
+  it('首頁沿用流程設定中的雲端 ASR、顯示傳輸提示且不顯示引擎選擇卡片', async () => {
     const user = userEvent.setup();
     mockNotification('denied');
     let capturedFields: Record<string, string> = {};
@@ -129,7 +129,14 @@ describe('Ticket 45 一鍵層前端', () => {
         HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [cloud] })),
       ),
       http.get('/api/v1/settings/pipeline', () =>
-        HttpResponse.json(makePipelineSettings({ engines: ['cohere'], effective_engines: ['cohere'] })),
+        HttpResponse.json(makePipelineSettings({
+          engines: ['asr:gemini-t1'],
+          effective_engines: ['asr:gemini-t1'],
+          timing_engine: 'asr:gemini-t1',
+          effective_timing_engine: 'asr:gemini-t1',
+          engine_languages: { 'asr:gemini-t1': 'auto' },
+          effective_engine_languages: { 'asr:gemini-t1': 'auto' },
+        })),
       ),
       http.get('/api/v1/jobs', () => HttpResponse.json(makeJobListResponse([]))),
       http.post('/api/v1/recordings', () =>
@@ -140,21 +147,21 @@ describe('Ticket 45 一鍵層前端', () => {
       ),
     );
     renderAppAt(['/']);
-    await user.click(await screen.findByRole('checkbox', { name: '啟用 asr:gemini-t1 引擎' }));
-    await user.click(screen.getByRole('checkbox', { name: '啟用 cohere 引擎' }));
-    await user.selectOptions(screen.getByLabelText('asr:gemini-t1 覆寫'), 'auto');
-    expect(screen.getByText(/雲端 ASR.*音訊/)).toBeInTheDocument();
+    expect(screen.queryByText('快速選擇轉錄引擎')).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '僅限本機' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '啟用 asr:gemini-t1 引擎' })).not.toBeInTheDocument();
+    expect(await screen.findByText(/雲端 ASR.*音訊/)).toBeInTheDocument();
     expect(screen.queryByText(/全程本機運算不外傳/)).not.toBeInTheDocument();
     await user.upload(screen.getByLabelText('選擇錄音檔案'), new File(['a'], 'cloud.m4a'));
     await user.click(screen.getByRole('button', { name: '開始處理' }));
-    await waitFor(() => expect(capturedFields.engines).toBe('asr:gemini-t1'));
-    expect(capturedFields).toMatchObject({
-      timing_engine: 'asr:gemini-t1',
-      engine_languages: JSON.stringify({ 'asr:gemini-t1': 'auto' }),
-    });
+    await waitFor(() => expect(capturedFields).toHaveProperty('title'));
+    expect(capturedFields).not.toHaveProperty('engines');
+    expect(capturedFields).not.toHaveProperty('timing_engine');
+    expect(capturedFields).not.toHaveProperty('engine_languages');
+    expect(capturedFields).not.toHaveProperty('local_only');
   });
 
-  it('單次僅限本機阻擋雲端 ASR 預設的一鍵建單', async () => {
+  it('全域僅限本機模式阻擋流程設定中的雲端 ASR', async () => {
     const user = userEvent.setup();
     let postCount = 0;
     const cloud: Schemas['AsrProviderOut'] = {
@@ -166,7 +173,7 @@ describe('Ticket 45 一鍵層前端', () => {
     };
     server.use(
       http.get('/api/v1/settings/asr', () =>
-        HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [cloud] })),
+        HttpResponse.json(makeSettingsAsr({ privacy: 'local-only', providers: [cloud] })),
       ),
       http.get('/api/v1/settings/pipeline', () =>
         HttpResponse.json(makePipelineSettings({
@@ -181,10 +188,10 @@ describe('Ticket 45 一鍵層前端', () => {
       }),
     );
     renderAppAt(['/']);
-    await user.click(await screen.findByRole('checkbox', { name: '僅限本機' }));
+    expect(await screen.findByText(/本次僅限本機，雲端 ASR 將阻擋建立/)).toBeInTheDocument();
     await user.upload(screen.getByLabelText('選擇錄音檔案'), new File(['a'], 'secret.m4a'));
     await user.click(screen.getByRole('button', { name: '開始處理' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/僅限本機.*asr:gemini-t1/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/僅限本機.*工作台「流程設定」/);
     expect(postCount).toBe(0);
   });
 
