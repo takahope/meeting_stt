@@ -89,6 +89,22 @@ def _summarize_queue_id(job_id: str) -> str:
     return f"summarize:{job_id}"
 
 
+def _build_retry_info(progress: Any, now_mono: float) -> dict[str, Any]:
+    """將 AttemptProgress 轉為供任務 handle 存放的即時重試資訊字典。"""
+    retry_in = (
+        float(progress.retry_in_sec)
+        if progress.retry_in_sec is not None
+        else None
+    )
+    return {
+        "attempt": int(progress.attempt),
+        "max_attempts": int(progress.max_attempts),
+        "retry_in_sec": retry_in,
+        "retry_until": (now_mono + retry_in) if retry_in is not None else None,
+        "last_error": progress.last_error,
+    }
+
+
 def _resolve_summary_llm_spec(cfg: Any, override: str | None = None) -> str | None:
     """依優先序解析總結 LLM 規格：override → [pipeline].summary_llm → cfg.summary_llm → cfg.llm。"""
     pl = getattr(cfg, "pipeline", None)
@@ -1680,24 +1696,10 @@ def create_app(
         def _on_attempt(progress: Any) -> None:
             if handle is None:
                 return
-            deadline = (
-                (time.monotonic() + float(progress.retry_in_sec))
-                if progress.retry_in_sec is not None
-                else None
-            )
+            info = _build_retry_info(progress, time.monotonic())
             with _queue_lock:
                 if handle.state in ("running", "cancelling"):
-                    handle.retry_info = {
-                        "attempt": int(progress.attempt),
-                        "max_attempts": int(progress.max_attempts),
-                        "retry_in_sec": (
-                            float(progress.retry_in_sec)
-                            if progress.retry_in_sec is not None
-                            else None
-                        ),
-                        "retry_until": deadline,
-                        "last_error": progress.last_error,
-                    }
+                    handle.retry_info = info
 
         def _before_summary_commit() -> bool:
             if handle is None:
@@ -1812,6 +1814,7 @@ def create_app(
                 "timing": result.timing,
                 "fusion": result.fusion,
                 "summary": result.summary,
+                "summary_attempts": result.summary_attempts,
                 "outputs": result.outputs,
                 "exit_code": result.exit_code,
             }
@@ -2657,24 +2660,10 @@ def create_app(
                 return
 
             def _on_attempt(progress: Any) -> None:
-                deadline = (
-                    (time.monotonic() + float(progress.retry_in_sec))
-                    if progress.retry_in_sec is not None
-                    else None
-                )
+                info = _build_retry_info(progress, time.monotonic())
                 with _queue_lock:
                     if handle.state in ("running", "cancelling"):
-                        handle.retry_info = {
-                            "attempt": int(progress.attempt),
-                            "max_attempts": int(progress.max_attempts),
-                            "retry_in_sec": (
-                                float(progress.retry_in_sec)
-                                if progress.retry_in_sec is not None
-                                else None
-                            ),
-                            "retry_until": deadline,
-                            "last_error": progress.last_error,
-                        }
+                        handle.retry_info = info
 
             def _before_commit() -> bool:
                 with _queue_lock:
@@ -2702,6 +2691,8 @@ def create_app(
                         provider=provider,
                     )
                     if not _before_commit():
+                        target.unlink(missing_ok=True)
+                        target.with_name(target.name + ".tmp").unlink(missing_ok=True)
                         res = _summarizer.SummaryResult(
                             ok=False,
                             cancelled=True,
@@ -8410,14 +8401,10 @@ def create_app(
 
             j_repo_st = open_job_repo(j_url_status)
             try:
-                cancelling_rows, _ = j_repo_st.list_jobs(status="cancelling", limit=200, offset=0)
-                for rec in cancelling_rows:
-                    if rec.get("job_id"):
-                        cancelling_ids.add(str(rec["job_id"]))
-                recent_rows, _ = j_repo_st.list_jobs(limit=200, offset=0)
-                for rec in recent_rows:
-                    if rec.get("summary_status") == "cancelling" and rec.get("job_id"):
-                        cancelling_ids.add(_summarize_queue_id(str(rec["job_id"])))
+                db_job_ids, db_summary_ids = j_repo_st.list_cancelling_job_ids()
+                cancelling_ids.update(db_job_ids)
+                for jid in db_summary_ids:
+                    cancelling_ids.add(_summarize_queue_id(jid))
             finally:
                 _close_quietly(j_repo_st)
         except Exception:

@@ -1,11 +1,15 @@
 """OpenAI Chat Completions 相容 Provider（stdlib http.client，支援可中止傳輸與雲端重試）。"""
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
+import select
 import socket
 import ssl
+import threading
+import time
 import urllib.parse
 from typing import Callable, Literal, Mapping
 
@@ -64,30 +68,125 @@ def _extract_error_detail(raw_body: bytes, api_key: str | None) -> str | None:
 
 
 class _AbortableConnMixin:
-    """為 http.client 連線提供可安全關閉底層 socket 的中止能力。"""
+    """為 http.client 連線提供可安全中止 TCP connect、TLS handshake 與讀取的能力。"""
 
     def _init_abortable(self, cancel_token: CancelToken | None) -> None:
         self._cancel_token = cancel_token
         self.active_sock: socket.socket | None = None
+        self._sock_lock = threading.Lock()
 
-    def _after_connect(self, super_connect: Callable[[], None]) -> None:
-        super_connect()
-        self.active_sock = getattr(self, "sock", None)
-        if self._cancel_token is not None and self._cancel_token.is_cancelled:
-            self.abort()
-            raise CancelledError("使用者已手動停止處理")
+    def _set_active_sock(self, sock: socket.socket | None) -> None:
+        with self._sock_lock:
+            self.active_sock = sock
+
+    def _connect_tcp(self) -> None:
+        host: str = self.host  # type: ignore[attr-defined]
+        port: int = self.port  # type: ignore[attr-defined]
+        raw_timeout = self.timeout  # type: ignore[attr-defined]
+        source_address = getattr(self, "source_address", None)
+        timeout: float | None = (
+            None
+            if (raw_timeout is None or raw_timeout is socket._GLOBAL_DEFAULT_TIMEOUT)
+            else float(raw_timeout)
+        )
+        token = self._cancel_token
+        if token is not None:
+            token.raise_if_cancelled()
+
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if token is not None:
+            token.raise_if_cancelled()
+
+        last_err: BaseException | None = None
+        for af, socktype, proto, _canonname, sa in infos:
+            raw_sock: socket.socket | None = None
+            try:
+                raw_sock = socket.socket(af, socktype, proto)
+                with self._sock_lock:
+                    self.active_sock = raw_sock
+                    self.sock = raw_sock  # type: ignore[attr-defined]
+                if token is not None and token.is_cancelled:
+                    self.abort()
+                    raise CancelledError("使用者已手動停止處理")
+                if source_address:
+                    raw_sock.bind(source_address)
+
+                if token is None:
+                    if timeout is not None:
+                        raw_sock.settimeout(timeout)
+                    raw_sock.connect(sa)
+                    return
+
+                raw_sock.setblocking(False)
+                err = raw_sock.connect_ex(sa)
+                deadline = (time.monotonic() + timeout) if timeout is not None else None
+                while err in (errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK, errno.EAGAIN):
+                    token.raise_if_cancelled()
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("timed out")
+                        wait_slice = min(0.05, remaining)
+                    else:
+                        wait_slice = 0.05
+                    try:
+                        _, writable, _ = select.select([], [raw_sock], [], wait_slice)
+                    except (OSError, ValueError) as exc:
+                        if token.is_cancelled:
+                            raise CancelledError("使用者已手動停止處理") from exc
+                        raise
+                    if token.is_cancelled:
+                        raise CancelledError("使用者已手動停止處理")
+                    if writable:
+                        so_err = raw_sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        if so_err == 0:
+                            err = 0
+                            break
+                        raise OSError(so_err, os.strerror(so_err))
+                if err != 0:
+                    raise OSError(err, os.strerror(err))
+                raw_sock.settimeout(timeout)
+                return
+            except CancelledError:
+                self.abort()
+                raise
+            except OSError as exc:
+                if token is not None and token.is_cancelled:
+                    self.abort()
+                    raise CancelledError("使用者已手動停止處理") from exc
+                last_err = exc
+                if raw_sock is not None:
+                    try:
+                        raw_sock.close()
+                    except OSError:
+                        pass
+                with self._sock_lock:
+                    if self.active_sock is raw_sock:
+                        self.active_sock = None
+                    if getattr(self, "sock", None) is raw_sock:
+                        self.sock = None  # type: ignore[attr-defined]
+
+        if last_err is not None:
+            raise last_err
+        raise OSError(f"無法連線至 {host}:{port}")
 
     def abort(self) -> None:
-        for s in (getattr(self, "sock", None), self.active_sock):
-            if s is not None:
-                try:
-                    s.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                try:
-                    s.close()
-                except OSError:
-                    pass
+        seen_ids: set[int] = set()
+        socks: list[socket.socket] = []
+        with self._sock_lock:
+            for s in (getattr(self, "sock", None), self.active_sock):
+                if s is not None and id(s) not in seen_ids:
+                    seen_ids.add(id(s))
+                    socks.append(s)
+        for s in socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                s.close()
+            except OSError:
+                pass
         try:
             self.close()  # type: ignore[attr-defined]
         except Exception:
@@ -106,7 +205,9 @@ class _AbortableHTTPConnection(_AbortableConnMixin, http.client.HTTPConnection):
         self._init_abortable(cancel_token)
 
     def connect(self) -> None:
-        self._after_connect(super().connect)
+        self._connect_tcp()
+        if self._tunnel_host:
+            self._tunnel()  # type: ignore[attr-defined]
 
 
 class _AbortableHTTPSConnection(_AbortableConnMixin, http.client.HTTPSConnection):
@@ -121,7 +222,27 @@ class _AbortableHTTPSConnection(_AbortableConnMixin, http.client.HTTPSConnection
         self._init_abortable(cancel_token)
 
     def connect(self) -> None:
-        self._after_connect(super().connect)
+        self._connect_tcp()
+        if self._tunnel_host:
+            server_hostname = self._tunnel_host
+            self._tunnel()  # type: ignore[attr-defined]
+        else:
+            server_hostname = self.host
+        if self._cancel_token is not None and self._cancel_token.is_cancelled:
+            self.abort()
+            raise CancelledError("使用者已手動停止處理")
+        try:
+            wrapped = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+        except OSError as exc:
+            if self._cancel_token is not None and self._cancel_token.is_cancelled:
+                self.abort()
+                raise CancelledError("使用者已手動停止處理") from exc
+            raise
+        self.sock = wrapped
+        self._set_active_sock(wrapped)
+        if self._cancel_token is not None and self._cancel_token.is_cancelled:
+            self.abort()
+            raise CancelledError("使用者已手動停止處理")
 
 
 def _http_client_transport(

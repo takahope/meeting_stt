@@ -1300,6 +1300,7 @@ def test_main_job_q19_summary_cancel_and_q17_summary_all_fail_and_q18_race(
             assert done17 is not None
             assert done17["summary_status"] == "failed"
             assert "3/3" in (done17["summary_error"] or "")
+            assert done17["result_summary"]["summary_attempts"] == 3
             assert done17["can_summarize"] is True
             assert "transcript" in done17["available_files"]
 
@@ -1331,5 +1332,143 @@ def test_main_job_q19_summary_cancel_and_q17_summary_all_fail_and_q18_race(
         release_docx.set()
         server.shutdown()
         server.server_close()
+
+
+def test_summarize_legacy_monkeypatch_cancel_cleans_target_and_tmp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """舊式 monkeypatch generate_meeting_summary 分支在取消時必須刪除遲到的 target 與 .tmp 檔。"""
+    import threading
+
+    from fastapi.testclient import TestClient
+    import pipeline.summarizer as summarizer_mod
+    from pipeline.review_api import create_app
+
+    g_url, j_url = _setup_dbs(tmp_path)
+    jobs_base = tmp_path / "jobs"
+    _seed_done_job(j_url, jobs_base, "legacy-cancel-1")
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'privacy = "allow-cloud"\n'
+        "[pipeline]\n"
+        'summary_llm = "profile:local_sim"\n\n'
+        "[providers.local_sim]\n"
+        'kind = "openai-compat"\n'
+        'base_url = "http://127.0.0.1:9999/v1"\n'
+        'model = "qwen"\n',
+        encoding="utf-8",
+    )
+
+    entered = threading.Event()
+    release = threading.Event()
+    written_paths: dict[str, Path] = {}
+
+    def _legacy_gen(t_path: Path, s_path: Path, agy_model=None, provider=None) -> bool:
+        written_paths["target"] = s_path
+        written_paths["tmp"] = s_path.with_name(s_path.name + ".tmp")
+        entered.set()
+        release.wait(timeout=5.0)
+        written_paths["tmp"].write_text("partial", encoding="utf-8")
+        s_path.write_text("# 遲到的總結\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(summarizer_mod, "generate_meeting_summary", _legacy_gen)
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+    )
+    with TestClient(app) as client:
+        r = client.post("/api/v1/jobs/legacy-cancel-1/summarize")
+        assert r.status_code == 202
+        assert entered.wait(timeout=3.0)
+
+        c = client.post("/api/v1/jobs/legacy-cancel-1/summarize/cancel")
+        assert c.status_code == 202
+        assert c.json()["summary_status"] == "cancelling"
+        release.set()
+
+        for _ in range(50):
+            cur = client.get("/api/v1/jobs/legacy-cancel-1").json()
+            if cur["summary_status"] == "cancelled":
+                break
+            threading.Event().wait(0.02)
+
+        assert cur["summary_status"] == "cancelled"
+        assert not written_paths["target"].exists()
+        assert not written_paths["tmp"].exists()
+
+
+def test_job_result_summary_records_attempts_for_non_retryable_failure(
+    tmp_path: Path,
+) -> None:
+    """非重試錯誤（HTTP 401）也應在 result_summary 結構化記錄 summary_attempts == 1。"""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            payload = json.dumps({"error": {"message": "invalid api key"}}).encode("utf-8")
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        g_url, j_url = _setup_dbs(tmp_path)
+        jobs_base = tmp_path / "jobs"
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(
+            'privacy = "allow-cloud"\n'
+            "[pipeline]\n"
+            'summary_llm = "profile:cloud_401"\n\n'
+            "[providers.cloud_401]\n"
+            'kind = "openai-compat"\n'
+            f'base_url = "http://127.0.0.1:{port}/v1"\n'
+            'model = "kimi-sim"\n'
+            'locality = "cloud"\n',
+            encoding="utf-8",
+        )
+        app = create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=jobs_base,
+            secrets_path=tmp_path / "secrets.toml",
+            job_executor=lambda task: task(),
+        )
+        with TestClient(app) as client:
+            r = client.post(
+                "/api/v1/jobs",
+                files={"raw_asr": ("u401.json", _minimal_raw_asr_payload("測試"), "application/json")},
+                data={"no_correction": "true", "no_summary": "false"},
+            )
+            assert r.status_code == 202
+            jid = r.json()["job_id"]
+            detail = client.get(f"/api/v1/jobs/{jid}").json()
+            assert detail["job_status"] == "llm_done"
+            assert detail["summary_status"] == "failed"
+            assert detail["result_summary"]["summary_attempts"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 
