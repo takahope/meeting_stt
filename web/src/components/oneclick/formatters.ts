@@ -100,7 +100,12 @@ export function computeJobProgressPercent(job: JobOut): number {
   if (job.job_status === 'llm_done' || job.job_status === 'human_reviewed') {
     return 100;
   }
-  if (job.job_status === 'queued' || job.job_status === 'pending' || !job.stage) {
+  if (
+    job.job_status === 'queued' ||
+    job.job_status === 'pending' ||
+    job.job_status === 'cancelled' ||
+    !job.stage
+  ) {
     return 0;
   }
   const stages = getStageSequenceForJob(job);
@@ -140,6 +145,10 @@ export function formatJobListStatus(job: JobOut): string {
       }
       return '處理中';
     }
+    case 'cancelling':
+      return '停止中…';
+    case 'cancelled':
+      return '已停止';
     case 'llm_done':
       return '已完成';
     case 'human_reviewed':

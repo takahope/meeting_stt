@@ -238,6 +238,7 @@ def generate_meeting_summary(
     ).ok
 
 
+# 供 review_api 等呼叫端偵測測試是否 monkeypatch 了 generate_meeting_summary
 _DEFAULT_GENERATE_MEETING_SUMMARY = generate_meeting_summary
 
 

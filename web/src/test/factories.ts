@@ -7,7 +7,9 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     (jobStatus === 'llm_done' || jobStatus === 'human_reviewed') &&
     !availableFiles.includes('summary');
   const summaryActive =
-    overrides.summary_status === 'queued' || overrides.summary_status === 'running';
+    overrides.summary_status === 'queued' ||
+    overrides.summary_status === 'running' ||
+    overrides.summary_status === 'cancelling';
   const defaultCanResummarize =
     !summaryActive &&
     (overrides.can_summarize !== undefined && !availableFiles.includes('summary')
@@ -52,7 +54,10 @@ export function makeJob(overrides: Partial<Schemas['JobOut']> = {}): Schemas['Jo
     queue_position: null,
     summary_status: null,
     summary_error: null,
+    summary_updated_at: null,
     summary_queue_position: null,
+    summary_retry_info: null,
+    retry_info: null,
     can_summarize: defaultCanSummarize,
     summarize_disabled_reason: null,
     can_resummarize: defaultCanResummarize,

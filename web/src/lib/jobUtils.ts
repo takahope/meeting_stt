@@ -19,7 +19,7 @@ export function parseSrtBlocks(srt: string): SrtBlock[] {
   });
 }
 
-export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running']);
+export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running', 'cancelling']);
 
 export function isJobActive(status: string | undefined): boolean {
   return status !== undefined && ACTIVE_JOB_STATUSES.has(status);

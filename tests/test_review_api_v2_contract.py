@@ -27,6 +27,7 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     ("POST", "/api/v1/jobs/batch-delete"),
     ("POST", "/api/v1/jobs/{job_id}/rerun"),
     ("POST", "/api/v1/jobs/{job_id}/summarize"),
+    ("POST", "/api/v1/jobs/{job_id}/summarize/cancel"),
     ("GET", "/api/v1/jobs/{job_id}/files/{kind}"),
     ("GET", "/api/v1/jobs/{job_id}/segments"),
     ("PUT", "/api/v1/jobs/{job_id}/final"),
@@ -147,10 +148,16 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     assert {
         "summary_status",
         "summary_error",
+        "summary_updated_at",
         "summary_queue_position",
+        "summary_retry_info",
+        "retry_info",
         "can_summarize",
         "summarize_disabled_reason",
     }.issubset(job_props.keys())
+    assert {"RetryInfoOut", "CancelSummarizeResponse"}.issubset(schemas.keys())
+    cancel_sum_ref = paths["/api/v1/jobs/{job_id}/summarize/cancel"]["post"]["responses"]["202"]["content"]["application/json"]["schema"].get("$ref")
+    assert cancel_sum_ref == "#/components/schemas/CancelSummarizeResponse"
 
     # 5. Ticket 53：單筆與批次刪除任務應有具名請求與回應模型
     del_res_ref = paths["/api/v1/jobs/{job_id}"]["delete"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
@@ -288,7 +295,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 57 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 58 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -324,6 +331,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     ("POST", "/api/v1/jobs/batch-delete", "/api/v1/jobs/batch-delete", {"json": {"job_ids": ["test-job-id"]}}),
     ("POST", "/api/v1/jobs/{job_id}/rerun", "/api/v1/jobs/test-job-id/rerun", {}),
     ("POST", "/api/v1/jobs/{job_id}/summarize", "/api/v1/jobs/test-job-id/summarize", {}),
+    ("POST", "/api/v1/jobs/{job_id}/summarize/cancel", "/api/v1/jobs/test-job-id/summarize/cancel", {}),
     ("GET", "/api/v1/jobs/{job_id}/files/{kind}", "/api/v1/jobs/test-job-id/files/transcript", {}),
     ("GET", "/api/v1/jobs/{job_id}/segments", "/api/v1/jobs/test-job-id/segments", {}),
     ("PUT", "/api/v1/jobs/{job_id}/final", "/api/v1/jobs/test-job-id/final", {"json": {"transcript": "測試文字"}}),
@@ -380,7 +388,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 57 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 58 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -390,7 +398,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 57
+    assert len(tested_v1) == 58
 
 
 @pytest.mark.parametrize(

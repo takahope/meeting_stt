@@ -53,6 +53,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
+import { useCancelJob } from '../../hooks/useCancelJob';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 
 const TAB_ICONS: Record<string, React.ReactNode> = {
@@ -91,6 +92,7 @@ export function JobDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
+  const cancelJob = useCancelJob();
 
   const [activeTab, setActiveTab] = useState<PreviewArtifactKind>('srt');
   const [userPickedTab, setUserPickedTab] = useState(false);
@@ -190,7 +192,7 @@ export function JobDetailPage() {
     }
     const firstSummaryAppeared = !prev.hadSummary && hadSummary;
     const resummarizeFinished =
-      (prev.summaryStatus === 'queued' || prev.summaryStatus === 'running') &&
+      isSummaryActive(prev.summaryStatus) &&
       currentStatus === null &&
       hadSummary;
     if (firstSummaryAppeared || resummarizeFinished) {
@@ -807,14 +809,43 @@ export function JobDetailPage() {
           <div className="flex-1 min-h-[280px] xl:min-h-0 overflow-y-auto p-5 bg-canvas">
             {!availableSet.has(activeTab) ? (
               activeTab === 'summary' && !active && job.job_status !== 'failed' ? (
-                job.summary_status === 'queued' || job.summary_status === 'running' ? (
+                job.summary_status === 'queued' ||
+                job.summary_status === 'running' ||
+                job.summary_status === 'cancelling' ? (
                   <div className="py-10 flex justify-center">
-                    <SummaryProgressNotice
-                      status={job.summary_status}
-                      queuePosition={job.summary_queue_position}
-                      llmLoading={job.llm_loading}
-                    />
+                    <div className="w-full max-w-lg rounded-md bg-surface border border-border p-4">
+                      <SummaryProgressNotice
+                        status={job.summary_status}
+                        queuePosition={job.summary_queue_position}
+                        llmLoading={job.llm_loading}
+                        retryInfo={job.summary_retry_info}
+                        onCancel={() =>
+                          cancelJob.requestCancel({
+                            jobId: job.job_id,
+                            kind: 'summarize',
+                            status: job.summary_status,
+                          })
+                        }
+                        cancelBusy={cancelJob.isCancellingTarget(job.job_id, 'summarize')}
+                      />
+                    </div>
                   </div>
+                ) : job.summary_status === 'cancelled' ? (
+                  <EmptyState
+                    title="已停止產生會議總結"
+                    description={
+                      job.summary_error || '已手動停止這次會議總結產生，既有逐字稿與字幕已保留。'
+                    }
+                    action={
+                      <Button
+                        variant="primary"
+                        disabled={!canOpenSummaryModal}
+                        onClick={() => openRerunModal('summary_only')}
+                      >
+                        產生會議總結
+                      </Button>
+                    }
+                  />
                 ) : job.summary_status === 'failed' ? (
                   <EmptyState
                     title="會議總結產生失敗"
@@ -889,16 +920,48 @@ export function JobDetailPage() {
             ) : (
               <>
                 {activeTab === 'summary' &&
-                (job.summary_status === 'queued' || job.summary_status === 'running') ? (
-                  <div className="mb-4 rounded-md bg-primary-soft/30 border border-primary/40 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                (job.summary_status === 'queued' ||
+                  job.summary_status === 'running' ||
+                  job.summary_status === 'cancelling') ? (
+                  <div className="mb-4 rounded-md bg-primary-soft/30 border border-primary/40 px-4 py-3 flex flex-col gap-2">
                     <SummaryProgressNotice
                       status={job.summary_status}
                       queuePosition={job.summary_queue_position}
                       llmLoading={job.llm_loading}
+                      retryInfo={job.summary_retry_info}
+                      onCancel={() =>
+                        cancelJob.requestCancel({
+                          jobId: job.job_id,
+                          kind: 'summarize',
+                          status: job.summary_status,
+                        })
+                      }
+                      cancelBusy={cancelJob.isCancellingTarget(job.job_id, 'summarize')}
                     />
                     <span className="text-ui-xs text-text-muted">
                       新版總結完成後將自動刷新預覽
                     </span>
+                  </div>
+                ) : null}
+
+                {activeTab === 'summary' && job.summary_status === 'cancelled' ? (
+                  <div className="mb-4 rounded-md bg-surface-elevated border border-border px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-ui-sm font-semibold text-text-main">
+                        已停止重新生成會議總結
+                      </span>
+                      <span className="text-ui-xs text-text-muted break-words">
+                        {job.summary_error || '已手動停止本次重新生成，下方保留舊版會議總結。'}
+                      </span>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!canOpenSummaryModal}
+                      onClick={() => openRerunModal('summary_only')}
+                    >
+                      重新設定並重試
+                    </Button>
                   </div>
                 ) : null}
 
@@ -991,6 +1054,8 @@ export function JobDetailPage() {
           }
         }}
       />
+
+      <ConfirmDialog {...cancelJob.confirmDialogProps} />
     </div>
   );
 }
