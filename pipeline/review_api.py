@@ -67,9 +67,21 @@ def _default_jobs_base() -> Path:
 class _SummaryTaskState:
     """單獨補產會議總結執行期狀態。"""
 
-    status: Literal["queued", "running", "failed"]
+    status: Literal["queued", "running", "cancelling", "cancelled", "failed"]
     error: str | None = None
     summary_llm_spec: str | None = None
+
+
+@dataclass
+class _ActiveTaskHandle:
+    """背景任務或補產總結的執行期狀態與取消控制柄。"""
+
+    queue_id: str
+    job_id: str
+    kind: Literal["job", "summarize"]
+    token: Any
+    state: Literal["queued", "running", "cancelling", "committed", "cancelled", "finished"] = "queued"
+    retry_info: dict[str, Any] | None = None
 
 
 def _summarize_queue_id(job_id: str) -> str:
@@ -152,13 +164,26 @@ def create_app(
     _running_job_id: list[str | None] = [None]   # 目前正在執行的任務 ID
     _queued_job_ids: list[str] = []              # 佇列中等待的任務 ID（依 FIFO 順序）
     _summary_tasks: dict[str, _SummaryTaskState] = {}  # 單獨補產會議總結執行期狀態（以 job_id 為鍵）
+    _handles: dict[str, _ActiveTaskHandle] = {}  # 以 queue_id 為鍵的執行控制柄
     _queue_lock = threading.Lock()
     _config_lock = threading.RLock()
 
-    def _make_tracked_task(job_id_str: str, inner: Callable[[], None]) -> Callable[[], None]:
-        """包裝任務以追蹤執行中的 job_id 與排隊順位。"""
+    def _make_tracked_task(
+        job_id_str: str,
+        inner: Callable[[], None],
+        handle: "_ActiveTaskHandle | None" = None,
+    ) -> Callable[[], None]:
+        """包裝任務以追蹤執行中的 job_id 與排隊順位，並於啟動前檢查是否已被取消。"""
         def _wrapper() -> None:
             with _queue_lock:
+                if handle is not None and handle.state in ("cancelled", "cancelling", "finished"):
+                    if job_id_str in _queued_job_ids:
+                        _queued_job_ids.remove(job_id_str)
+                    if _handles.get(job_id_str) is handle:
+                        _handles.pop(job_id_str, None)
+                    return
+                if handle is not None:
+                    handle.state = "running"
                 _running_job_id[0] = job_id_str
                 if job_id_str in _queued_job_ids:
                     _queued_job_ids.remove(job_id_str)
@@ -167,12 +192,25 @@ def create_app(
             finally:
                 with _queue_lock:
                     _running_job_id[0] = None
+                    if handle is not None and _handles.get(job_id_str) is handle:
+                        if handle.state != "finished":
+                            handle.state = "finished"
+                        handle.retry_info = None
+                        _handles.pop(job_id_str, None)
         return _wrapper
 
-    def _enqueue_job(job_id_str: str, inner: Callable[[], None]) -> None:
+    def _enqueue_job(
+        job_id_str: str,
+        inner: Callable[[], None],
+        handle: "_ActiveTaskHandle | None" = None,
+    ) -> None:
         """將任務放入佇列（或在注入的 executor 中執行），並記錄佇列順序。"""
-        tracked = _make_tracked_task(job_id_str, inner)
+        tracked = _make_tracked_task(job_id_str, inner, handle=handle)
         with _queue_lock:
+            if handle is not None and handle.state != "queued":
+                return
+            if handle is not None:
+                _handles[job_id_str] = handle
             _queued_job_ids.append(job_id_str)
         if job_executor is not None:
             try:
@@ -181,6 +219,8 @@ def create_app(
                 with _queue_lock:
                     if job_id_str in _queued_job_ids:
                         _queued_job_ids.remove(job_id_str)
+                    if handle is not None and _handles.get(job_id_str) is handle:
+                        _handles.pop(job_id_str, None)
                 raise
         else:
             _job_queue.put(tracked)
@@ -468,6 +508,14 @@ def create_app(
         locality: Literal["local", "cloud"]
         seconds: float
 
+    class RetryInfoOut(BaseModel):
+        """雲端 LLM 重試即時進度資訊（不含金鑰）。"""
+
+        attempt: int
+        max_attempts: int
+        retry_in_sec: float | None = None
+        last_error: str | None = None
+
     class JobOut(BaseModel):
         """單筆任務摘要模型（已過濾敏感會議內容）。"""
 
@@ -504,9 +552,12 @@ def create_app(
         # ticket 48 新增欄位
         queue_position: int | None = None
         # ticket 49 新增欄位（補產會議總結執行期與資格狀態）
-        summary_status: Literal["queued", "running", "failed"] | None = None
+        summary_status: Literal["queued", "running", "cancelling", "cancelled", "failed"] | None = None
         summary_error: str | None = None
+        summary_updated_at: str | None = None
         summary_queue_position: int | None = None
+        summary_retry_info: RetryInfoOut | None = None
+        retry_info: RetryInfoOut | None = None
         can_summarize: bool = False
         summarize_disabled_reason: str | None = None
         # ticket 59 新增欄位（會議總結重新生成資格狀態）
@@ -546,6 +597,12 @@ def create_app(
 
         job_id: str
         summary_status: Literal["queued"]
+
+    class CancelSummarizeResponse(BaseModel):
+        """取消單獨補產會議總結回應模型（202 Accepted）。"""
+
+        job_id: str
+        summary_status: Literal["cancelling", "cancelled"]
 
     class JobListResponse(BaseModel):
         """任務列表回應模型。"""
@@ -1673,8 +1730,8 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         orig_status = original.get("job_status", "")
-        if orig_status in ("queued", "running"):
-            raise HTTPException(status_code=409, detail="原任務仍在等待或執行中，無法重跑")
+        if orig_status in ("queued", "running", "cancelling"):
+            raise HTTPException(status_code=409, detail="原任務仍在等待、執行或停止中，無法重跑")
 
         # ── 解析原任務 request_params（缺參數時以系統設定與任務欄位補齊；僅 JSON 損毀才回 409）
         raw_params_val = original.get("request_params")
@@ -2217,37 +2274,183 @@ def create_app(
             provider = None
             agy_model = getattr(cfg, "agy_model", None)
 
+        from pipeline.cancellation import CancelToken, CancelledError  # noqa: PLC0415
+
+        if record.get("summary_status") in ("queued", "running", "cancelling"):
+            raise HTTPException(status_code=409, detail="此任務已有會議總結正在排隊或產生中")
+
+        sum_qid = _summarize_queue_id(job_id)
+        token = CancelToken()
+        handle = _ActiveTaskHandle(
+            queue_id=sum_qid,
+            job_id=job_id,
+            kind="summarize",
+            token=token,
+            state="queued",
+        )
+
         with _queue_lock:
             existing = _summary_tasks.get(job_id)
-            if existing is not None and existing.status in ("queued", "running"):
+            existing_handle = _handles.get(sum_qid)
+            if (
+                (existing is not None and existing.status in ("queued", "running", "cancelling"))
+                or (
+                    existing_handle is not None
+                    and existing_handle.state in ("queued", "running", "cancelling", "committed")
+                )
+            ):
                 raise HTTPException(status_code=409, detail="此任務已有會議總結正在排隊或產生中")
+            _handles[sum_qid] = handle
             _summary_tasks[job_id] = _SummaryTaskState(
                 status="queued",
                 summary_llm_spec=effective_summary_llm,
             )
 
+        try:
+            j_repo_q = open_job_repo(j_url)
+            try:
+                j_repo_q.update_summary_status(job_id, "queued", None)
+            finally:
+                _close_quietly(j_repo_q)
+        except Exception as exc:
+            with _queue_lock:
+                if _handles.get(sum_qid) is handle:
+                    _handles.pop(sum_qid, None)
+                _summary_tasks.pop(job_id, None)
+            raise HTTPException(status_code=500, detail=f"資料庫更新失敗：{exc}") from exc
+
+        def _persist_summary_state(
+            status_val: str | None,
+            err_val: str | None = None,
+            *,
+            only_if_status: Any = None,
+        ) -> None:
+            try:
+                repo_tmp = open_job_repo(j_url)
+                try:
+                    repo_tmp.update_summary_status(
+                        job_id, status_val, err_val, only_if_status=only_if_status
+                    )
+                finally:
+                    _close_quietly(repo_tmp)
+            except Exception:
+                pass
+
         def _run_summarize() -> None:
             with _queue_lock:
-                if job_id in _summary_tasks:
-                    _summary_tasks[job_id].status = "running"
-                    _summary_tasks[job_id].error = None
+                if handle.state != "running" or handle.token.is_cancelled:
+                    skip_run = True
+                else:
+                    skip_run = False
+                    if job_id in _summary_tasks:
+                        _summary_tasks[job_id].status = "running"
+                        _summary_tasks[job_id].error = None
+            if skip_run:
+                _persist_summary_state("cancelled", "使用者已手動停止處理")
+                with _queue_lock:
+                    _summary_tasks.pop(job_id, None)
+                    handle.retry_info = None
+                    handle.state = "finished"
+                return
+
+            _persist_summary_state("running", None, only_if_status="queued")
+            if handle.token.is_cancelled:
+                _persist_summary_state("cancelled", "使用者已手動停止處理")
+                with _queue_lock:
+                    _summary_tasks.pop(job_id, None)
+                    handle.retry_info = None
+                    handle.state = "finished"
+                return
+
+            def _on_attempt(progress: Any) -> None:
+                deadline = (
+                    (time.monotonic() + float(progress.retry_in_sec))
+                    if progress.retry_in_sec is not None
+                    else None
+                )
+                with _queue_lock:
+                    if handle.state in ("running", "cancelling"):
+                        handle.retry_info = {
+                            "attempt": int(progress.attempt),
+                            "max_attempts": int(progress.max_attempts),
+                            "retry_in_sec": (
+                                float(progress.retry_in_sec)
+                                if progress.retry_in_sec is not None
+                                else None
+                            ),
+                            "retry_until": deadline,
+                            "last_error": progress.last_error,
+                        }
+
+            def _before_commit() -> bool:
+                with _queue_lock:
+                    if handle.state != "running" or handle.token.is_cancelled:
+                        return False
+                    handle.state = "committed"
+                    handle.retry_info = None
+                    return True
+
             try:
                 import pipeline.summarizer as _summarizer  # noqa: PLC0415
                 from pipeline.outputs import summary_path_for  # noqa: PLC0415
 
                 target = summary_path_for(transcript_path)
-                ok = _summarizer.generate_meeting_summary(
-                    transcript_path,
-                    target,
-                    agy_model=agy_model,
-                    provider=provider,
+                default_gen = getattr(
+                    _summarizer,
+                    "_DEFAULT_GENERATE_MEETING_SUMMARY",
+                    _summarizer.generate_meeting_summary,
                 )
-                if not ok:
+                if _summarizer.generate_meeting_summary is not default_gen:
+                    ok_legacy = _summarizer.generate_meeting_summary(
+                        transcript_path,
+                        target,
+                        agy_model=agy_model,
+                        provider=provider,
+                    )
+                    if not _before_commit():
+                        res = _summarizer.SummaryResult(
+                            ok=False,
+                            cancelled=True,
+                            error="使用者已手動停止處理",
+                        )
+                    elif ok_legacy:
+                        res = _summarizer.SummaryResult(ok=True)
+                    else:
+                        res = _summarizer.SummaryResult(
+                            ok=False,
+                            cancelled=False,
+                            error="產生會議總結失敗，請確認模型設定與服務連線後重試",
+                        )
+                else:
+                    res = _summarizer.run_meeting_summary(
+                        transcript_path,
+                        target,
+                        agy_model=agy_model,
+                        provider=provider,
+                        cancel_token=handle.token,
+                        on_attempt=_on_attempt,
+                        before_commit=_before_commit,
+                    )
+
+                if res.cancelled:
+                    cancel_reason = res.error or "使用者已手動停止處理"
+                    _persist_summary_state("cancelled", cancel_reason)
+                    with _queue_lock:
+                        _summary_tasks.pop(job_id, None)
+                        handle.retry_info = None
+                        handle.state = "finished"
+                    return
+
+                if not res.ok:
+                    fail_reason = res.error or "產生會議總結失敗，請確認模型設定與服務連線後重試"
+                    _persist_summary_state("failed", fail_reason)
                     with _queue_lock:
                         _summary_tasks[job_id] = _SummaryTaskState(
                             status="failed",
-                            error="產生會議總結失敗，請確認模型設定與服務連線後重試",
+                            error=fail_reason,
                         )
+                        handle.retry_info = None
+                        handle.state = "finished"
                     return
 
                 if effective_docx:
@@ -2267,23 +2470,153 @@ def create_app(
                         finally:
                             _close_quietly(w_repo)
 
+                _persist_summary_state(None, None)
                 with _queue_lock:
                     _summary_tasks.pop(job_id, None)
-            except Exception as exc:  # noqa: BLE001
+                    handle.retry_info = None
+                    handle.state = "finished"
+            except CancelledError as exc:
+                cancel_reason = str(exc) or "使用者已手動停止處理"
+                _persist_summary_state("cancelled", cancel_reason)
                 with _queue_lock:
-                    _summary_tasks[job_id] = _SummaryTaskState(
-                        status="failed",
-                        error=str(exc) or "產生會議總結時發生未預期錯誤",
-                    )
+                    _summary_tasks.pop(job_id, None)
+                    handle.retry_info = None
+                    handle.state = "finished"
+            except Exception as exc:  # noqa: BLE001
+                if handle.token.is_cancelled:
+                    _persist_summary_state("cancelled", "使用者已手動停止處理")
+                    with _queue_lock:
+                        _summary_tasks.pop(job_id, None)
+                        handle.retry_info = None
+                        handle.state = "finished"
+                else:
+                    err_msg = str(exc) or "產生會議總結時發生未預期錯誤"
+                    _persist_summary_state("failed", err_msg)
+                    with _queue_lock:
+                        _summary_tasks[job_id] = _SummaryTaskState(
+                            status="failed",
+                            error=err_msg,
+                        )
+                        handle.retry_info = None
+                        handle.state = "finished"
 
         try:
-            _enqueue_job(_summarize_queue_id(job_id), _run_summarize)
+            _enqueue_job(sum_qid, _run_summarize, handle=handle)
         except Exception:
             with _queue_lock:
+                if _handles.get(sum_qid) is handle:
+                    _handles.pop(sum_qid, None)
                 _summary_tasks.pop(job_id, None)
+            _persist_summary_state(None, None)
             raise
 
         return SummarizeJobAcceptedResponse(job_id=job_id, summary_status="queued")
+
+    # ── POST /api/v1/jobs/{id}/summarize/cancel ───────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/summarize/cancel",
+        response_model=CancelSummarizeResponse,
+        status_code=202,
+        responses={
+            404: {"description": "任務不存在"},
+            409: {"description": "會議總結已完成、已停止或目前無進行中之總結任務"},
+        },
+    )
+    def cancel_summarize_job(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> CancelSummarizeResponse:
+        """手動停止排隊中或執行中的單獨補產會議總結工作。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        sum_qid = _summarize_queue_id(job_id)
+        token_to_cancel: Any = None
+        action: Literal[
+            "none",
+            "cancelled_queued",
+            "cancelling_running",
+            "already_cancelling",
+            "already_committed",
+        ] = "none"
+
+        with _queue_lock:
+            handle = _handles.get(sum_qid)
+            if handle is not None:
+                if handle.state == "queued":
+                    handle.state = "cancelled"
+                    if sum_qid in _queued_job_ids:
+                        _queued_job_ids.remove(sum_qid)
+                    _handles.pop(sum_qid, None)
+                    _summary_tasks.pop(job_id, None)
+                    token_to_cancel = handle.token
+                    action = "cancelled_queued"
+                elif handle.state == "running":
+                    handle.state = "cancelling"
+                    handle.retry_info = None
+                    if job_id in _summary_tasks:
+                        _summary_tasks[job_id].status = "cancelling"
+                    token_to_cancel = handle.token
+                    action = "cancelling_running"
+                elif handle.state == "cancelling":
+                    action = "already_cancelling"
+                elif handle.state == "committed":
+                    action = "already_committed"
+
+        if action == "already_committed":
+            raise HTTPException(status_code=409, detail="會議總結已完成")
+
+        if action == "already_cancelling":
+            return CancelSummarizeResponse(job_id=job_id, summary_status="cancelling")
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+
+        if action == "cancelled_queued":
+            if token_to_cancel is not None:
+                token_to_cancel.cancel()
+            j_repo_c = open_job_repo(j_url)
+            try:
+                j_repo_c.update_summary_status(job_id, "cancelled", "使用者已手動停止處理")
+            finally:
+                _close_quietly(j_repo_c)
+            return CancelSummarizeResponse(job_id=job_id, summary_status="cancelled")
+
+        if action == "cancelling_running":
+            if token_to_cancel is not None:
+                token_to_cancel.cancel()
+            j_repo_r = open_job_repo(j_url)
+            try:
+                j_repo_r.update_summary_status(
+                    job_id,
+                    "cancelling",
+                    None,
+                    only_if_status=("queued", "running"),
+                )
+            finally:
+                _close_quietly(j_repo_r)
+            return CancelSummarizeResponse(job_id=job_id, summary_status="cancelling")
+
+        # 記憶體中無活躍 handle：檢查 DB 狀態判定 404 或 409
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            _close_quietly(j_repo)
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        db_sum_status = record.get("summary_status")
+        if db_sum_status == "cancelling":
+            return CancelSummarizeResponse(job_id=job_id, summary_status="cancelling")
+        if db_sum_status == "cancelled":
+            raise HTTPException(status_code=409, detail="會議總結已停止")
+        if db_sum_status == "failed":
+            raise HTTPException(status_code=409, detail="會議總結已失敗結束")
+        if "summary" in _resolve_job_files(record):
+            raise HTTPException(status_code=409, detail="會議總結已完成")
+        raise HTTPException(status_code=409, detail="目前沒有進行中的會議總結任務")
 
     def _validate_diarization_backend(raw_value: str) -> str:
         """驗證並修剪說話者辨識後端名稱；空值或未知後端時拋出 400 HTTPException。"""
@@ -2765,8 +3098,8 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         job_status = record.get("job_status", "")
-        if job_status in ("queued", "running"):
-            raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法刪除音訊")
+        if job_status in ("queued", "running", "cancelling"):
+            raise HTTPException(status_code=409, detail="任務仍在等待、執行或停止中，無法刪除音訊")
 
         audio_path_str = record.get("audio_path")
         if audio_path_str:
@@ -2877,13 +3210,18 @@ def create_app(
 
                 summary_state = _summary_tasks.get(job_id)
                 sum_qid = _summarize_queue_id(job_id)
+                main_handle = _handles.get(job_id)
+                sum_handle = _handles.get(sum_qid)
                 is_active = (
-                    record.get("job_status") in ("queued", "running")
+                    record.get("job_status") in ("queued", "running", "cancelling")
+                    or record.get("summary_status") in ("queued", "running", "cancelling")
                     or job_id == _running_job_id[0]
                     or job_id in _queued_job_ids
                     or sum_qid == _running_job_id[0]
                     or sum_qid in _queued_job_ids
-                    or (summary_state is not None and summary_state.status in ("queued", "running"))
+                    or (main_handle is not None and main_handle.state in ("queued", "running", "cancelling", "committed"))
+                    or (sum_handle is not None and sum_handle.state in ("queued", "running", "cancelling", "committed"))
+                    or (summary_state is not None and summary_state.status in ("queued", "running", "cancelling"))
                 )
                 if is_active:
                     return False, 409, "任務仍在排隊、執行中或正在補產會議總結，無法刪除"
@@ -3043,37 +3381,78 @@ def create_app(
             return False
         return bool(llama_manager.status(prof.model_path).state == "loading")
 
+    def _format_live_retry_info(raw_info: "dict[str, Any] | None") -> "RetryInfoOut | None":
+        """將記憶體重試進度快照轉換為 RetryInfoOut，並即時計算剩餘倒數秒數。"""
+        if not raw_info:
+            return None
+        retry_in: float | None = raw_info.get("retry_in_sec")
+        deadline = raw_info.get("retry_until")
+        if retry_in is not None and deadline is not None:
+            remaining = max(0.0, float(deadline) - time.monotonic())
+            if float(retry_in) >= 1.0:
+                retry_in = float(math.ceil(remaining)) if remaining > 0.0 else 0.0
+            else:
+                retry_in = round(remaining, 2)
+        return RetryInfoOut(
+            attempt=int(raw_info["attempt"]),
+            max_attempts=int(raw_info["max_attempts"]),
+            retry_in_sec=retry_in,
+            last_error=raw_info.get("last_error"),
+        )
+
     def _with_live_job_fields(job: dict[str, Any]) -> dict[str, Any]:
         """附加即時執行狀態：llm_loading、queue_position 與補產總結執行期欄位。"""
         jid = job.get("job_id")
         available = set(job.get("available_files") or [])
-        can_sum, disabled_reason = _compute_summarize_eligibility(job, available)
-        job["can_summarize"] = can_sum
-        job["summarize_disabled_reason"] = disabled_reason
 
         job["queue_position"] = None
-        job["summary_status"] = None
-        job["summary_error"] = None
         job["summary_queue_position"] = None
+        job["summary_retry_info"] = None
+        job["retry_info"] = None
         summary_llm_spec: str | None = None
 
         with _queue_lock:
+            if jid:
+                main_handle = _handles.get(jid)
+                if main_handle is not None and main_handle.state in ("queued", "running", "cancelling"):
+                    job["job_status"] = main_handle.state
+                    job["retry_info"] = _format_live_retry_info(main_handle.retry_info)
             if job.get("job_status") == "queued" and jid in _queued_job_ids:
                 job["queue_position"] = _queued_job_ids.index(jid)
+
+            sum_handle = _handles.get(_summarize_queue_id(jid)) if jid else None
+            if sum_handle is not None and sum_handle.state in ("queued", "running", "cancelling", "committed"):
+                job["summary_status"] = (
+                    "running" if sum_handle.state == "committed" else sum_handle.state
+                )
+                if sum_handle.state in ("queued", "running"):
+                    job["summary_error"] = None
+                job["summary_retry_info"] = _format_live_retry_info(sum_handle.retry_info)
             if jid and jid in _summary_tasks:
                 s_info = _summary_tasks[jid]
-                job["summary_status"] = s_info.status
-                job["summary_error"] = s_info.error
+                if sum_handle is None:
+                    job["summary_status"] = s_info.status
+                    job["summary_error"] = s_info.error
                 summary_llm_spec = s_info.summary_llm_spec
-                if job["summary_status"] == "queued":
-                    sum_qid = _summarize_queue_id(jid)
-                    if sum_qid in _queued_job_ids:
-                        job["summary_queue_position"] = _queued_job_ids.index(sum_qid)
 
-        if job.get("summary_status") in ("queued", "running"):
+            if job.get("summary_status") == "queued" and jid:
+                sum_qid = _summarize_queue_id(jid)
+                if sum_qid in _queued_job_ids:
+                    job["summary_queue_position"] = _queued_job_ids.index(sum_qid)
+
+        can_sum, disabled_reason = _compute_summarize_eligibility(job, available)
+        if job.get("summary_status") in ("queued", "running", "cancelling"):
+            job["can_summarize"] = False
+            job["summarize_disabled_reason"] = None
             job["can_resummarize"] = False
-            job["resummarize_disabled_reason"] = "此任務已有會議總結正在排隊或產生中"
+            job["resummarize_disabled_reason"] = (
+                "會議總結正在停止中"
+                if job.get("summary_status") == "cancelling"
+                else "此任務已有會議總結正在排隊或產生中"
+            )
         else:
+            job["can_summarize"] = can_sum
+            job["summarize_disabled_reason"] = disabled_reason
             can_resum, resum_disabled_reason, _ = _check_summarize_prereqs(
                 job, available, allow_existing=True
             )
@@ -5958,7 +6337,7 @@ def create_app(
             record = j_repo.get_job(body.job_id)
             if record is None:
                 raise HTTPException(status_code=404, detail=f"任務不存在：{body.job_id}")
-            if record.get("job_status", "") in ("queued", "running"):
+            if record.get("job_status", "") in ("queued", "running", "cancelling"):
                 raise HTTPException(status_code=409, detail="任務仍在排隊或執行中，無法匯入樣本")
             playable_audio_path = _resolve_playable_audio_path(record, j_repo)
         finally:
@@ -6666,7 +7045,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         job_status = record.get("job_status", "")
-        if job_status in ("queued", "running"):
+        if job_status in ("queued", "running", "cancelling"):
             _close_quietly(j_repo)
             raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法重新匯出")
 
@@ -7205,7 +7584,7 @@ def create_app(
             record = j_repo.get_job(job_id)
             if record is None:
                 raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
-            if record.get("job_status", "") in ("queued", "running"):
+            if record.get("job_status", "") in ("queued", "running", "cancelling"):
                 raise HTTPException(status_code=409, detail="任務仍在等待或執行中，無法確認說話者")
             playable_audio_path = _resolve_playable_audio_path(record, j_repo)
         finally:
@@ -8506,7 +8885,14 @@ def _resolve_job_files(record: dict[str, Any]) -> dict[str, Path]:
 # CLI（meeting import-raw／transcribe）寫入的完成狀態；API 對外統一為 llm_done
 _LEGACY_DONE_STATUSES = ("done", "partial")
 
-_JOB_TIMESTAMP_FIELDS = ("created_at", "started_at", "finished_at", "reviewed_at", "stage_started_at")
+_JOB_TIMESTAMP_FIELDS = (
+    "created_at",
+    "started_at",
+    "finished_at",
+    "reviewed_at",
+    "stage_started_at",
+    "summary_updated_at",
+)
 
 
 def _utc_iso(value: Any) -> Any:

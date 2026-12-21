@@ -3,6 +3,7 @@ import { ArrowLeft, Download, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { isSummaryActive } from '../../components/jobs/jobFormatters';
 import {
   computeJobProgressPercent,
   downloadJobFile,
@@ -144,7 +145,11 @@ export function OneClickMeetingPage() {
     typeof document !== 'undefined' ? document.title : '會議轉錄 — Meeting STT',
   );
   const wasInProgressRef = useRef(false);
-  const prevJobSummaryRef = useRef<{ jobId: string; hadSummary: boolean } | null>(null);
+  const prevJobSummaryRef = useRef<{
+    jobId: string;
+    hadSummary: boolean;
+    summaryStatus: Schemas['JobOut']['summary_status'];
+  } | null>(null);
   const notifiedJobIdRef = useRef<string | null>(null);
   const [active, setActive] = useState(false);
   const [downloadingKind, setDownloadingKind] = useState<DownloadKind | null>(null);
@@ -175,8 +180,7 @@ export function OneClickMeetingPage() {
   });
 
   const currentJob = jobQuery.data;
-  const isSummarizing =
-    currentJob?.summary_status === 'queued' || currentJob?.summary_status === 'running';
+  const isSummarizing = isSummaryActive(currentJob?.summary_status);
 
   useEffect(() => {
     setActive(isJobInProgress(currentJob?.job_status) || isSummarizing);
@@ -191,21 +195,37 @@ export function OneClickMeetingPage() {
   useEffect(() => {
     if (!currentJob) return;
     const hadSummary = availableSet.has('summary');
+    const currentStatus = currentJob.summary_status ?? null;
     const prev = prevJobSummaryRef.current;
     if (!prev || prev.jobId !== currentJob.job_id) {
-      prevJobSummaryRef.current = { jobId: currentJob.job_id, hadSummary };
+      prevJobSummaryRef.current = {
+        jobId: currentJob.job_id,
+        hadSummary,
+        summaryStatus: currentStatus,
+      };
       return;
     }
-    if (!prev.hadSummary && hadSummary) {
-      prevJobSummaryRef.current = { jobId: currentJob.job_id, hadSummary: true };
+    const firstSummaryAppeared = !prev.hadSummary && hadSummary;
+    const resummarizeFinished =
+      isSummaryActive(prev.summaryStatus) && currentStatus === null && hadSummary;
+    if (firstSummaryAppeared || resummarizeFinished) {
+      prevJobSummaryRef.current = {
+        jobId: currentJob.job_id,
+        hadSummary: true,
+        summaryStatus: currentStatus,
+      };
       void queryClient.invalidateQueries({
         queryKey: ['job-file', currentJob.job_id, 'summary'],
       });
       pushToast({ variant: 'success', title: '會議總結已產生' });
       return;
     }
-    if (prev.hadSummary !== hadSummary) {
-      prevJobSummaryRef.current = { jobId: currentJob.job_id, hadSummary };
+    if (prev.hadSummary !== hadSummary || prev.summaryStatus !== currentStatus) {
+      prevJobSummaryRef.current = {
+        jobId: currentJob.job_id,
+        hadSummary,
+        summaryStatus: currentStatus,
+      };
     }
   }, [currentJob, availableSet, queryClient, pushToast]);
 

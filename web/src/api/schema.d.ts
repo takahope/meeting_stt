@@ -578,6 +578,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}/summarize/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Summarize Job
+         * @description 手動停止排隊中或執行中的單獨補產會議總結工作。
+         */
+        post: operations["cancel_summarize_job_api_v1_jobs__job_id__summarize_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/recordings": {
         parameters: {
             query?: never;
@@ -1295,6 +1315,19 @@ export interface components {
             supports_word_timestamps: boolean;
         };
         /**
+         * CancelSummarizeResponse
+         * @description 取消單獨補產會議總結回應模型（202 Accepted）。
+         */
+        CancelSummarizeResponse: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Summary Status
+             * @enum {string}
+             */
+            summary_status: "cancelling" | "cancelled";
+        };
+        /**
          * ConfirmJobSpeakerItem
          * @description 任務說話者確認單筆項目。
          */
@@ -1964,6 +1997,7 @@ export interface components {
             } | null;
             /** Resummarize Disabled Reason */
             resummarize_disabled_reason?: string | null;
+            retry_info?: components["schemas"]["RetryInfoOut"] | null;
             /** Reviewed At */
             reviewed_at?: string | null;
             /** Stage */
@@ -1982,8 +2016,11 @@ export interface components {
             summary_error?: string | null;
             /** Summary Queue Position */
             summary_queue_position?: number | null;
+            summary_retry_info?: components["schemas"]["RetryInfoOut"] | null;
             /** Summary Status */
-            summary_status?: ("queued" | "running" | "failed") | null;
+            summary_status?: ("queued" | "running" | "cancelling" | "cancelled" | "failed") | null;
+            /** Summary Updated At */
+            summary_updated_at?: string | null;
             /** Title */
             title?: string | null;
             /** Transcript Path */
@@ -2661,6 +2698,20 @@ export interface components {
             summary_llm?: string | null;
             /** Timing Engine */
             timing_engine?: string | null;
+        };
+        /**
+         * RetryInfoOut
+         * @description 雲端 LLM 重試即時進度資訊（不含金鑰）。
+         */
+        RetryInfoOut: {
+            /** Attempt */
+            attempt: number;
+            /** Last Error */
+            last_error?: string | null;
+            /** Max Attempts */
+            max_attempts: number;
+            /** Retry In Sec */
+            retry_in_sec?: number | null;
         };
         /**
          * RevokeAliasPreviewItem
@@ -4658,6 +4709,51 @@ export interface operations {
                 content?: never;
             };
             /** @description 任務狀態不符、已有總結、缺少或外部逐字稿，或已有補產進行中 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_summarize_job_api_v1_jobs__job_id__summarize_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelSummarizeResponse"];
+                };
+            };
+            /** @description 任務不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 會議總結已完成、已停止或目前無進行中之總結任務 */
             409: {
                 headers: {
                     [name: string]: unknown;

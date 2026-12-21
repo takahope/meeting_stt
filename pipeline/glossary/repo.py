@@ -674,16 +674,42 @@ class JobRepo(ABC):
 
     @abstractmethod
     def mark_stale_jobs_failed(self, error_message: str = "服務重啟中斷") -> int:
-        """將殘留的 queued / running 任務標為 failed。
+        """將殘留的 queued / running / cancelling 主任務與總結標為 failed。
 
-        服務啟動時呼叫，確保前次異常結束留下的任務不會永遠卡在等待狀態。
+        服務啟動時呼叫，確保前次異常結束留下的任務不會永遠卡在等待狀態；
+        已停止（``cancelled``）與既成檔案完整保留。
 
         Args:
-            error_message: 寫入 error_message 欄位的原因說明。
+            error_message: 寫入 error_message / summary_error 欄位的原因說明。
 
         Returns:
             受影響的任務筆數。
         """
+
+    @abstractmethod
+    def update_summary_status(
+        self,
+        job_id: str,
+        status: str | None,
+        error: str | None = None,
+        *,
+        only_if_status: str | Sequence[str] | None = None,
+    ) -> bool:
+        """更新任務的 summary_status、summary_error 與 summary_updated_at。
+
+        Args:
+            job_id:         任務 ID。
+            status:         目標總結狀態（queued / running / cancelling / cancelled / failed / None）。
+            error:          失敗或停止原因摘要（不含金鑰）。
+            only_if_status: 若指定，僅於目前 summary_status 相符時才更新（條件寫入）。
+
+        Returns:
+            是否實際更新了任務列。
+        """
+
+    @abstractmethod
+    def update_job_cancelling(self, job_id: str) -> None:
+        """將尚未終止的主任務狀態標記為 cancelling。"""
 
     @abstractmethod
     def update_job_started(self, job_id: str) -> None:
@@ -1950,18 +1976,100 @@ class _SqliteJobRepo(JobRepo):
         self._conn.commit()
 
     def mark_stale_jobs_failed(self, error_message: str = "服務重啟中斷") -> int:
-        result = self._conn.execute(
+        affected_row = self._conn.execute(
+            """
+            SELECT COUNT(*) FROM transcription_jobs
+             WHERE job_status IN ('queued', 'running', 'cancelling')
+                OR summary_status IN ('queued', 'running', 'cancelling')
+            """
+        ).fetchone()
+        affected_count = int(affected_row[0]) if affected_row else 0
+        self._conn.execute(
             """
             UPDATE transcription_jobs
                SET job_status='failed',
                    finished_at=CURRENT_TIMESTAMP,
-                   error_message=?
-             WHERE job_status IN ('queued', 'running')
+                   error_message=?,
+                   stage=NULL,
+                   stage_progress=NULL,
+                   stage_started_at=NULL,
+                   llm_loading=0
+             WHERE job_status IN ('queued', 'running', 'cancelling')
+            """,
+            (error_message,),
+        )
+        self._conn.execute(
+            """
+            UPDATE transcription_jobs
+               SET summary_status='failed',
+                   summary_error=?,
+                   summary_updated_at=CURRENT_TIMESTAMP
+             WHERE summary_status IN ('queued', 'running', 'cancelling')
             """,
             (error_message,),
         )
         self._conn.commit()
-        return result.rowcount
+        return affected_count
+
+    def update_summary_status(
+        self,
+        job_id: str,
+        status: str | None,
+        error: str | None = None,
+        *,
+        only_if_status: str | Sequence[str] | None = None,
+    ) -> bool:
+        if isinstance(only_if_status, (list, tuple, set, frozenset)):
+            statuses = list(only_if_status)
+            if not statuses:
+                return False
+            placeholders = ",".join("?" * len(statuses))
+            cur = self._conn.execute(
+                f"""
+                UPDATE transcription_jobs
+                   SET summary_status=?,
+                       summary_error=?,
+                       summary_updated_at=CURRENT_TIMESTAMP
+                 WHERE job_id=? AND summary_status IN ({placeholders})
+                """,
+                (status, error, job_id, *statuses),
+            )
+        elif only_if_status is not None:
+            cur = self._conn.execute(
+                """
+                UPDATE transcription_jobs
+                   SET summary_status=?,
+                       summary_error=?,
+                       summary_updated_at=CURRENT_TIMESTAMP
+                 WHERE job_id=? AND summary_status=?
+                """,
+                (status, error, job_id, only_if_status),
+            )
+        else:
+            cur = self._conn.execute(
+                """
+                UPDATE transcription_jobs
+                   SET summary_status=?,
+                       summary_error=?,
+                       summary_updated_at=CURRENT_TIMESTAMP
+                 WHERE job_id=?
+                """,
+                (status, error, job_id),
+            )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def update_job_cancelling(self, job_id: str) -> None:
+        self._conn.execute(
+            """
+            UPDATE transcription_jobs
+               SET job_status='cancelling'
+             WHERE job_id=?
+               AND job_status NOT IN ('llm_done', 'human_reviewed', 'failed', 'cancelled')
+            """,
+            (job_id,),
+        )
+        self._conn.commit()
 
     def update_job_started(self, job_id: str) -> None:
         self._conn.execute(
@@ -2302,7 +2410,11 @@ class _SqliteJobRepo(JobRepo):
         row = self._conn.execute(
             """
             SELECT COUNT(*) FROM transcription_jobs
-            WHERE domain_tag=? AND job_status IN ('queued', 'running', 'transcribing', 'processing')
+            WHERE domain_tag=?
+              AND (
+                job_status IN ('queued', 'running', 'cancelling', 'transcribing', 'processing')
+                OR summary_status IN ('queued', 'running', 'cancelling')
+              )
             """,
             (domain_tag,),
         ).fetchone()

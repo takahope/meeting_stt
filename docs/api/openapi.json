@@ -741,6 +741,29 @@
         "title": "BuiltinAsrEngineOut",
         "type": "object"
       },
+      "CancelSummarizeResponse": {
+        "description": "取消單獨補產會議總結回應模型（202 Accepted）。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "summary_status": {
+            "enum": [
+              "cancelling",
+              "cancelled"
+            ],
+            "title": "Summary Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "summary_status"
+        ],
+        "title": "CancelSummarizeResponse",
+        "type": "object"
+      },
       "ConfirmJobSpeakerItem": {
         "description": "任務說話者確認單筆項目。",
         "properties": {
@@ -2124,6 +2147,16 @@
             ],
             "title": "Resummarize Disabled Reason"
           },
+          "retry_info": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetryInfoOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reviewed_at": {
             "anyOf": [
               {
@@ -2213,12 +2246,24 @@
             ],
             "title": "Summary Queue Position"
           },
+          "summary_retry_info": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetryInfoOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "summary_status": {
             "anyOf": [
               {
                 "enum": [
                   "queued",
                   "running",
+                  "cancelling",
+                  "cancelled",
                   "failed"
                 ],
                 "type": "string"
@@ -2228,6 +2273,17 @@
               }
             ],
             "title": "Summary Status"
+          },
+          "summary_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Updated At"
           },
           "title": {
             "anyOf": [
@@ -4272,6 +4328,47 @@
           }
         },
         "title": "RerunJobRequest",
+        "type": "object"
+      },
+      "RetryInfoOut": {
+        "description": "雲端 LLM 重試即時進度資訊（不含金鑰）。",
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "max_attempts": {
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "retry_in_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry In Sec"
+          }
+        },
+        "required": [
+          "attempt",
+          "max_attempts"
+        ],
+        "title": "RetryInfoOut",
         "type": "object"
       },
       "RevokeAliasPreviewItem": {
@@ -7684,6 +7781,57 @@
           }
         ],
         "summary": "Summarize Job"
+      }
+    },
+    "/api/v1/jobs/{job_id}/summarize/cancel": {
+      "post": {
+        "description": "手動停止排隊中或執行中的單獨補產會議總結工作。",
+        "operationId": "cancel_summarize_job_api_v1_jobs__job_id__summarize_cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelSummarizeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "會議總結已完成、已停止或目前無進行中之總結任務"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Summarize Job"
       }
     },
     "/api/v1/recordings": {

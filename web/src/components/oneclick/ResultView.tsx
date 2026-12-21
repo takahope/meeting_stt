@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiRequest, type Schemas } from '../../api/client';
+import { useCancelJob } from '../../hooks/useCancelJob';
 import { SummaryProgressNotice } from '../jobs/SummaryProgressNotice';
 import { resolveSpecLocality } from '../settings/llmHelpers';
 import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { MarkdownContent } from '../ui/MarkdownContent';
 import { Spinner } from '../ui/Spinner';
 import {
@@ -23,6 +25,7 @@ interface ResultViewProps {
 
 export function ResultView({ job }: ResultViewProps) {
   const queryClient = useQueryClient();
+  const cancelJob = useCancelJob();
   const [activeTab, setActiveTab] = useState<'transcript' | 'srt'>('transcript');
   const [speakerDrafts, setSpeakerDrafts] = useState<Record<string, string>>({});
   const [speakerError, setSpeakerError] = useState<string | null>(null);
@@ -295,67 +298,165 @@ export function ResultView({ job }: ResultViewProps) {
             </span>
           </div>
 
-          {!hasSummary ? (
-            job.summary_status === 'queued' || job.summary_status === 'running' ? (
-              <SummaryProgressNotice
-                status={job.summary_status}
-                queuePosition={job.summary_queue_position}
-                llmLoading={job.llm_loading}
-              />
-            ) : job.summary_status === 'failed' ? (
-              <div className="flex flex-col gap-3 items-start">
-                <p role="alert" className="text-ui-sm text-danger break-words">
-                  {job.summary_error || '產生會議總結失敗'}
-                </p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    disabled={summarizeDisabled}
-                    onClick={() => summarizeMutation.mutate()}
-                  >
-                    {summarizeMutation.isPending ? '送出中…' : '重試'}
-                  </Button>
-                  {summarizeBlockedHint}
-                </div>
-                {summarizeRequestError ? (
-                  <p role="alert" className="text-ui-xs text-danger break-words">
-                    {summarizeRequestError}
-                  </p>
-                ) : null}
-              </div>
+          {(() => {
+            const sumStatus = job.summary_status ?? null;
+            const isSummaryRunning =
+              sumStatus === 'queued' || sumStatus === 'running' || sumStatus === 'cancelling';
+            const summaryBody = !hasSummary ? null : summaryQuery.isLoading ? (
+              <Spinner label="載入會議總結中…" />
+            ) : summaryQuery.isError ? (
+              <p className="text-ui-sm text-danger">無法載入會議總結。</p>
             ) : (
-              <div className="flex flex-col gap-3 items-start">
-                <p className="text-ui-sm text-text-muted">
-                  此會議未產生總結（可能未設定總結模型或停用了自動總結）。
-                </p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button
-                    variant="primary"
-                    size="md"
-                    disabled={summarizeDisabled}
-                    onClick={() => summarizeMutation.mutate()}
-                  >
-                    {summarizeMutation.isPending ? '送出中…' : '產生會議總結'}
-                  </Button>
-                  {summarizeBlockedHint}
-                </div>
-                {summarizeRequestError ? (
-                  <p role="alert" className="text-ui-xs text-danger break-words">
-                    {summarizeRequestError}
-                  </p>
-                ) : null}
+              <div className="text-ui-base text-text-main">
+                <MarkdownContent>{summaryQuery.data ?? ''}</MarkdownContent>
               </div>
-            )
-          ) : summaryQuery.isLoading ? (
-            <Spinner label="載入會議總結中…" />
-          ) : summaryQuery.isError ? (
-            <p className="text-ui-sm text-danger">無法載入會議總結。</p>
-          ) : (
-            <div className="text-ui-base text-text-main">
-              <MarkdownContent>{summaryQuery.data ?? ''}</MarkdownContent>
-            </div>
-          )}
+            );
+
+            if (!hasSummary) {
+              if (isSummaryRunning && sumStatus) {
+                return (
+                  <SummaryProgressNotice
+                    status={sumStatus}
+                    queuePosition={job.summary_queue_position}
+                    llmLoading={job.llm_loading}
+                    retryInfo={job.summary_retry_info}
+                    onCancel={() =>
+                      cancelJob.requestCancel({
+                        jobId: job.job_id,
+                        kind: 'summarize',
+                        status: sumStatus,
+                      })
+                    }
+                    cancelBusy={cancelJob.isCancellingTarget(job.job_id, 'summarize')}
+                  />
+                );
+              }
+              if (sumStatus === 'cancelled') {
+                return (
+                  <div className="flex flex-col gap-3 items-start">
+                    <div className="flex flex-col gap-0.5">
+                      <p className="text-ui-sm font-medium text-text-main">已停止產生會議總結</p>
+                      <p className="text-ui-xs text-text-muted break-words">
+                        {job.summary_error || '已手動停止，既有逐字稿與字幕已保留。'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        variant="primary"
+                        size="md"
+                        disabled={summarizeDisabled}
+                        onClick={() => summarizeMutation.mutate()}
+                      >
+                        {summarizeMutation.isPending ? '送出中…' : '重新產生會議總結'}
+                      </Button>
+                      {summarizeBlockedHint}
+                    </div>
+                    {summarizeRequestError ? (
+                      <p role="alert" className="text-ui-xs text-danger break-words">
+                        {summarizeRequestError}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              }
+              if (sumStatus === 'failed') {
+                return (
+                  <div className="flex flex-col gap-3 items-start">
+                    <p role="alert" className="text-ui-sm text-danger break-words">
+                      {job.summary_error || '產生會議總結失敗'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        disabled={summarizeDisabled}
+                        onClick={() => summarizeMutation.mutate()}
+                      >
+                        {summarizeMutation.isPending ? '送出中…' : '重試'}
+                      </Button>
+                      {summarizeBlockedHint}
+                    </div>
+                    {summarizeRequestError ? (
+                      <p role="alert" className="text-ui-xs text-danger break-words">
+                        {summarizeRequestError}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              }
+              return (
+                <div className="flex flex-col gap-3 items-start">
+                  <p className="text-ui-sm text-text-muted">
+                    此會議未產生總結（可能未設定總結模型或停用了自動總結）。
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      variant="primary"
+                      size="md"
+                      disabled={summarizeDisabled}
+                      onClick={() => summarizeMutation.mutate()}
+                    >
+                      {summarizeMutation.isPending ? '送出中…' : '產生會議總結'}
+                    </Button>
+                    {summarizeBlockedHint}
+                  </div>
+                  {summarizeRequestError ? (
+                    <p role="alert" className="text-ui-xs text-danger break-words">
+                      {summarizeRequestError}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            }
+
+            return (
+              <>
+                {isSummaryRunning && sumStatus ? (
+                  <div className="rounded-md bg-primary-soft/30 border border-primary/40 px-4 py-3 flex flex-col gap-2">
+                    <SummaryProgressNotice
+                      status={sumStatus}
+                      queuePosition={job.summary_queue_position}
+                      llmLoading={job.llm_loading}
+                      retryInfo={job.summary_retry_info}
+                      onCancel={() =>
+                        cancelJob.requestCancel({
+                          jobId: job.job_id,
+                          kind: 'summarize',
+                          status: sumStatus,
+                        })
+                      }
+                      cancelBusy={cancelJob.isCancellingTarget(job.job_id, 'summarize')}
+                    />
+                    <span className="text-ui-xs text-text-muted">
+                      新版總結完成後將自動刷新預覽，下方保留目前版本。
+                    </span>
+                  </div>
+                ) : sumStatus === 'cancelled' ? (
+                  <div className="rounded-md bg-surface-elevated border border-border px-4 py-3 flex flex-col gap-0.5">
+                    <span className="text-ui-sm font-semibold text-text-main">
+                      已停止重新生成會議總結
+                    </span>
+                    <span className="text-ui-xs text-text-muted break-words">
+                      {job.summary_error || '已手動停止本次重新生成，下方保留舊版會議總結。'}
+                    </span>
+                  </div>
+                ) : sumStatus === 'failed' ? (
+                  <div
+                    role="alert"
+                    className="rounded-md bg-danger-soft border border-danger/50 px-4 py-3 flex flex-col gap-0.5"
+                  >
+                    <span className="text-ui-sm font-semibold text-danger">
+                      重新生成會議總結失敗
+                    </span>
+                    <span className="text-ui-xs text-text-main break-words">
+                      {job.summary_error || '產生會議總結時發生錯誤'}
+                    </span>
+                  </div>
+                ) : null}
+                {summaryBody}
+              </>
+            );
+          })()}
         </section>
 
         {/* 下半部：逐字稿／字幕分頁（有說話者時雙欄附說話者命名，無說話者時單欄全寬） */}
@@ -541,6 +642,7 @@ export function ResultView({ job }: ResultViewProps) {
           </Link>
         </div>
       </div>
+      <ConfirmDialog {...cancelJob.confirmDialogProps} />
     </div>
   );
 }
