@@ -65,3 +65,17 @@ Data types are frozen dataclasses in `models.py`. Speaker Labels are used for al
 - **No empty/partial summary file.** Summary is written to `.tmp` then `os.replace`d. On any failure, keep srt/transcript, print the reason plus a pasteable rerun command (absolute `sys.executable` + absolute CLI path) to stderr, exit 1.
 - **agy quirks** (`docs/notes/2026-10-19-agy-findings.md`): `agy -p` ignores stdin, so the transcript goes in the argv prompt with `stdin=DEVNULL`; prompts > 100,000 bytes are refused; `--print-timeout 5m` must be explicit (default is no timeout); empty stdout with exit 0 is a failure (tool permission denied); don't use `--mode plan`.
 - **Privacy** (ADR 0001): everything except the summary step is local; `--no-summary` keeps the transcript on-device. Recordings and outputs are gitignored — never commit meeting content.
+
+## Agent skills
+
+### Issue tracker
+
+本機 Markdown 檔案，存於 `.scratch/<feature-slug>/`。詳見 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+採用預設 5 個角色標籤（`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。詳見 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+single-context（根目錄 `GLOSSARY.md` 與 `docs/adr/`）。詳見 `docs/agents/domain.md`。
