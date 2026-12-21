@@ -1345,3 +1345,168 @@ def test_recording_and_rerun_voiceprint_auto_fill_manual_override_and_ja_gate(
     assert any("聲紋" in w for w in job_err["warnings"])
 
 
+def test_recording_cancel_during_ffmpeg_and_asr_releases_queue_within_2s(
+    tmp_path: Path, _db_urls, _empty_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真實串接 transcribe_recording：在 FFmpeg 與 ASR 子程序階段取消，<= 2s 終止子程序、放行佇列並收束為 cancelled。"""
+    import io
+    import subprocess as sp
+    import sys
+    import tempfile
+    import threading
+    import wave
+    from struct import pack
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+    from pipeline.transcription import transcribe_recording
+
+    def _wav_bytes(duration_s: float = 2.0) -> bytes:
+        buf = io.BytesIO()
+        n = int(duration_s * 16000)
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pack(f"<{n}h", *([0] * n)))
+        return buf.getvalue()
+
+    tmp_dir = tmp_path / "tmp"
+    tmp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_dir))
+
+    g_url, j_url = _db_urls
+    real_popen = sp.Popen
+
+    # 測試一：Job 1 卡在 FFmpeg 子程序時取消，Job 2 接續在 <= 2s 內完成
+    entered_ffmpeg = threading.Event()
+    spawned_ffmpeg: list[sp.Popen] = []
+    ffmpeg_calls = {"n": 0}
+
+    def _ffmpeg_popen(cmd, **kwargs):
+        if cmd and cmd[0] == "ffmpeg":
+            ffmpeg_calls["n"] += 1
+            src = cmd[cmd.index("-i") + 1]
+            dst = cmd[-1]
+            if ffmpeg_calls["n"] == 1:
+                proc = real_popen(
+                    [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+                    stdout=sp.PIPE,
+                    stderr=sp.PIPE,
+                    text=True,
+                )
+                assert proc.stdout is not None
+                assert proc.stdout.readline().strip() == "ready"
+                spawned_ffmpeg.append(proc)
+                entered_ffmpeg.set()
+                return proc
+            # 第二筆直接複製有效 WAV
+            Path(dst).write_bytes(Path(src).read_bytes())
+            return real_popen([sys.executable, "-c", "pass"], stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+        # ASR 子程序（CohereMacEngine）：寫出合法結果 JSON
+        task = json.loads(Path(cmd[2]).read_text(encoding="utf-8"))
+        Path(task["out_path"]).write_text(
+            json.dumps([{"segment_id": 1, "text": "第二筆成功", "words": [{"word": "第二筆", "start": 0.1, "end": 0.5}], "error": None}]),
+            encoding="utf-8",
+        )
+        return real_popen([sys.executable, "-c", "pass"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+    monkeypatch.setattr(sp, "Popen", _ffmpeg_popen)
+
+    cfg = tmp_path / "rec_cfg.toml"
+    cfg.write_text(
+        '[pipeline]\nengines = ["cohere"]\ntiming_engine = "cohere"\ndiarization = "none"\nengine_concurrency = 1\nno_correction = true\nno_summary = true\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=tmp_path / "jobs",
+        transcribe_fn=transcribe_recording,
+        mac_env_check_fn=_mac_env_ok,
+        ffprobe_fn=_fake_ffprobe,
+    )
+    with TestClient(app) as client:
+        r1 = client.post(
+            "/api/v1/recordings",
+            files={"audio": ("hang.wav", _wav_bytes(2.0), "audio/wav")},
+        )
+        assert r1.status_code == 202
+        jid1 = r1.json()["job_id"]
+        assert entered_ffmpeg.wait(timeout=3.0)
+
+        r2 = client.post(
+            "/api/v1/recordings",
+            files={"audio": ("ok.wav", _wav_bytes(2.0), "audio/wav")},
+        )
+        assert r2.status_code == 202
+        jid2 = r2.json()["job_id"]
+
+        t0 = time.monotonic()
+        c1 = client.post(f"/api/v1/jobs/{jid1}/cancel")
+        assert c1.status_code == 202
+
+        j1_done = None
+        j2_done = None
+        while time.monotonic() - t0 < 2.0:
+            s1 = client.get(f"/api/v1/jobs/{jid1}").json()
+            s2 = client.get(f"/api/v1/jobs/{jid2}").json()
+            if s1["job_status"] == "cancelled" and s2["job_status"] == "llm_done":
+                j1_done = s1
+                j2_done = s2
+                break
+            time.sleep(0.03)
+
+        assert j1_done is not None, "Job 1 未於 2 秒內收束為 cancelled"
+        assert j2_done is not None, "Job 2 未於 2 秒內放行並完成"
+        assert len(spawned_ffmpeg) == 1
+        assert spawned_ffmpeg[0].poll() is not None
+        assert not list((tmp_path / "jobs" / jid1).glob("*_raw_asr.json"))
+        assert list(tmp_dir.iterdir()) == []
+
+        # 測試二：from_audio 重跑在 ASR 子程序階段取消，<= 2s 終止子程序並收束為 cancelled
+        entered_asr = threading.Event()
+        spawned_asr: list[sp.Popen] = []
+
+        def _asr_hang_popen(cmd, **kwargs):
+            if cmd and cmd[0] == "ffmpeg":
+                src = cmd[cmd.index("-i") + 1]
+                dst = cmd[-1]
+                Path(dst).write_bytes(Path(src).read_bytes())
+                return real_popen([sys.executable, "-c", "pass"], stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+            proc = real_popen(
+                [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+                stdout=sp.PIPE,
+                stderr=sp.PIPE,
+                text=True,
+            )
+            assert proc.stdout is not None
+            assert proc.stdout.readline().strip() == "ready"
+            spawned_asr.append(proc)
+            entered_asr.set()
+            return proc
+
+        monkeypatch.setattr(sp, "Popen", _asr_hang_popen)
+        rr = client.post(f"/api/v1/jobs/{jid2}/rerun", json={"stage": "from_audio", "no_summary": True, "no_correction": True})
+        assert rr.status_code == 202, rr.text
+        jid_rr = rr.json()["job_id"]
+        assert entered_asr.wait(timeout=3.0)
+
+        t1 = time.monotonic()
+        c_rr = client.post(f"/api/v1/jobs/{jid_rr}/cancel")
+        assert c_rr.status_code == 202
+        rr_done = None
+        while time.monotonic() - t1 < 2.0:
+            s_rr = client.get(f"/api/v1/jobs/{jid_rr}").json()
+            if s_rr["job_status"] == "cancelled":
+                rr_done = s_rr
+                break
+            time.sleep(0.03)
+        assert rr_done is not None
+        assert len(spawned_asr) == 1
+        assert spawned_asr[0].poll() is not None
+        assert list(tmp_dir.iterdir()) == []
+
+
+

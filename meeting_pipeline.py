@@ -150,7 +150,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             outputs = allocate_output_set(output_dir, args.audio_path.stem)
 
             _log("[1/4] 正規化音訊")
-            with normalized_audio_wav(args.audio_path) as wav_path:
+            with normalized_audio_wav(args.audio_path, cancel_token=token) as wav_path:
                 token.raise_if_cancelled()
                 _log("[2/4] 語音辨識（mlx-whisper）")
                 words = transcribe_words(wav_path, language=args.language or "zh")

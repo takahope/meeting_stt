@@ -23,9 +23,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
+    from pipeline.cancellation import CancelToken
     from pipeline.diarization_backends import DiarizationBackend
     from pipeline.engines.base import AsrEngine
     from pipeline.models import SpeakerTurn
+
+
+def _accepts_cancel_token(fn: Any) -> bool:
+    import inspect  # noqa: PLC0415
+
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ) or "cancel_token" in sig.parameters
 
 
 def run_transcription(
@@ -41,6 +54,7 @@ def run_transcription(
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
     engine_languages: Mapping[str, str] | None = None,
     on_diarized: "Callable[[Path, list[SpeakerTurn], dict[str, list[float]]], None] | None" = None,
+    cancel_token: "CancelToken | None" = None,
 ) -> Path:
     """執行完整轉錄流程，回傳輸出的 raw_asr.json 路徑。
 
@@ -64,6 +78,7 @@ def run_transcription(
         RuntimeError:      FFmpeg 失敗等嚴重錯誤。
     """
     from pipeline.audio import normalized_audio_wav  # noqa: PLC0415
+    from pipeline.cancellation import CancelledError  # noqa: PLC0415
     from pipeline.engines.base import EnginePrompt  # noqa: PLC0415
     from pipeline.ensemble import run_ensemble  # noqa: PLC0415
     from pipeline.raw_asr import (  # noqa: PLC0415
@@ -80,9 +95,15 @@ def run_transcription(
         segment_wav_slices,
     )
 
+    def _check_cancel() -> None:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+
     audio_path = Path(audio_path)
     if not audio_path.is_file():
         raise FileNotFoundError(f"音訊檔不存在：{audio_path}")
+
+    _check_cancel()
 
     # 解析 asr_prompts.json（選填）
     prompts_dict: dict[str, "EnginePrompt | None"] = {}
@@ -111,36 +132,58 @@ def run_transcription(
             except Exception:  # noqa: BLE001
                 pass
 
-    with normalized_audio_wav(audio_path) as wav_path:
+    norm_cm = (
+        normalized_audio_wav(audio_path, cancel_token=cancel_token)
+        if cancel_token is not None and _accepts_cancel_token(normalized_audio_wav)
+        else normalized_audio_wav(audio_path)
+    )
+    with norm_cm as wav_path:
         import wave  # noqa: PLC0415
         from pipeline.diarization_backends import run_diarization_with_embeddings  # noqa: PLC0415
+
+        _check_cancel()
 
         with wave.open(str(wav_path), "rb") as wf:
             duration = wf.getnframes() / wf.getframerate()
 
-        # 說話者辨識（停用時不發送 diarizing 進度；失敗時退回靜音切分）
+        # 說話者辨識（停用時不發送 diarizing 進度；失敗時退回靜音切分，取消時立即中止）
         if backend_name != "none":
             _report("diarizing")
         turns = []
         native_embeddings: dict[str, list[float]] = {}
         try:
+            diarize_kwargs: dict[str, Any] = {"num_speakers": num_speakers}
+            if cancel_token is not None and _accepts_cancel_token(run_diarization_with_embeddings):
+                diarize_kwargs["cancel_token"] = cancel_token
             turns, native_embeddings = run_diarization_with_embeddings(
-                backend, wav_path, num_speakers=num_speakers
+                backend, wav_path, **diarize_kwargs
             )
+        except (CancelledError, KeyboardInterrupt):
+            raise
         except Exception as exc:  # noqa: BLE001
+            if cancel_token is not None and cancel_token.is_cancelled:
+                cancel_token.raise_if_cancelled()
             print(
                 f"[transcription] 說話者辨識失敗（{backend_name}），退回靜音切分：{exc}",
                 file=sys.stderr,
             )
 
+        _check_cancel()
+
         if on_diarized is not None and backend_name != "none" and turns:
             try:
                 on_diarized(wav_path, turns, native_embeddings)
+            except (CancelledError, KeyboardInterrupt):
+                raise
             except Exception as exc:  # noqa: BLE001
+                if cancel_token is not None and cancel_token.is_cancelled:
+                    cancel_token.raise_if_cancelled()
                 print(
                     f"[transcription] 說話者聲紋回呼失敗（不影響轉錄）：{exc}",
                     file=sys.stderr,
                 )
+
+        _check_cancel()
 
         if turns:
             segs = build_segments_from_turns(turns, duration)
@@ -153,10 +196,13 @@ def run_transcription(
             for eng in engine_list
         }
 
+        _check_cancel()
         _report("transcribing")
         engine_times: dict[str, float] = {}
         with segment_wav_slices(wav_path, segs) as slices:
             from pipeline.engines.base import SegmentAudio  # noqa: PLC0415
+
+            _check_cancel()
             seg_audio_list = [
                 SegmentAudio(
                     segment_id=seg.segment_id,
@@ -167,16 +213,23 @@ def run_transcription(
                 )
                 for seg, wav_slice_path in slices
             ]
+            ensemble_kwargs: dict[str, Any] = {
+                "engine_concurrency": engine_concurrency,
+                "timings": engine_times,
+                "engine_languages": engine_languages,
+                "whole_audio_path": wav_path,
+            }
+            if cancel_token is not None and _accepts_cancel_token(run_ensemble):
+                ensemble_kwargs["cancel_token"] = cancel_token
             engine_results = run_ensemble(
                 seg_audio_list,
                 engine_list,
                 engine_prompts,
                 language,
-                engine_concurrency=engine_concurrency,
-                timings=engine_times,
-                engine_languages=engine_languages,
-                whole_audio_path=wav_path,
+                **ensemble_kwargs,
             )
+
+    _check_cancel()
 
     # 組裝 RawAsr
     raw_segments: list[RawSegment] = []
@@ -316,6 +369,7 @@ def transcribe_recording(
     warnings: "list[str] | None" = None,
     engine_languages: Mapping[str, str] | None = None,
     on_diarized: "Callable[[Path, list[SpeakerTurn], dict[str, list[float]]], None] | None" = None,
+    cancel_token: "CancelToken | None" = None,
 ) -> Path:
     """錄音 → raw_asr.json 的完整前段（CLI ``meeting transcribe`` 與 HTTP 錄音任務共用）。
 
@@ -324,6 +378,9 @@ def transcribe_recording(
     """
     from pipeline.diarization_backends import get_backend  # noqa: PLC0415
     from pipeline.engines import get_engine  # noqa: PLC0415
+
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled()
 
     engine_list = [get_engine(name) for name in engines]
     backend = get_backend(diarization)
@@ -341,20 +398,25 @@ def transcribe_recording(
         )
         asr_prompts_path = auto_prompts
     try:
-        return run_transcription(
-            audio_path=audio_path,
-            engine_list=engine_list,
-            backend=backend,
-            language=language,
-            num_speakers=num_speakers,
-            output_dir=output_dir,
-            asr_prompts_path=asr_prompts_path,
-            engine_concurrency=engine_concurrency,
-            runtime_label="mlx (mac)",
-            progress=progress,
-            engine_languages=engine_languages,
-            on_diarized=on_diarized,
-        )
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        run_kwargs: dict[str, Any] = {
+            "audio_path": audio_path,
+            "engine_list": engine_list,
+            "backend": backend,
+            "language": language,
+            "num_speakers": num_speakers,
+            "output_dir": output_dir,
+            "asr_prompts_path": asr_prompts_path,
+            "engine_concurrency": engine_concurrency,
+            "runtime_label": "mlx (mac)",
+            "progress": progress,
+            "engine_languages": engine_languages,
+            "on_diarized": on_diarized,
+        }
+        if cancel_token is not None and _accepts_cancel_token(run_transcription):
+            run_kwargs["cancel_token"] = cancel_token
+        return run_transcription(**run_kwargs)
     finally:
         if auto_prompts is not None:
             auto_prompts.unlink(missing_ok=True)

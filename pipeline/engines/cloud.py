@@ -10,11 +10,15 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from pipeline.cancellation import CancelledError
 from pipeline.config import AsrProviderProfile
 from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
 from pipeline.models import WordToken
+
+if TYPE_CHECKING:
+    from pipeline.cancellation import CancelToken
 
 
 def project_whole_audio_words(
@@ -124,14 +128,23 @@ def _interaction_text_and_words(response: Any) -> tuple[str, list[WordToken] | N
 def _collect_segment_results(
     segments: list[SegmentAudio],
     request_one: Any,
+    cancel_token: CancelToken | None = None,
 ) -> list[EngineResult]:
-    """逐段收集結果，把單段供應商錯誤留在對應段落。"""
+    """逐段收集結果，把單段供應商錯誤留在對應段落；手動停止時立即拋出。"""
     results: list[EngineResult] = []
     for segment in segments:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         try:
             text, words = request_one(Path(segment.wav_path))
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             results.append(EngineResult(segment.segment_id, text, words, None))
+        except (CancelledError, KeyboardInterrupt):
+            raise
         except Exception as exc:
+            if cancel_token is not None and cancel_token.is_cancelled:
+                cancel_token.raise_if_cancelled()
             results.append(EngineResult(segment.segment_id, None, None, str(exc)))
     return results
 
@@ -157,10 +170,12 @@ class _CloudAsrEngineBase:
         segments: list[SegmentAudio],
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> list[EngineResult]:
         return _collect_segment_results(
             segments,
-            lambda audio_path: self._request(audio_path, prompt, language),
+            lambda audio_path: self._request(audio_path, prompt, language, cancel_token=cancel_token),
+            cancel_token=cancel_token,
         )
 
     def _request(
@@ -168,6 +183,7 @@ class _CloudAsrEngineBase:
         audio_path: Path,
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> tuple[str, list[WordToken] | None]:
         raise NotImplementedError
 
@@ -207,11 +223,16 @@ class GeminiTranscribeEngine(_CloudAsrEngineBase):
         audio_path: Path,
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> tuple[str, list[WordToken] | None]:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         self.load()
         assert self._client is not None
         uploaded = self._client.files.upload(file=str(audio_path))
         try:
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             mode: dict[str, Any] | str
             if self.profile.mode == "verbatim":
                 mode = {"type": "verbatim"}
@@ -238,13 +259,21 @@ class GeminiTranscribeEngine(_CloudAsrEngineBase):
             )
             deadline = time.monotonic() + self.profile.timeout_sec
             while _field(interaction, "status") in ("in_progress", "queued", "idle"):
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Gemini Transcribe 背景轉錄逾時")
                 interaction_id = _field(interaction, "id")
                 if not interaction_id:
                     raise RuntimeError("Gemini Transcribe 背景任務缺少 interaction ID")
-                time.sleep(0.1)
+                if cancel_token is not None:
+                    cancel_token.sleep(0.1)
+                    cancel_token.raise_if_cancelled()
+                else:
+                    time.sleep(0.1)
                 interaction = self._client.interactions.get(interaction_id)
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             if _field(interaction, "status") != "completed":
                 errors = _field(interaction, "errors")
                 raise RuntimeError(f"Gemini Transcribe 轉錄失敗：{errors or _field(interaction, 'status')}")
@@ -263,10 +292,13 @@ class GeminiTranscribeEngine(_CloudAsrEngineBase):
         segments: list[SegmentAudio],
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> list[EngineResult]:
-        _text, words = self._request(Path(audio_wav_path), prompt, language)
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        _text, words = self._request(Path(audio_wav_path), prompt, language, cancel_token=cancel_token)
         if words is None:
-            return self.transcribe(segments, prompt, language)
+            return self.transcribe(segments, prompt, language, cancel_token=cancel_token)
         return project_whole_audio_words(segments, words)
 
     def test_connection(self) -> str:
@@ -317,7 +349,10 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
         audio_path: Path,
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> tuple[str, list[WordToken] | None]:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         self.load()
         assert self._client is not None
         data: dict[str, str] = {
@@ -332,13 +367,43 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
         if effective_language:
             data["language"] = effective_language
         headers = {"Authorization": f"Bearer {self.profile.api_key}"} if self.profile.api_key else {}
-        with audio_path.open("rb") as audio_file:
-            response = self._client.post(
-                self._url,
-                data=data,
-                files={"file": (audio_path.name, audio_file, "audio/wav")},
-                headers=headers,
-            )
+
+        unregister = None
+        if cancel_token is not None:
+            client_ref = self._client
+
+            def _abort_client() -> None:
+                if self._injected_client is None:
+                    try:
+                        client_ref.close()
+                    except Exception:
+                        pass
+
+            unregister = cancel_token.register_hook(_abort_client)
+        try:
+            with audio_path.open("rb") as audio_file:
+                response = self._client.post(
+                    self._url,
+                    data=data,
+                    files={"file": (audio_path.name, audio_file, "audio/wav")},
+                    headers=headers,
+                )
+        except Exception:
+            if cancel_token is not None and cancel_token.is_cancelled:
+                cancel_token.raise_if_cancelled()
+            raise
+        finally:
+            if unregister is not None:
+                unregister()
+            if (
+                cancel_token is not None
+                and cancel_token.is_cancelled
+                and self._injected_client is None
+            ):
+                self._client = None
+
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         if response.status_code >= 400:
             detail = response.text[:300]
             raise RuntimeError(f"OpenAI 相容 ASR HTTP {response.status_code}：{detail}")
@@ -349,9 +414,12 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
         audio_path: Path,
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> list[WordToken] | None:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         if audio_path.stat().st_size <= self.profile.max_upload_mb * 1024 * 1024:
-            return self._request(audio_path, prompt, language)[1]
+            return self._request(audio_path, prompt, language, cancel_token=cancel_token)[1]
 
         all_words: list[WordToken] = []
         with wave.open(str(audio_path), "rb") as source:
@@ -362,6 +430,8 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
             with tempfile.TemporaryDirectory(prefix="openai_asr_chunks_") as temp_dir:
                 chunk_index = 0
                 while True:
+                    if cancel_token is not None:
+                        cancel_token.raise_if_cancelled()
                     offset_frames = source.tell()
                     frames = source.readframes(frames_per_chunk)
                     if not frames:
@@ -370,7 +440,9 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
                     with wave.open(str(chunk_path), "wb") as chunk:
                         chunk.setparams(params)
                         chunk.writeframes(frames)
-                    _text, words = self._request(chunk_path, prompt, language)
+                    _text, words = self._request(
+                        chunk_path, prompt, language, cancel_token=cancel_token
+                    )
                     if words is None:
                         return None
                     offset = offset_frames / frame_rate
@@ -387,10 +459,15 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
         segments: list[SegmentAudio],
         prompt: EnginePrompt | None,
         language: str | None,
+        cancel_token: CancelToken | None = None,
     ) -> list[EngineResult]:
-        words = self._whole_words(Path(audio_wav_path), prompt, language)
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        words = self._whole_words(
+            Path(audio_wav_path), prompt, language, cancel_token=cancel_token
+        )
         if words is None:
-            return self.transcribe(segments, prompt, language)
+            return self.transcribe(segments, prompt, language, cancel_token=cancel_token)
         return project_whole_audio_words(segments, words)
 
     def test_connection(self) -> str:

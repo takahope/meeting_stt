@@ -1474,6 +1474,7 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
                 engine_concurrency=args.engine_concurrency,
                 runtime_label="mlx (mac)",
                 engine_languages=_pipeline.engine_languages,
+                cancel_token=token,
             )
         except (CancelledError, KeyboardInterrupt):
             token.cancel()
