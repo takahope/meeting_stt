@@ -38,12 +38,21 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from opencc import OpenCC
 
+from pipeline.cancellation import CancelledError
 from pipeline.glossary.replace import apply_verified_aliases
 from pipeline.glossary.retrieval import retrieve_glossary_candidates, GlossaryCandidate
+from pipeline.llm.base import ProviderError
+from pipeline.llm.retry import (
+    CORRECTION_RETRY_POLICY,
+    AttemptProgress,
+    RetryPolicy,
+    invoke_provider_complete,
+)
 from pipeline.prompts import render
 from pipeline.raw_asr import RawAsr, RawSegment
 
 if TYPE_CHECKING:
+    from pipeline.cancellation import CancelToken
     from pipeline.glossary.repo import GlossaryRepo, JobRepo
     from pipeline.llm.base import Provider
 
@@ -186,14 +195,33 @@ class FusionResult:
     Attributes:
         segment_results: 所有成功處理的 Segment 結果。
         stats:           批次呼叫統計。
+        warnings:        融合層整體警告（例如熔斷通知）。
+        circuit_broken:  是否因 401／403／404 觸發熔斷。
     """
 
     segment_results: list[SegmentFusionResult]
     stats: BatchStats
+    warnings: list[str] = field(default_factory=list)
+    circuit_broken: bool = False
 
     def fused_texts(self) -> dict[int, str]:
         """回傳 ``{segment_id: corrected_text}`` 字典，供 ``timing.project_raw_asr_with_report`` 使用。"""
         return {r.segment_id: r.corrected_text for r in self.segment_results}
+
+
+def format_correction_attempt_progress(progress: AttemptProgress) -> str | None:
+    """將雲端融合校正重試進度格式化為 CLI stderr 輸出字串。"""
+    if progress.retry_in_sec is not None:
+        sec = progress.retry_in_sec
+        sec_str = f"{int(sec)}" if float(sec).is_integer() else f"{sec:.1f}"
+        err_part = f"（{progress.last_error}）" if progress.last_error else ""
+        return (
+            f"[correction] 第 {progress.attempt}/{progress.max_attempts} 次嘗試失敗"
+            f"{err_part}，{sec_str} 秒後重試…"
+        )
+    if progress.max_attempts > 1:
+        return f"[correction] 第 {progress.attempt}/{progress.max_attempts} 次嘗試…"
+    return None
 
 
 # ── 公開主函式 ────────────────────────────────────────────────────────────────
@@ -210,6 +238,9 @@ def fuse_raw_asr(
     config: FusionConfig | None = None,
     created_by: str = "system",
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
+    cancel_token: "CancelToken | None" = None,
+    on_attempt: "Callable[[AttemptProgress], None] | None" = None,
+    retry_policy: RetryPolicy | None = None,
 ) -> FusionResult:
     """對 ``RawAsr`` 中的全部 Segment 執行批次融合校正（Stage 4）。
 
@@ -230,6 +261,13 @@ def fuse_raw_asr(
     if config is None:
         config = FusionConfig()
 
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled()
+
+    effective_policy = retry_policy
+    if effective_policy is None and getattr(provider, "locality", None) == "cloud":
+        effective_policy = CORRECTION_RETRY_POLICY
+
     # ── Step 1：過濾掉所有 Engine 皆失敗的 Segment ────────────────────
     active_segs: list[RawSegment] = [
         seg for seg in raw_asr.segments if _has_any_text(seg)
@@ -237,6 +275,8 @@ def fuse_raw_asr(
 
     # ── Step 2：形成批次 ───────────────────────────────────────────────
     all_results: list[SegmentFusionResult] = []
+    fusion_warnings: list[str] = []
+    circuit_broken = False
     stats = BatchStats()
 
     def _report_progress(done: int, total: int) -> None:
@@ -252,11 +292,13 @@ def fuse_raw_asr(
     n = len(active_segs)
     _report_progress(0, n)
     while pos < n:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         end = min(pos + config.batch_size, n)
         main_segs = active_segs[pos:end]
         ctx_before = active_segs[pos - 1] if pos > 0 else None
         ctx_after = active_segs[end] if end < n else None
-        batch_results, batch_stats, processed = _process_batch(
+        batch_results, batch_stats, processed, circuit_break_reason = _process_batch(
             main_segs=main_segs,
             ctx_before=ctx_before,
             ctx_after=ctx_after,
@@ -265,6 +307,9 @@ def fuse_raw_asr(
             domain_tag=domain_tag,
             language=language,
             config=config,
+            cancel_token=cancel_token,
+            on_attempt=on_attempt,
+            retry_policy=effective_policy,
         )
         pos += processed
         all_results.extend(batch_results)
@@ -274,11 +319,44 @@ def fuse_raw_asr(
         stats.fallbacks += batch_stats.fallbacks
         stats.prompt_bytes += batch_stats.prompt_bytes
 
+        if circuit_break_reason is not None:
+            circuit_broken = True
+            circuit_warning = (
+                f"警告：融合校正遭遇設定或權限錯誤（{circuit_break_reason}），"
+                "已立即熔斷並將剩餘段落降級為規則替換"
+            )
+            _logger.warning(circuit_warning)
+            fusion_warnings.append(circuit_warning)
+            if pos < n:
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
+                remaining = active_segs[pos:]
+                remaining_fallback = _build_fallback_results(
+                    remaining,
+                    glossary_repo,
+                    domain_tag,
+                    language,
+                    config,
+                    f"熔斷降級：{circuit_break_reason}",
+                )
+                all_results.extend(remaining_fallback)
+                stats.fallbacks += 1
+                pos = n
+                _report_progress(pos, n)
+            break
+
     # ── Step 3：持久化 ─────────────────────────────────────────────────
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled()
     if job_repo is not None and job_id is not None:
         _persist(all_results, job_repo, job_id, created_by)
 
-    return FusionResult(segment_results=all_results, stats=stats)
+    return FusionResult(
+        segment_results=all_results,
+        stats=stats,
+        warnings=fusion_warnings,
+        circuit_broken=circuit_broken,
+    )
 
 
 # ── 輔助：公開供測試用的函式 ──────────────────────────────────────────────────
@@ -363,7 +441,11 @@ def _process_batch(
     domain_tag: str,
     language: str,
     config: FusionConfig,
-) -> tuple[list[SegmentFusionResult], BatchStats, int]:
+    *,
+    cancel_token: "CancelToken | None" = None,
+    on_attempt: "Callable[[AttemptProgress], None] | None" = None,
+    retry_policy: RetryPolicy | None = None,
+) -> tuple[list[SegmentFusionResult], BatchStats, int, str | None]:
     """處理單一批次：檢索候選詞、渲染 prompt、呼叫 LLM、驗證、必要時退回。
 
     批次大小若超出 Provider 的 ``max_prompt_bytes``（扣除安全邊際），
@@ -382,9 +464,10 @@ def _process_batch(
     effective_before = ctx_before
     effective_after = ctx_after
 
+    max_prompt_bytes = getattr(provider, "max_prompt_bytes", None)
     max_bytes = (
-        provider.max_prompt_bytes - config.safety_margin_bytes
-        if provider.max_prompt_bytes is not None
+        max_prompt_bytes - config.safety_margin_bytes
+        if max_prompt_bytes is not None
         else None
     )
 
@@ -434,21 +517,57 @@ def _process_batch(
     )
     stats.prompt_bytes = len((system_text + user_text).encode("utf-8"))
 
-    # ── 呼叫 LLM（最多 2 次：1 次正常 + 1 次重試）────────────────────
+    # ── 呼叫 LLM（模型成功回傳但 JSON 驗證失敗時才即時重試 1 次）────────
     expected_ids = {seg.segment_id for seg in effective_main}
     llm_response: dict[int, dict[str, Any]] | None = None
     failure_reason: str = ""
+    circuit_break_reason: str | None = None
 
     for attempt in range(2):
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         if attempt > 0:
             stats.retries += 1
+
+        batch_attempts = 0
+
+        def _track_attempt(p: AttemptProgress) -> None:
+            nonlocal batch_attempts
+            if p.retry_in_sec is None:
+                batch_attempts = max(batch_attempts, p.attempt)
+            if on_attempt is not None:
+                on_attempt(p)
+
         try:
-            raw_text = provider.complete(system_text, user_text, json_schema=FUSION_SCHEMA)
-            stats.calls += 1
-        except Exception as exc:
+            raw_text = invoke_provider_complete(
+                provider,
+                system=system_text,
+                user=user_text,
+                json_schema=FUSION_SCHEMA,
+                cancel_token=cancel_token,
+                on_attempt=_track_attempt,
+                retry_policy=retry_policy,
+            )
+            stats.calls += batch_attempts or 1
+        except CancelledError:
+            raise
+        except KeyboardInterrupt:
+            if cancel_token is not None:
+                cancel_token.cancel()
+            raise
+        except ProviderError as exc:
+            stats.calls += batch_attempts or getattr(exc, "attempts", None) or 1
             failure_reason = f"Provider 呼叫失敗：{exc}"
-            stats.calls += 1
-            continue
+            if getattr(exc, "circuit_break", False):
+                circuit_break_reason = str(exc)
+            # 網路／伺服器錯誤已由 Provider 重試層處理（或屬不可重試錯誤），
+            # 融合層不重複重試，避免雙層重試疊加
+            break
+        except Exception as exc:
+            stats.calls += batch_attempts or 1
+            failure_reason = f"Provider 呼叫失敗：{exc}"
+            # 僅模型成功回傳但 JSON 驗證失敗才重試；呼叫失敗直接降級
+            break
 
         parsed, err = _parse_and_validate(raw_text, expected_ids)
         if parsed is not None:
@@ -461,15 +580,16 @@ def _process_batch(
         results = _build_llm_results(
             llm_response, effective_main, candidates, batch_warnings
         )
-        return results, stats, len(effective_main)
+        return results, stats, len(effective_main), None
 
     # ── 退回路徑 ──────────────────────────────────────────────────────
     stats.fallbacks += 1
-    _logger.warning("批次退回（fallback）：%s", failure_reason)
+    if circuit_break_reason is None:
+        _logger.warning("批次退回（fallback）：%s", failure_reason)
     fallback_results = _build_fallback_results(
         effective_main, glossary_repo, domain_tag, language, config, failure_reason
     )
-    return fallback_results, stats, len(effective_main)
+    return fallback_results, stats, len(effective_main), circuit_break_reason
 
 
 def _get_candidates(
@@ -486,7 +606,7 @@ def _get_candidates(
     language != 'zh' 時回傳空清單（與 retrieval 模組一致）。
     候選清單按 term_id 升序排列，確保決定性順序（再由 retrieve 函式依分數排序）。
     """
-    if language != "zh":
+    if glossary_repo is None or language != "zh":
         return []
     # 收集全部文字（主段落 + 上下文段落）
     texts: list[str] = []
@@ -762,9 +882,12 @@ def _build_fallback_results(
             continue
 
         # 套用已驗證別名規則式替換
-        replaced_text, _ = apply_verified_aliases(
-            best_text, glossary_repo, domain_tag, language
-        )
+        if glossary_repo is not None:
+            replaced_text, _ = apply_verified_aliases(
+                best_text, glossary_repo, domain_tag, language
+            )
+        else:
+            replaced_text = best_text
 
         results.append(SegmentFusionResult(
             segment_id=seg.segment_id,

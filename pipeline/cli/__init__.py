@@ -466,6 +466,7 @@ def _run_import_raw(
 
     token = cancel_token or CancelToken()
     job_finalized = False
+    outputs = None
     with sigint_cancel_scope(token):
         try:
             token.raise_if_cancelled()
@@ -498,13 +499,25 @@ def _run_import_raw(
             if can_do_fusion:
                 # LLM 融合路徑
                 try:
-                    from pipeline.fusion import FusionConfig, fuse_raw_asr  # noqa: PLC0415
+                    from pipeline.fusion import (  # noqa: PLC0415
+                        FusionConfig,
+                        format_correction_attempt_progress,
+                        fuse_raw_asr,
+                    )
                     correction_provider = parse_provider(
                         effective_correction_llm, purpose="correction", profiles=config.providers
                     )
                     fusion_config = FusionConfig(timing_engine=timing_engine)
                     if not json_output:
                         _log("[1/4] LLM 融合校正…")
+
+                    def _on_correction_attempt(progress: Any) -> None:
+                        if json_output:
+                            return
+                        msg = format_correction_attempt_progress(progress)
+                        if msg:
+                            _log(msg)
+
                     fusion_result = fuse_raw_asr(
                         raw_asr=raw_asr,
                         provider=correction_provider,
@@ -515,7 +528,15 @@ def _run_import_raw(
                         language=language,
                         config=fusion_config,
                         created_by=created_by,
+                        cancel_token=token,
+                        on_attempt=_on_correction_attempt,
                     )
+                    fusion_warnings = getattr(fusion_result, "warnings", None)
+                    if isinstance(fusion_warnings, (list, tuple)):
+                        for w in fusion_warnings:
+                            warnings.append(w)
+                            if not json_output:
+                                _log(w)
                     fused_texts = fusion_result.fused_texts()
                     # 把融合結果轉為 segment_sources
                     fused_seg_ids = set(fused_texts)
@@ -534,7 +555,7 @@ def _run_import_raw(
                             segment_sources.append(
                                 {"segment_id": seg.segment_id, "engine": None, "skipped": True}
                             )
-                except CancelledError:
+                except (CancelledError, KeyboardInterrupt):
                     raise
                 except Exception as exc:
                     w = f"警告：LLM 融合校正失敗：{exc}，降級為規則式替換"
@@ -680,10 +701,15 @@ def _run_import_raw(
             if not json_output:
                 _log(f"已輸出 {outputs.srt}")
                 _log(f"已輸出 {outputs.transcript}")
-            # 記錄逐字稿路徑至任務 DB（供 meeting learn 查詢）
+            # 記錄逐字稿路徑與校正後文字至任務 DB（進入總結前先持久化，供 meeting learn 與取消後保留）
             if job_repo is not None and job_id is not None:
                 try:
                     job_repo.update_transcript_path(job_id, str(outputs.transcript.resolve()))
+                    job_repo.update_llm_corrected_text(
+                        job_id,
+                        {str(k): v for k, v in fused_texts.items()},
+                        fusion_applied=fusion_result is not None,
+                    )
                 except Exception:
                     pass
 
@@ -733,6 +759,7 @@ def _run_import_raw(
                         provider=provider,
                         cancel_token=token,
                         legacy_fn=legacy_fn,
+                        quiet=json_output,
                     )
                 else:
                     res = run_cli_summary(
@@ -741,6 +768,7 @@ def _run_import_raw(
                         agy_model=getattr(args, "agy_model", None),
                         cancel_token=token,
                         legacy_fn=legacy_fn,
+                        quiet=json_output,
                     )
                 if res.cancelled:
                     raise CancelledError(res.error or "使用者已手動停止處理")
@@ -759,16 +787,13 @@ def _run_import_raw(
                 try:
                     final_status = "done" if summary_status in ("ok", "skipped") else "partial"
                     job_repo.update_job_status(job_id, final_status)
-                    job_repo.update_llm_corrected_text(
-                        job_id,
-                        {str(k): v for k, v in fused_texts.items()},
-                        fusion_applied=fusion_result is not None,
-                    )
                 except Exception:
                     pass
             job_finalized = True
         except (CancelledError, KeyboardInterrupt):
             token.cancel()
+            if outputs is not None:
+                outputs.summary.with_name(outputs.summary.name + ".tmp").unlink(missing_ok=True)
             if job_repo is not None and job_id is not None and not job_finalized:
                 try:
                     job_repo.update_job_status(job_id, "cancelled")
