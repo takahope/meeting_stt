@@ -24,7 +24,9 @@ export function useCancelJob() {
         target.kind === 'summarize'
           ? `/api/v1/jobs/${encodeURIComponent(target.jobId)}/summarize/cancel`
           : `/api/v1/jobs/${encodeURIComponent(target.jobId)}/cancel`;
-      return apiRequest<Schemas['CancelSummarizeResponse'] | Record<string, unknown>>(path, {
+      return apiRequest<
+        Schemas['CancelSummarizeResponse'] | Schemas['CancelJobResponse'] | Record<string, unknown>
+      >(path, {
         method: 'POST',
         silentStatuses: [409],
       });

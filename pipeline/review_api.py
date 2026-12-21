@@ -300,13 +300,18 @@ def create_app(
 
         try:
             sig = inspect.signature(fn)
-            accepts_on_diarized = "on_diarized" in sig.parameters or any(
+            accepts_var_kw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             )
+            accepts_on_diarized = accepts_var_kw or "on_diarized" in sig.parameters
+            accepts_cancel_token = accepts_var_kw or "cancel_token" in sig.parameters
         except (TypeError, ValueError):
             accepts_on_diarized = False
+            accepts_cancel_token = False
         if not accepts_on_diarized:
             kwargs.pop("on_diarized", None)
+        if not accepts_cancel_token:
+            kwargs.pop("cancel_token", None)
         return fn(**kwargs)
 
     def _make_voiceprint_on_diarized(
@@ -603,6 +608,12 @@ def create_app(
 
         job_id: str
         summary_status: Literal["cancelling", "cancelled"]
+
+    class CancelJobResponse(BaseModel):
+        """取消主任務回應模型（202 Accepted）。"""
+
+        job_id: str
+        job_status: Literal["cancelling", "cancelled"]
 
     class JobListResponse(BaseModel):
         """任務列表回應模型。"""
@@ -1546,10 +1557,20 @@ def create_app(
             skip_job_creation=True,
         )
 
-        def _task() -> None:
-            _run_job_task(job_id, import_request, j_url)
+        from pipeline.cancellation import CancelToken  # noqa: PLC0415
 
-        _enqueue_job(job_id, _task)
+        main_handle = _ActiveTaskHandle(
+            queue_id=job_id,
+            job_id=job_id,
+            kind="job",
+            token=CancelToken(),
+            state="queued",
+        )
+
+        def _task() -> None:
+            _run_job_task(job_id, import_request, j_url, handle=main_handle)
+
+        _enqueue_job(job_id, _task, handle=main_handle)
 
         return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
 
@@ -1560,6 +1581,7 @@ def create_app(
         *,
         pre_import_fn: "Callable[..., None] | None" = None,
         pre_warnings: "list[str] | None" = None,
+        handle: "_ActiveTaskHandle | None" = None,
     ) -> None:
         """背景 worker：執行 import_raw（或先跑轉錄再 import_raw）並更新任務狀態。
 
@@ -1570,15 +1592,32 @@ def create_app(
             jobs_db_url_local: 本機任務 DB URL。
             pre_import_fn:    選填前置函式（轉錄步驟）；執行完後 ``import_request.raw_asr_path``
                               應指向已生成的 ``raw_asr.json``。
+            handle:           選填背景任務控制柄（含取消權杖與即時重試狀態）。
         """
         import time  # noqa: PLC0415
 
+        from pipeline.cancellation import CancelledError  # noqa: PLC0415
         from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
         from pipeline.import_service import (  # noqa: PLC0415
             ALL_SEGMENTS_FAILED_MESSAGE,
             EXIT_CODE_ALL_SEGMENTS_FAILED,
             run_import_raw,
         )
+
+        cancel_token = handle.token if handle is not None else None
+        if cancel_token is not None and cancel_token.is_cancelled:
+            try:
+                _jr_c = open_job_repo(jobs_db_url_local)
+                _jr_c.update_job_finished(
+                    job_id,
+                    "cancelled",
+                    warnings=list(pre_warnings) if pre_warnings else [],
+                    error_message="使用者已手動停止處理",
+                )
+                _jr_c.close()
+            except Exception:
+                pass
+            return
 
         # ── 節流 DB 寫入（至多每 0.5 s 更新一次 stage）─────────────────────
         _last_stage_write: list[float] = [0.0]  # 用 list 以便閉包修改
@@ -1592,10 +1631,15 @@ def create_app(
             llm_loading: bool = False,
             force: bool = False,
         ) -> None:
+            if cancel_token is not None and cancel_token.is_cancelled:
+                return
             now = time.monotonic()
             # 換階段一律寫入；同階段內的進度更新才節流
             if not force and stage == _last_stage_name[0] and (now - _last_stage_write[0]) < _THROTTLE_SECS:
                 return
+            if stage != _last_stage_name[0] and handle is not None:
+                with _queue_lock:
+                    handle.retry_info = None
             _last_stage_write[0] = now
             _last_stage_name[0] = stage
             try:
@@ -1616,6 +1660,38 @@ def create_app(
             # llm_loading 不在此計算：冷啟動期間不會有進度回呼，改由查詢任務時即時判斷
             _write_stage(stage, sp)
 
+        def _on_attempt(progress: Any) -> None:
+            if handle is None:
+                return
+            deadline = (
+                (time.monotonic() + float(progress.retry_in_sec))
+                if progress.retry_in_sec is not None
+                else None
+            )
+            with _queue_lock:
+                if handle.state in ("running", "cancelling"):
+                    handle.retry_info = {
+                        "attempt": int(progress.attempt),
+                        "max_attempts": int(progress.max_attempts),
+                        "retry_in_sec": (
+                            float(progress.retry_in_sec)
+                            if progress.retry_in_sec is not None
+                            else None
+                        ),
+                        "retry_until": deadline,
+                        "last_error": progress.last_error,
+                    }
+
+        def _before_summary_commit() -> bool:
+            if handle is None:
+                return True
+            with _queue_lock:
+                if handle.state != "running" or handle.token.is_cancelled:
+                    return False
+                handle.state = "committed"
+                handle.retry_info = None
+                return True
+
         # queued → running
         try:
             j_repo = open_job_repo(jobs_db_url_local)
@@ -1626,39 +1702,90 @@ def create_app(
 
         # 前置步驟（轉錄 → raw_asr.json），僅 kind=recording 任務使用
         pre_error: str | None = None
-        if pre_import_fn is not None:
+        cancelled_exc: CancelledError | None = None
+        if cancel_token is not None and cancel_token.is_cancelled:
+            cancelled_exc = CancelledError("使用者已手動停止處理")
+
+        if cancelled_exc is None and pre_import_fn is not None:
             try:
                 pre_import_fn(_progress_callback)
+            except CancelledError as exc:
+                cancelled_exc = exc
             except Exception as exc:
-                pre_error = f"轉錄失敗：{exc}"
+                if cancel_token is not None and cancel_token.is_cancelled:
+                    cancelled_exc = CancelledError(str(exc) or "使用者已手動停止處理")
+                else:
+                    pre_error = f"轉錄失敗：{exc}"
             else:
-                # transcribe_recording 實際寫出的檔名為 <stem>_raw_asr.json，於前置轉錄成功後回寫 DB
-                try:
-                    resolved_raw = str(Path(import_request.raw_asr_path).resolve())
-                    _jr_raw = open_job_repo(jobs_db_url_local)
-                    _jr_raw.update_job_raw_asr_path(job_id, resolved_raw)
-                    _jr_raw.close()
-                except Exception:
-                    pass
+                if cancel_token is not None and cancel_token.is_cancelled:
+                    cancelled_exc = CancelledError("使用者已手動停止處理")
+                else:
+                    # transcribe_recording 實際寫出的檔名為 <stem>_raw_asr.json，於前置轉錄成功後回寫 DB
+                    try:
+                        resolved_raw = str(Path(import_request.raw_asr_path).resolve())
+                        _jr_raw = open_job_repo(jobs_db_url_local)
+                        _jr_raw.update_job_raw_asr_path(job_id, resolved_raw)
+                        _jr_raw.close()
+                    except Exception:
+                        pass
 
         # 執行核心業務
         result = None
         error_msg: str | None = pre_error
-        if error_msg is None:
+        if cancelled_exc is None and error_msg is None:
             try:
-                result = run_import_raw(import_request, progress=_progress_callback)
+                result = run_import_raw(
+                    import_request,
+                    progress=_progress_callback,
+                    cancel_token=cancel_token,
+                    on_correction_attempt=_on_attempt,
+                    on_summary_attempt=_on_attempt,
+                    before_summary_commit=_before_summary_commit,
+                )
+            except CancelledError as exc:
+                cancelled_exc = exc
             except Exception as exc:
-                error_msg = str(exc)
+                if cancel_token is not None and cancel_token.is_cancelled:
+                    cancelled_exc = CancelledError(str(exc) or "使用者已手動停止處理")
+                else:
+                    error_msg = str(exc)
 
-        if error_msg is None and result is not None and result.exit_code == EXIT_CODE_ALL_SEGMENTS_FAILED:
+        if cancelled_exc is not None:
+            final_status = "cancelled"
+            error_msg = str(cancelled_exc) or "使用者已手動停止處理"
+            result = None
+        elif error_msg is not None:
+            final_status = "failed"
+        elif result is not None and result.exit_code == EXIT_CODE_ALL_SEGMENTS_FAILED:
             error_msg = (
                 result.warnings[-1]
                 if result.warnings
                 else ALL_SEGMENTS_FAILED_MESSAGE
             )
+            final_status = "failed"
+        elif result is not None and result.summary == "skipped":
+            if handle is not None:
+                with _queue_lock:
+                    if handle.state == "running" and not handle.token.is_cancelled:
+                        handle.state = "committed"
+                        handle.retry_info = None
+                        final_status = "llm_done"
+                    elif handle.state == "committed":
+                        final_status = "llm_done"
+                    else:
+                        final_status = "cancelled"
+                        error_msg = "使用者已手動停止處理"
+                        result = None
+            else:
+                final_status = "llm_done"
+        else:
+            if handle is not None:
+                with _queue_lock:
+                    if handle.state == "running":
+                        handle.state = "committed"
+                    handle.retry_info = None
+            final_status = "llm_done"
 
-        # running → llm_done | failed
-        final_status = "failed" if error_msg is not None else "llm_done"
         result_summary: dict[str, Any] | None = None
         final_warnings: list[str] = list(pre_warnings) if pre_warnings else []
         if result is not None:
@@ -1674,14 +1801,31 @@ def create_app(
             final_warnings.extend(result.warnings)
         try:
             j_repo2 = open_job_repo(jobs_db_url_local)
-            j_repo2.update_job_finished(
-                job_id,
-                final_status,
-                result_summary=result_summary,
-                warnings=final_warnings,
-                error_message=error_msg,
-            )
-            j_repo2.close()
+            try:
+                j_repo2.update_job_finished(
+                    job_id,
+                    final_status,
+                    result_summary=result_summary,
+                    warnings=final_warnings,
+                    error_message=error_msg,
+                )
+                if final_status == "llm_done" and result is not None:
+                    if result.summary == "cancelled":
+                        j_repo2.update_summary_status(
+                            job_id,
+                            "cancelled",
+                            result.summary_error or "使用者已手動停止處理",
+                        )
+                    elif result.summary == "failed":
+                        j_repo2.update_summary_status(
+                            job_id,
+                            "failed",
+                            result.summary_error or "產生會議總結失敗，請確認模型設定與服務連線後重試",
+                        )
+                    elif result.summary == "ok":
+                        j_repo2.update_summary_status(job_id, None, None)
+            finally:
+                _close_quietly(j_repo2)
         except Exception:
             pass
 
@@ -1730,7 +1874,13 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         orig_status = original.get("job_status", "")
-        if orig_status in ("queued", "running", "cancelling"):
+        with _queue_lock:
+            orig_handle = _handles.get(job_id)
+            orig_active_in_mem = (
+                orig_handle is not None
+                and orig_handle.state in ("queued", "running", "cancelling", "committed")
+            )
+        if orig_status in ("queued", "running", "cancelling") or orig_active_in_mem:
             raise HTTPException(status_code=409, detail="原任務仍在等待、執行或停止中，無法重跑")
 
         # ── 解析原任務 request_params（缺參數時以系統設定與任務欄位補齊；僅 JSON 損毀才回 409）
@@ -2127,6 +2277,16 @@ def create_app(
             skip_job_creation=True,
         )
 
+        from pipeline.cancellation import CancelToken  # noqa: PLC0415
+
+        rerun_handle = _ActiveTaskHandle(
+            queue_id=new_job_id,
+            job_id=new_job_id,
+            kind="job",
+            token=CancelToken(),
+            state="queued",
+        )
+
         # 僅 from_audio（recording）需要前置轉錄步驟；from_fusion 直接跳過 ASR
         rerun_pre_fn: "Callable[..., None] | None" = None
         rerun_pre_warnings: list[str] = []
@@ -2166,6 +2326,7 @@ def create_app(
                     progress=progress,
                     engine_languages=_rerun_engine_languages,
                     on_diarized=_rerun_on_diarized,
+                    cancel_token=rerun_handle.token,
                 )
 
             rerun_pre_fn = _rerun_pre_transcribe
@@ -2177,11 +2338,125 @@ def create_app(
                 j_url,
                 pre_import_fn=rerun_pre_fn,
                 pre_warnings=rerun_pre_warnings,
+                handle=rerun_handle,
             )
 
-        _enqueue_job(new_job_id, _task)
+        _enqueue_job(new_job_id, _task, handle=rerun_handle)
 
         return CreateJobAcceptedResponse(job_id=new_job_id, job_status="queued")
+
+    # ── POST /api/v1/jobs/{id}/cancel ─────────────────────────────────────
+
+    @app.post(
+        "/api/v1/jobs/{job_id}/cancel",
+        response_model=CancelJobResponse,
+        status_code=202,
+        responses={
+            404: {"description": "任務不存在"},
+            409: {"description": "任務已完成或已終止結束"},
+        },
+    )
+    def cancel_job(
+        job_id: str,
+        _auth: None = Depends(_check_auth),
+    ) -> CancelJobResponse:
+        """手動停止排隊中或執行中的主任務（建單或重跑）。"""
+        from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+        token_to_cancel: Any = None
+        action: Literal[
+            "none",
+            "cancelled_queued",
+            "cancelling_running",
+            "already_cancelling",
+            "already_committed",
+        ] = "none"
+
+        with _queue_lock:
+            handle = _handles.get(job_id)
+            if handle is not None:
+                if handle.state == "queued":
+                    handle.state = "cancelled"
+                    if job_id in _queued_job_ids:
+                        _queued_job_ids.remove(job_id)
+                    _handles.pop(job_id, None)
+                    token_to_cancel = handle.token
+                    action = "cancelled_queued"
+                elif handle.state == "running":
+                    handle.state = "cancelling"
+                    handle.retry_info = None
+                    token_to_cancel = handle.token
+                    action = "cancelling_running"
+                elif handle.state == "cancelling":
+                    action = "already_cancelling"
+                elif handle.state == "committed":
+                    action = "already_committed"
+
+        if action == "already_committed":
+            raise HTTPException(status_code=409, detail="任務已完成")
+
+        if action == "already_cancelling":
+            return CancelJobResponse(job_id=job_id, job_status="cancelling")
+
+        cfg = _resolve_config()
+        j_url = _effective_jobs_db_url(cfg)
+
+        if action == "cancelled_queued":
+            if token_to_cancel is not None:
+                token_to_cancel.cancel()
+            j_repo_c = open_job_repo(j_url)
+            try:
+                j_repo_c.update_job_finished(
+                    job_id,
+                    "cancelled",
+                    error_message="使用者已手動停止處理",
+                )
+            finally:
+                _close_quietly(j_repo_c)
+            return CancelJobResponse(job_id=job_id, job_status="cancelled")
+
+        if action == "cancelling_running":
+            if token_to_cancel is not None:
+                token_to_cancel.cancel()
+            j_repo_r = open_job_repo(j_url)
+            try:
+                j_repo_r.update_job_cancelling(job_id)
+            finally:
+                _close_quietly(j_repo_r)
+            return CancelJobResponse(job_id=job_id, job_status="cancelling")
+
+        # 記憶體中無活躍 handle：檢查 DB 狀態判定 404 / 409 / queued 取消
+        j_repo = open_job_repo(j_url)
+        try:
+            record = j_repo.get_job(job_id)
+        finally:
+            _close_quietly(j_repo)
+
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
+
+        db_status = record.get("job_status", "")
+        norm_status = "llm_done" if db_status in _LEGACY_DONE_STATUSES else db_status
+        if db_status == "cancelling":
+            return CancelJobResponse(job_id=job_id, job_status="cancelling")
+        if norm_status in ("llm_done", "human_reviewed"):
+            raise HTTPException(status_code=409, detail="任務已完成")
+        if db_status == "cancelled":
+            raise HTTPException(status_code=409, detail="任務已停止")
+        if db_status == "failed":
+            raise HTTPException(status_code=409, detail="任務已失敗結束")
+        if db_status == "queued":
+            j_repo_q = open_job_repo(j_url)
+            try:
+                j_repo_q.update_job_finished(
+                    job_id,
+                    "cancelled",
+                    error_message="使用者已手動停止處理",
+                )
+            finally:
+                _close_quietly(j_repo_q)
+            return CancelJobResponse(job_id=job_id, job_status="cancelled")
+        raise HTTPException(status_code=409, detail="任務無法停止")
 
     # ── POST /api/v1/jobs/{id}/summarize ──────────────────────────────────
 
@@ -3022,6 +3297,16 @@ def create_app(
             skip_job_creation=True,
         )
 
+        from pipeline.cancellation import CancelToken  # noqa: PLC0415
+
+        rec_handle = _ActiveTaskHandle(
+            queue_id=job_id,
+            job_id=job_id,
+            kind="job",
+            token=CancelToken(),
+            state="queued",
+        )
+
         # ── 組裝轉錄前置函式 ─────────────────────────────────────────────
         _rec_glossary_url = _effective_glossary_url(cfg)
         _rec_pre_warnings: list[str] = []
@@ -3050,6 +3335,7 @@ def create_app(
                 progress=progress,
                 engine_languages=effective_engine_languages,
                 on_diarized=_rec_on_diarized,
+                cancel_token=rec_handle.token,
             )
 
         def _task() -> None:
@@ -3059,9 +3345,10 @@ def create_app(
                 j_url,
                 pre_import_fn=_pre_transcribe,
                 pre_warnings=_rec_pre_warnings,
+                handle=rec_handle,
             )
 
-        _enqueue_job(job_id, _task)
+        _enqueue_job(job_id, _task, handle=rec_handle)
 
         return CreateJobAcceptedResponse(job_id=job_id, job_status="queued")
 
@@ -3098,7 +3385,13 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         job_status = record.get("job_status", "")
-        if job_status in ("queued", "running", "cancelling"):
+        with _queue_lock:
+            h_audio = _handles.get(job_id)
+            h_audio_active = (
+                h_audio is not None
+                and h_audio.state in ("queued", "running", "cancelling", "committed")
+            )
+        if job_status in ("queued", "running", "cancelling") or h_audio_active:
             raise HTTPException(status_code=409, detail="任務仍在等待、執行或停止中，無法刪除音訊")
 
         audio_path_str = record.get("audio_path")
@@ -3414,8 +3707,10 @@ def create_app(
         with _queue_lock:
             if jid:
                 main_handle = _handles.get(jid)
-                if main_handle is not None and main_handle.state in ("queued", "running", "cancelling"):
-                    job["job_status"] = main_handle.state
+                if main_handle is not None and main_handle.state in ("queued", "running", "cancelling", "committed"):
+                    job["job_status"] = (
+                        "running" if main_handle.state == "committed" else main_handle.state
+                    )
                     job["retry_info"] = _format_live_retry_info(main_handle.retry_info)
             if job.get("job_status") == "queued" and jid in _queued_job_ids:
                 job["queue_position"] = _queued_job_ids.index(jid)

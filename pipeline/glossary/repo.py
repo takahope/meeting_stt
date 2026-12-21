@@ -2078,6 +2078,7 @@ class _SqliteJobRepo(JobRepo):
                SET job_status='running',
                    started_at=CURRENT_TIMESTAMP
              WHERE job_id=?
+               AND job_status IN ('queued', 'running')
             """,
             (job_id,),
         )
@@ -2163,6 +2164,7 @@ class _SqliteJobRepo(JobRepo):
                        stage_started_at=CURRENT_TIMESTAMP,
                        llm_loading=?
                  WHERE job_id=?
+                   AND job_status NOT IN ('cancelling', 'cancelled', 'llm_done', 'human_reviewed', 'failed')
                 """,
                 (stage, progress_json, 1 if llm_loading else 0, job_id),
             )

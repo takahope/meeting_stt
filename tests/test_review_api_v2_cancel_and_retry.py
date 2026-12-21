@@ -800,3 +800,536 @@ def test_summarize_cancel_during_backoff_aborts_immediately_without_second_attem
         server.shutdown()
         server.server_close()
 
+
+# ── Slice 3（Ticket 04）：主管線建單／重跑取消、Q17/Q19/Q18 與重啟收束 ─────
+
+
+def _minimal_raw_asr_payload(marker: str = "我們確認") -> bytes:
+    import json
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "recording": "meeting.m4a",
+            "language": "zh",
+            "diarization_backend": "nemotron3",
+            "asr_prompts_ref": {},
+            "engines": {"cohere": {"model": "cohere", "runtime": "mlx", "seconds": 1.0}},
+            "segments": [
+                {
+                    "segment_id": 1,
+                    "start": 0.0,
+                    "end": 3.0,
+                    "speaker": "SPEAKER_00",
+                    "results": {
+                        "cohere": {
+                            "text": marker,
+                            "words": [
+                                {"word": marker, "start": 0.2, "end": 1.6},
+                            ],
+                            "error": None,
+                        }
+                    },
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def test_startup_recovery_marks_stale_main_jobs_failed_and_preserves_cancelled(
+    tmp_path: Path,
+) -> None:
+    """服務重啟時，queued/running/cancelling 主任務收束為 failed（服務重啟中斷），保留 cancelled。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+    from pipeline.review_api import create_app
+
+    g_url, j_url = _setup_dbs(tmp_path)
+    jobs_base = tmp_path / "jobs"
+    repo = open_job_repo(j_url)
+    try:
+        repo.create_job("main-q", audio_uri="q.m4a", domain_tag="資安", job_status="queued")
+        repo.create_job("main-r", audio_uri="r.m4a", domain_tag="資安", job_status="running")
+        repo.create_job("main-cing", audio_uri="c.m4a", domain_tag="資安", job_status="running")
+        repo.update_job_cancelling("main-cing")
+        repo.create_job("main-cancelled", audio_uri="x.m4a", domain_tag="資安", job_status="cancelled")
+    finally:
+        repo.close()
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('privacy = "allow-cloud"\n', encoding="utf-8")
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+    )
+    with TestClient(app) as client:
+        for jid in ("main-q", "main-r", "main-cing"):
+            body = client.get(f"/api/v1/jobs/{jid}").json()
+            assert body["job_status"] == "failed"
+            assert body["error_message"] == "服務重啟中斷"
+
+        cancelled_body = client.get("/api/v1/jobs/main-cancelled").json()
+        assert cancelled_body["job_status"] == "cancelled"
+
+
+def test_main_job_cancel_queued_running_retry_info_cancelling_guards_and_rerun_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """主任務排隊取消不啟動模型；執行中顯示 retry_info、2 秒內放行佇列、cancelling 期間 409 保護，cancelled 後允許重跑與刪除。"""
+    import json as _json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from fastapi.testclient import TestClient
+
+    import pipeline.llm.retry as retry_mod
+    from pipeline.llm.retry import RetryPolicy
+    from pipeline.review_api import create_app
+
+    monkeypatch.setattr(
+        retry_mod,
+        "CORRECTION_RETRY_POLICY",
+        RetryPolicy(timeout_sec=30.0, max_attempts=2, backoff_sec=(0.3,)),
+    )
+    monkeypatch.setattr("pipeline.fusion.CORRECTION_RETRY_POLICY", RetryPolicy(timeout_sec=30.0, max_attempts=2, backoff_sec=(0.3,)), raising=False)
+    monkeypatch.setenv("TEST_MAIN_CLOUD_KEY", "sk-main-secret-never-leak")
+
+    entered_first = threading.Event()
+    release_first = threading.Event()
+    calls_by_tag: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            body = _json.loads(raw)
+            msg = "\n".join(str(m.get("content", "")) for m in body.get("messages", []))
+            if "標記二" in msg:
+                calls_by_tag.append("job-2-should-never-run")
+                return
+            if "標記一" in msg:
+                calls_by_tag.append("job-1")
+                if calls_by_tag.count("job-1") == 1:
+                    err = _json.dumps({"error": {"message": "上游忙碌"}}).encode("utf-8")
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+                entered_first.set()
+                release_first.wait(timeout=15.0)
+                return
+
+            calls_by_tag.append("job-3")
+            content = _json.dumps(
+                {"segments": [{"segment_id": 1, "corrected_text": "第三筆校正完成", "applied_corrections": []}]},
+                ensure_ascii=False,
+            )
+            payload = _json.dumps(
+                {"choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    try:
+        g_url, j_url = _setup_dbs(tmp_path)
+        jobs_base = tmp_path / "jobs"
+        _seed_done_job(j_url, jobs_base, "done-parent")
+        # 給 done-parent 寫一份 raw_asr.json 供 rerun from_fusion 用
+        raw_parent = jobs_base / "done-parent" / "raw_asr.json"
+        raw_parent.write_bytes(_minimal_raw_asr_payload("標記三"))
+        from pipeline.glossary.repo import open_job_repo
+        jr = open_job_repo(j_url)
+        try:
+            jr.update_job_raw_asr_path("done-parent", str(raw_parent))
+        finally:
+            jr.close()
+
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(
+            'privacy = "allow-cloud"\n'
+            "[pipeline]\n"
+            'correction_llm = "profile:cloud_sim"\n'
+            'summary_llm = "profile:cloud_sim"\n\n'
+            "[providers.cloud_sim]\n"
+            'kind = "openai-compat"\n'
+            f'base_url = "http://127.0.0.1:{port}/v1"\n'
+            'model = "kimi-sim"\n'
+            'api_key_env = "TEST_MAIN_CLOUD_KEY"\n'
+            'locality = "cloud"\n',
+            encoding="utf-8",
+        )
+
+        app = create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=jobs_base,
+            secrets_path=tmp_path / "secrets.toml",
+        )
+        with TestClient(app) as client:
+            assert client.post("/api/v1/jobs/no-such-job/cancel").status_code == 404
+            c_done = client.post("/api/v1/jobs/done-parent/cancel")
+            assert c_done.status_code == 409
+            assert "已完成" in c_done.json()["detail"]
+
+            # 送第 1 筆（第 1 次 503 → 退避 → 第 2 次卡住）
+            r1 = client.post(
+                "/api/v1/jobs",
+                files={"raw_asr": ("m1.json", _minimal_raw_asr_payload("標記一"), "application/json")},
+                data={"no_summary": "true"},
+            )
+            assert r1.status_code == 202
+            jid1 = r1.json()["job_id"]
+
+            assert entered_first.wait(timeout=4.0)
+            mid1 = client.get(f"/api/v1/jobs/{jid1}").json()
+            assert mid1["job_status"] == "running"
+            assert mid1["retry_info"] is not None
+            assert mid1["retry_info"]["attempt"] == 2
+            assert mid1["retry_info"]["max_attempts"] == 2
+            assert "sk-main-secret-never-leak" not in _json.dumps(mid1)
+
+            # 送第 2 筆（排隊中）與第 3 筆（rerun from_fusion 排隊中）
+            r2 = client.post(
+                "/api/v1/jobs",
+                files={"raw_asr": ("m2.json", _minimal_raw_asr_payload("標記二"), "application/json")},
+                data={"no_summary": "true"},
+            )
+            assert r2.status_code == 202
+            jid2 = r2.json()["job_id"]
+
+            r3 = client.post(
+                "/api/v1/jobs/done-parent/rerun",
+                json={"stage": "from_fusion", "no_summary": True},
+            )
+            assert r3.status_code == 202
+            jid3 = r3.json()["job_id"]
+
+            # 取消排隊中的 jid2 → 202 cancelled，不進模型，再次取消 409
+            c2 = client.post(f"/api/v1/jobs/{jid2}/cancel")
+            assert c2.status_code == 202
+            assert c2.json() == {"job_id": jid2, "job_status": "cancelled"}
+            assert client.get(f"/api/v1/jobs/{jid2}").json()["job_status"] == "cancelled"
+            assert client.post(f"/api/v1/jobs/{jid2}/cancel").status_code == 409
+
+            # 取消執行中的 jid1 → 202 cancelling
+            t0 = time.monotonic()
+            c1 = client.post(f"/api/v1/jobs/{jid1}/cancel")
+            assert c1.status_code == 202
+            assert c1.json() == {"job_id": jid1, "job_status": "cancelling"}
+            # 若此時尚未收束為 cancelled 則冪等回 202；若已收束為 cancelled 則回 409
+            c1_dup = client.post(f"/api/v1/jobs/{jid1}/cancel")
+            assert c1_dup.status_code in (202, 409)
+
+            # cancelling 期間若仍在收尾（先檢查或同步路徑）保護 409
+            # 等待 2 秒內 jid1 收束為 cancelled、jid3 放行並完成為 llm_done
+            j1_done = None
+            j3_done = None
+            while time.monotonic() - t0 < 2.0:
+                s1 = client.get(f"/api/v1/jobs/{jid1}").json()
+                s3 = client.get(f"/api/v1/jobs/{jid3}").json()
+                if s1["job_status"] == "cancelled" and s3["job_status"] == "llm_done":
+                    j1_done = s1
+                    j3_done = s3
+                    break
+                threading.Event().wait(0.03)
+
+            assert j1_done is not None, "jid1 未於 2 秒內收束為 cancelled"
+            assert j3_done is not None, "jid3 未於 2 秒內接續執行完成"
+            assert "job-2-should-never-run" not in calls_by_tag
+            assert not (jobs_base / jid1 / "meeting.srt").exists()
+
+            # cancelled 任務允許明確重跑與刪除
+            r_again = client.post(f"/api/v1/jobs/{jid1}/rerun", json={"stage": "from_fusion", "no_summary": True})
+            assert r_again.status_code == 202
+            # 等待 r_again 跑完後可刪 jid1
+            assert client.delete(f"/api/v1/jobs/{jid1}").status_code == 200
+            assert client.delete(f"/api/v1/jobs/{jid2}").status_code == 200
+    finally:
+        release_first.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_main_job_cancelling_blocks_delete_rerun_and_summarize_with_409(
+    tmp_path: Path,
+) -> None:
+    """主任務處於 cancelling 期間，刪除、批次刪除、重跑與補產皆回 409。"""
+    import threading
+    from fastapi.testclient import TestClient
+    from pipeline.review_api import create_app
+
+    g_url, j_url = _setup_dbs(tmp_path)
+    jobs_base = tmp_path / "jobs"
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('privacy = "local-only"\n', encoding="utf-8")
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _blocking_transcribe(*, audio_path: Path, output_dir: Path, cancel_token=None, **kwargs):
+        entered.set()
+        release.wait(timeout=5.0)
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        out = output_dir / f"{audio_path.stem}_raw_asr.json"
+        out.write_bytes(_minimal_raw_asr_payload())
+        return out
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg,
+        jobs_base_dir=jobs_base,
+        secrets_path=tmp_path / "secrets.toml",
+        mac_env_check_fn=lambda **k: (True, []),
+        ffprobe_fn=lambda p: 10.0,
+        transcribe_fn=_blocking_transcribe,
+    )
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/recordings",
+            files={"audio": ("rec.wav", b"RIFF0000WAVE", "audio/wav")},
+            data={"no_summary": "true", "no_correction": "true"},
+        )
+        assert r.status_code == 202
+        jid = r.json()["job_id"]
+        assert entered.wait(timeout=3.0)
+
+        try:
+            c = client.post(f"/api/v1/jobs/{jid}/cancel")
+            assert c.status_code == 202
+            assert c.json()["job_status"] == "cancelling"
+
+            # cancelling 期間重覆呼叫 cancel 冪等回 202
+            c_dup = client.post(f"/api/v1/jobs/{jid}/cancel")
+            assert c_dup.status_code == 202
+            assert c_dup.json()["job_status"] == "cancelling"
+
+            assert client.delete(f"/api/v1/jobs/{jid}").status_code == 409
+            batch = client.post("/api/v1/jobs/batch-delete", json={"job_ids": [jid]})
+            assert batch.status_code == 200
+            assert batch.json()["deleted_ids"] == []
+            assert len(batch.json()["skipped"]) == 1
+            assert client.post(f"/api/v1/jobs/{jid}/rerun").status_code == 409
+            assert client.post(f"/api/v1/jobs/{jid}/summarize").status_code == 409
+        finally:
+            release.set()
+
+        for _ in range(50):
+            if client.get(f"/api/v1/jobs/{jid}").json()["job_status"] == "cancelled":
+                break
+            threading.Event().wait(0.02)
+        assert client.get(f"/api/v1/jobs/{jid}").json()["job_status"] == "cancelled"
+
+
+def test_main_job_q19_summary_cancel_and_q17_summary_all_fail_and_q18_race(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """驗證 Q19（總結階段取消→父 llm_done + summary_status=cancelled）、Q17（總結 3 次全敗→llm_done + summary_status=failed）與 Q18 競態。"""
+    import json as _json
+    import sys
+    import threading
+    import time
+    import types
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from fastapi.testclient import TestClient
+
+    import pipeline.llm.retry as retry_mod
+    from pipeline.llm.retry import RetryPolicy
+    from pipeline.review_api import create_app
+
+    monkeypatch.setattr(
+        retry_mod,
+        "SUMMARY_RETRY_POLICY",
+        RetryPolicy(timeout_sec=30.0, max_attempts=3, backoff_sec=(0.01, 0.01)),
+    )
+
+    entered_q19 = threading.Event()
+    release_q19 = threading.Event()
+    entered_docx = threading.Event()
+    release_docx = threading.Event()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            body = _json.loads(raw)
+            msg = "\n".join(str(m.get("content", "")) for m in body.get("messages", []))
+            if "停止標記" in msg:
+                entered_q19.set()
+                release_q19.wait(timeout=10.0)
+                payload = _json.dumps(
+                    {"choices": [{"index": 0, "message": {"role": "assistant", "content": "# 遲到總結"}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except OSError:
+                    pass
+                return
+            if "全敗標記" in msg:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            payload = _json.dumps(
+                {"choices": [{"index": 0, "message": {"role": "assistant", "content": "# Q18成功總結"}}]},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    def _blocking_docx(src: str, fmt: str, outputfile: str) -> None:
+        if outputfile.endswith("summary.docx"):
+            entered_docx.set()
+            release_docx.wait(timeout=5.0)
+        Path(outputfile).write_bytes(b"DOCX_OK")
+
+    monkeypatch.setitem(sys.modules, "pypandoc", types.SimpleNamespace(convert_file=_blocking_docx))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    try:
+        g_url, j_url = _setup_dbs(tmp_path)
+        jobs_base = tmp_path / "jobs"
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(
+            'privacy = "allow-cloud"\n'
+            "[pipeline]\n"
+            'summary_llm = "profile:cloud_sim"\n\n'
+            "[providers.cloud_sim]\n"
+            'kind = "openai-compat"\n'
+            f'base_url = "http://127.0.0.1:{port}/v1"\n'
+            'model = "kimi-sim"\n'
+            'locality = "cloud"\n',
+            encoding="utf-8",
+        )
+
+        app = create_app(
+            glossary_url=g_url,
+            jobs_db_url=j_url,
+            config_path=cfg,
+            jobs_base_dir=jobs_base,
+            secrets_path=tmp_path / "secrets.toml",
+        )
+        with TestClient(app) as client:
+            # 1. Q19：在 summarizing 階段停止 → 父任務維持 llm_done，summary_status='cancelled'，可補產
+            r19 = client.post(
+                "/api/v1/jobs",
+                files={"raw_asr": ("q19.json", _minimal_raw_asr_payload("停止標記"), "application/json")},
+                data={"no_correction": "true", "no_summary": "false"},
+            )
+            assert r19.status_code == 202
+            jid19 = r19.json()["job_id"]
+            assert entered_q19.wait(timeout=4.0)
+
+            t0 = time.monotonic()
+            c19 = client.post(f"/api/v1/jobs/{jid19}/cancel")
+            assert c19.status_code == 202
+            assert c19.json()["job_status"] == "cancelling"
+            release_q19.set()
+
+            done19 = None
+            while time.monotonic() - t0 < 2.0:
+                cur = client.get(f"/api/v1/jobs/{jid19}").json()
+                if cur["job_status"] == "llm_done":
+                    done19 = cur
+                    break
+                threading.Event().wait(0.02)
+
+            assert done19 is not None
+            assert done19["summary_status"] == "cancelled"
+            assert done19["can_summarize"] is True
+            assert "srt" in done19["available_files"]
+            assert "transcript" in done19["available_files"]
+            assert "summary" not in done19["available_files"]
+            assert not (jobs_base / jid19 / "meeting_summary.md").exists()
+            assert not (jobs_base / jid19 / "meeting_summary.md.tmp").exists()
+
+            # 2. Q17：總結 3 次全失敗 → 父任務維持 llm_done，summary_status='failed'，含 3/3 次數
+            r17 = client.post(
+                "/api/v1/jobs",
+                files={"raw_asr": ("q17.json", _minimal_raw_asr_payload("全敗標記"), "application/json")},
+                data={"no_correction": "true", "no_summary": "false"},
+            )
+            assert r17.status_code == 202
+            jid17 = r17.json()["job_id"]
+
+            done17 = None
+            for _ in range(60):
+                cur = client.get(f"/api/v1/jobs/{jid17}").json()
+                if cur["job_status"] == "llm_done":
+                    done17 = cur
+                    break
+                threading.Event().wait(0.03)
+            assert done17 is not None
+            assert done17["summary_status"] == "failed"
+            assert "3/3" in (done17["summary_error"] or "")
+            assert done17["can_summarize"] is True
+            assert "transcript" in done17["available_files"]
+
+            # 3. Q18：已過 before_summary_commit 進入 summary.docx 轉檔時取消 → 409「任務已完成」
+            r18 = client.post(
+                "/api/v1/jobs",
+                files={"raw_asr": ("q18.json", _minimal_raw_asr_payload("提交標記"), "application/json")},
+                data={"no_correction": "true", "no_summary": "false", "docx": "true"},
+            )
+            assert r18.status_code == 202
+            jid18 = r18.json()["job_id"]
+            assert entered_docx.wait(timeout=4.0)
+            try:
+                c18 = client.post(f"/api/v1/jobs/{jid18}/cancel")
+                assert c18.status_code == 409
+                assert "任務已完成" in c18.json()["detail"]
+            finally:
+                release_docx.set()
+
+            for _ in range(60):
+                cur = client.get(f"/api/v1/jobs/{jid18}").json()
+                if cur["job_status"] == "llm_done":
+                    break
+                threading.Event().wait(0.02)
+            assert (jobs_base / jid18 / "meeting_summary.md").is_file()
+            assert (jobs_base / jid18 / "meeting_summary.docx").is_file()
+    finally:
+        release_q19.set()
+        release_docx.set()
+        server.shutdown()
+        server.server_close()
+
+
