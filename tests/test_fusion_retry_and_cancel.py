@@ -647,7 +647,7 @@ class TestImportServiceCancelAndPreSummaryPersist:
     def test_import_service_persists_transcript_and_corrected_text_before_summary_and_handles_cancel(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """run_import_raw 於總結前先持久化 transcript_path 與 llm_corrected_text，取消時標記 cancelled 不誤標 failed。"""
+        """run_import_raw 於總結前先持久化 transcript_path 與 llm_corrected_text；總結階段取消依 Q19 回傳 summary='cancelled' 與持久化 summary_status='cancelled'。"""
         import time
         from pipeline.config import ProviderProfile
         from pipeline.import_service import ImportRawRequest, run_import_raw
@@ -768,8 +768,7 @@ class TestImportServiceCancelAndPreSummaryPersist:
                 profiles=profiles,
                 skip_job_creation=False,
             )
-            with pytest.raises(CancelledError):
-                run_import_raw(req, cancel_token=token)
+            res = run_import_raw(req, cancel_token=token)
         finally:
             release_summary.set()
             srv.shutdown()
@@ -780,19 +779,194 @@ class TestImportServiceCancelAndPreSummaryPersist:
         assert observed_before_summary.get("llm_corrected_text")
         assert observed_before_summary.get("llm_fusion_applied") == 1
 
-        # 取消後任務狀態為 cancelled（非 failed），既成輸出保留且無 .tmp
+        # Q19：總結階段被取消時回傳 summary='cancelled'，父任務不標 failed，持久化 summary_status='cancelled'
+        assert res.summary == "cancelled"
+        assert res.outputs["summary"] is None
         repo = open_job_repo(jobs_db_url)
         try:
             rows, total = repo.list_jobs()
         finally:
             repo.close()
         assert total == 1
-        assert rows[0]["job_status"] == "cancelled"
+        assert rows[0]["job_status"] == "partial"
+        assert rows[0]["summary_status"] == "cancelled"
+        assert rows[0]["summary_error"]
         assert (out_dir / "meeting.srt").exists()
         assert (out_dir / "meeting_transcript.md").exists()
         assert (out_dir / "meeting_ensemble_report.md").exists()
         assert not (out_dir / "meeting_summary.md").exists()
         assert list(out_dir.glob("*.tmp")) == []
+
+    def test_import_service_before_summary_commit_false_and_all_fail_q17_and_pre_summary_cancel(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """before_summary_commit 回傳 False 阻擋寫檔（Q18/Q19）；總結 3 次全失敗記 summary_status='failed'（Q17）；summarizing 前取消穿透 CancelledError。"""
+        import time
+        from pipeline.config import ProviderProfile
+        from pipeline.import_service import ImportRawRequest, run_import_raw
+        from pipeline.raw_asr import RawWordResult, write_raw_asr
+
+        raw = RawAsr(
+            recording="meeting.m4a",
+            language="zh",
+            diarization_backend="nemotron3",
+            asr_prompts_ref={},
+            segments=[
+                RawSegment(
+                    segment_id=1,
+                    start=0.0,
+                    end=3.0,
+                    speaker="SPEAKER_00",
+                    results={
+                        "cohere": RawEngineResult(
+                            text="我們確認",
+                            words=[
+                                RawWordResult(word="我們", start=0.2, end=0.8),
+                                RawWordResult(word="確認", start=1.0, end=1.6),
+                            ],
+                            error=None,
+                        )
+                    },
+                )
+            ],
+            engines={"cohere": RawEngineInfo(model="cohere", runtime="mlx", seconds=1.0)},
+        )
+        raw_path = tmp_path / "raw_asr.json"
+        write_raw_asr(raw_path, raw)
+        glossary_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+        jobs_db_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+
+        monkeypatch.setattr(
+            "pipeline.llm.retry.SUMMARY_RETRY_POLICY",
+            RetryPolicy(timeout_sec=5.0, max_attempts=3, backoff_sec=(0.01, 0.01)),
+        )
+
+        mode = "ok"
+        fusion_entered = threading.Event()
+        release_fusion = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if payload.get("response_format"):
+                    fusion_entered.set()
+                    release_fusion.wait(timeout=10.0)
+                    return
+                if mode == "fail":
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps({"choices": [{"message": {"content": "# 不應寫出"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = _start_test_server(Handler)
+        try:
+            port = srv.server_address[1]
+            profiles = {
+                "cloud_test": ProviderProfile(
+                    kind="openai-compat",
+                    base_url=f"http://127.0.0.1:{port}/v1",
+                    model="test-model",
+                    locality="cloud",
+                )
+            }
+
+            # 1. before_summary_commit 回傳 False → 不寫 summary 檔，Q19 收束
+            out1 = tmp_path / "out_commit_false"
+            res1 = run_import_raw(
+                ImportRawRequest(
+                    raw_asr_path=raw_path,
+                    output_dir=out1,
+                    no_summary=False,
+                    no_correction=True,
+                    effective_summary_llm="profile:cloud_test",
+                    glossary_url=glossary_url,
+                    jobs_db_url=jobs_db_url,
+                    profiles=profiles,
+                    skip_job_creation=False,
+                ),
+                before_summary_commit=lambda: False,
+            )
+            assert res1.summary == "cancelled"
+            assert res1.outputs["summary"] is None
+            assert not (out1 / "meeting_summary.md").exists()
+            assert list(out1.glob("*.tmp")) == []
+
+            # 2. 3 次全失敗 → Q17 summary='failed'、明確原因與嘗試次數
+            mode = "fail"
+            out2 = tmp_path / "out_q17"
+            res2 = run_import_raw(
+                ImportRawRequest(
+                    raw_asr_path=raw_path,
+                    output_dir=out2,
+                    no_summary=False,
+                    no_correction=True,
+                    effective_summary_llm="profile:cloud_test",
+                    glossary_url=glossary_url,
+                    jobs_db_url=jobs_db_url,
+                    profiles=profiles,
+                    skip_job_creation=False,
+                ),
+            )
+            assert res2.summary == "failed"
+            assert res2.summary_attempts == 3
+            assert "3/3" in (res2.summary_error or "")
+            repo = open_job_repo(jobs_db_url)
+            try:
+                j2 = repo.get_job(res2.job_id)
+                assert j2 is not None
+                assert j2["job_status"] == "partial"
+                assert j2["summary_status"] == "failed"
+                assert "3/3" in (j2["summary_error"] or "")
+            finally:
+                repo.close()
+
+            # 3. summarizing 之前（融合校正）取消 → 穿透 CancelledError，job_status='cancelled'
+            token3 = CancelToken()
+
+            def _cancel_fusion() -> None:
+                assert fusion_entered.wait(timeout=3.0)
+                time.sleep(0.05)
+                token3.cancel()
+
+            threading.Thread(target=_cancel_fusion, daemon=True).start()
+            out3 = tmp_path / "out_pre_cancel"
+            with pytest.raises(CancelledError):
+                run_import_raw(
+                    ImportRawRequest(
+                        raw_asr_path=raw_path,
+                        output_dir=out3,
+                        no_summary=False,
+                        effective_correction_llm="profile:cloud_test",
+                        effective_summary_llm="profile:cloud_test",
+                        glossary_url=glossary_url,
+                        jobs_db_url=jobs_db_url,
+                        profiles=profiles,
+                        skip_job_creation=False,
+                        job_id="job-pre-cancel",
+                    ),
+                    cancel_token=token3,
+                )
+            repo = open_job_repo(jobs_db_url)
+            try:
+                j3 = repo.get_job("job-pre-cancel")
+                assert j3 is not None
+                assert j3["job_status"] == "cancelled"
+            finally:
+                repo.close()
+        finally:
+            release_fusion.set()
+            srv.shutdown()
+            srv.server_close()
 
 
 class TestImportRawCliRetryAndSigint:

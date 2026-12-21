@@ -1,10 +1,16 @@
-import { AlertCircle, Bell, Check, Hourglass, Info, RotateCcw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { AlertCircle, Bell, Check, Download, Hourglass, Info, RotateCcw } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ApiError } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
+import { useCancelJob } from '../../hooks/useCancelJob';
+import { RetryStatusInline } from '../jobs/RetryStatusInline';
 import { Button } from '../ui/Button';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { StatusBadge } from '../ui/StatusBadge';
 import {
   computeJobProgressPercent,
+  downloadJobFile,
   formatDuration,
   formatElapsed,
   formatStageProgressText,
@@ -37,8 +43,14 @@ function computeElapsedSeconds(job: JobOut, nowMs: number): number | null {
 }
 
 export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) {
+  const cancelJob = useCancelJob();
+  const { pushToast } = useToast();
   const inProgress = isJobInProgress(job.job_status);
+  const isCancelling = job.job_status === 'cancelling';
+  const isCancelled = job.job_status === 'cancelled';
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [downloadingKind, setDownloadingKind] = useState<string | null>(null);
+  const availableSet = useMemo(() => new Set(job.available_files ?? []), [job.available_files]);
 
   useEffect(() => {
     setNowMs(Date.now());
@@ -59,6 +71,22 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
   const isFailed = job.job_status === 'failed';
   const isQueued = job.job_status === 'queued';
 
+  const handleDownload = async (kind: 'transcript' | 'srt', suffix: string) => {
+    if (downloadingKind) return;
+    setDownloadingKind(kind);
+    try {
+      const stem = job.output_stem || titleName || job.job_id;
+      await downloadJobFile(job.job_id, kind, `${stem}${suffix}`);
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: err instanceof ApiError ? err.detail : '下載失敗，請稍後再試',
+      });
+    } finally {
+      setDownloadingKind(null);
+    }
+  };
+
   return (
     /* flex-1 so the flex-col main can fill its height; items-center+justify-center for vertical centring */
     <div className="flex-1 flex items-center justify-center px-8 py-12">
@@ -67,11 +95,13 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
         <div className="flex items-end justify-between">
           <div className="flex flex-col gap-1">
             {inProgress ? (
-              <span className="text-ui-sm text-text-muted">正在處理會議錄音</span>
+              <span className="text-ui-sm text-text-muted">
+                {isCancelling ? '正在停止會議處理' : '正在處理會議錄音'}
+              </span>
             ) : null}
             <div className="flex items-center gap-3 flex-wrap">
               <h1 className="font-headline text-page-title text-text-main">{titleName}</h1>
-              {!inProgress ? <StatusBadge status={job.job_status} /> : null}
+              {!inProgress || isCancelling ? <StatusBadge status={job.job_status} /> : null}
             </div>
           </div>
 
@@ -226,18 +256,39 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
 
           {/* 進度條與階段摘要 */}
           {inProgress ? (
-            <div className="flex flex-col gap-2 pt-2 border-t border-border">
-              <div className="flex items-center justify-between text-ui-sm tabular-nums gap-4">
+            <div className="flex flex-col gap-2.5 pt-2 border-t border-border">
+              <div className="flex items-center justify-between text-ui-sm tabular-nums gap-4 flex-wrap">
                 <span className="text-text-main font-medium">
-                  {isQueued
-                    ? '任務已排入佇列'
-                    : stageProgressText
-                      ? `${STAGE_LABELS[job.stage ?? ''] ?? job.stage}（${stageProgressText}）`
-                      : job.stage
-                        ? `正在執行：${STAGE_LABELS[job.stage] ?? job.stage}`
-                        : '準備開始處理…'}
+                  {isCancelling
+                    ? '正在停止處理…'
+                    : isQueued
+                      ? '任務已排入佇列'
+                      : stageProgressText
+                        ? `${STAGE_LABELS[job.stage ?? ''] ?? job.stage}（${stageProgressText}）`
+                        : job.stage
+                          ? `正在執行：${STAGE_LABELS[job.stage] ?? job.stage}`
+                          : '準備開始處理…'}
                 </span>
-                <span className="font-mono text-primary-accent font-semibold">{progressPct}%</span>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-primary-accent font-semibold">{progressPct}%</span>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={isCancelling || cancelJob.isCancellingTarget(job.job_id, 'job')}
+                    onClick={() =>
+                      cancelJob.requestCancel({
+                        jobId: job.job_id,
+                        kind: 'job',
+                        status: job.job_status,
+                        title: titleName,
+                      })
+                    }
+                  >
+                    {isCancelling || cancelJob.isCancellingTarget(job.job_id, 'job')
+                      ? '停止中…'
+                      : '停止'}
+                  </Button>
+                </div>
               </div>
               <div
                 role="progressbar"
@@ -251,11 +302,12 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
+              <RetryStatusInline retryInfo={job.retry_info} isCancelling={isCancelling} />
             </div>
           ) : null}
 
-          {/* 非進行中且非失敗（如 pending）：中性說明區塊 */}
-          {!inProgress && !isFailed ? (
+          {/* 非進行中且非失敗／非已停止（如 pending）：中性說明區塊 */}
+          {!inProgress && !isFailed && !isCancelled ? (
             <div
               role="status"
               className="rounded-md bg-canvas border border-border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -274,6 +326,70 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
               >
                 <span>前往工作台檢視</span>
               </Link>
+            </div>
+          ) : null}
+
+          {/* 已停止中性狀態卡 */}
+          {isCancelled ? (
+            <div
+              role="status"
+              aria-label="任務已停止"
+              className="rounded-md bg-canvas border border-border p-4 flex flex-col gap-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Info className="w-5 h-5 text-text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-ui-sm font-semibold text-text-main">任務已停止</p>
+                    <p className="text-ui-sm text-text-muted mt-0.5 break-words">
+                      {job.error_message || '已手動停止本次處理，未完成的步驟不會自動重送。'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <Link
+                    to={`/studio/jobs/${encodeURIComponent(job.job_id)}`}
+                    className="h-9 px-3.5 rounded-md border border-border bg-surface-elevated hover:bg-surface-hover text-text-main text-ui-sm font-medium inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <span>前往工作台檢視</span>
+                  </Link>
+                  <Button
+                    variant="primary"
+                    onClick={onRetry}
+                    disabled={retrying}
+                  >
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                    <span>{retrying ? '重新送出中…' : '重新執行'}</span>
+                  </Button>
+                </div>
+              </div>
+              {availableSet.has('transcript') || availableSet.has('srt') ? (
+                <div className="flex items-center gap-2 pt-3 border-t border-border flex-wrap">
+                  <span className="text-ui-xs text-text-muted mr-1">已保留產物：</span>
+                  {availableSet.has('transcript') ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={downloadingKind !== null}
+                      onClick={() => void handleDownload('transcript', '_transcript.md')}
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>下載逐字稿 (.md)</span>
+                    </Button>
+                  ) : null}
+                  {availableSet.has('srt') ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={downloadingKind !== null}
+                      onClick={() => void handleDownload('srt', '.srt')}
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>下載字幕 (.srt)</span>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -323,6 +439,7 @@ export function ProcessingView({ job, onRetry, retrying }: ProcessingViewProps) 
           </div>
         ) : null}
       </div>
+      <ConfirmDialog {...cancelJob.confirmDialogProps} />
     </div>
   );
 }

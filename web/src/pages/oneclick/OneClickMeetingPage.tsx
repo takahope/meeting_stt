@@ -47,6 +47,8 @@ function ProcessingPageHeader({ job }: { job: Schemas['JobOut'] | null }) {
               <span className="w-2 h-2 rounded-full bg-danger" aria-hidden="true" />
               <span>處理失敗</span>
             </span>
+          ) : job.job_status === 'cancelling' ? (
+            <StatusBadge status="cancelling" />
           ) : isJobInProgress(job.job_status) ? (
             <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-primary-soft border border-primary/30 text-ui-sm text-primary-accent">
               <span className="w-2 h-2 rounded-full bg-primary-accent animate-pulse" aria-hidden="true" />

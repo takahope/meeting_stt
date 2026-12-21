@@ -72,6 +72,15 @@ export const defaultHandlers = [
       expires_in_sec: 600,
     }),
   ),
+  http.post('/api/v1/jobs/:jobId/cancel', ({ params }) =>
+    HttpResponse.json(
+      {
+        job_id: String(params.jobId),
+        job_status: 'cancelling',
+      },
+      { status: 202 },
+    ),
+  ),
   http.post('/api/v1/jobs/:jobId/summarize/cancel', ({ params }) =>
     HttpResponse.json(
       {

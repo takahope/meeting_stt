@@ -41,6 +41,7 @@ import {
   isSpeakerConfirmed,
 } from '../../components/jobs/JobSpeakersVoiceprintPanel';
 import { RerunJobModal, type RerunStageOption } from '../../components/jobs/RerunJobModal';
+import { RetryStatusInline } from '../../components/jobs/RetryStatusInline';
 import { useJobSpeakersVoiceprintsQuery } from '../../components/voiceprints/api';
 import { SummaryProgressNotice } from '../../components/jobs/SummaryProgressNotice';
 import { LocalityBadge } from '../../components/settings/LocalityBadge';
@@ -504,11 +505,13 @@ export function JobDetailPage() {
               <div className="flex items-center gap-2.5">
                 <Spinner
                   label={
-                    job.job_status === 'queued'
-                      ? '任務排隊等待中…'
-                      : job.stage
-                        ? `正在執行：${getStageLabel(job.stage)}`
-                        : '正在執行處理流程…'
+                    job.job_status === 'cancelling'
+                      ? '正在停止任務…'
+                      : job.job_status === 'queued'
+                        ? '任務排隊等待中…'
+                        : job.stage
+                          ? `正在執行：${getStageLabel(job.stage)}`
+                          : '正在執行處理流程…'
                   }
                 />
                 {job.llm_loading ? (
@@ -516,12 +519,40 @@ export function JobDetailPage() {
                 ) : null}
               </div>
 
-              {job.queue_position !== null && job.queue_position !== undefined ? (
-                <span className="text-ui-xs font-mono text-primary-accent tabular-nums">
-                  佇列順位：第 {job.queue_position + 1} 位
-                </span>
-              ) : null}
+              <div className="flex items-center gap-3">
+                {job.queue_position !== null && job.queue_position !== undefined ? (
+                  <span className="text-ui-xs font-mono text-primary-accent tabular-nums">
+                    佇列順位：第 {job.queue_position + 1} 位
+                  </span>
+                ) : null}
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={
+                    job.job_status === 'cancelling' ||
+                    cancelJob.isCancellingTarget(job.job_id, 'job')
+                  }
+                  onClick={() =>
+                    cancelJob.requestCancel({
+                      jobId: job.job_id,
+                      kind: 'job',
+                      status: job.job_status,
+                      title: getJobDisplayTitle(job),
+                    })
+                  }
+                >
+                  {job.job_status === 'cancelling' ||
+                  cancelJob.isCancellingTarget(job.job_id, 'job')
+                    ? '停止中…'
+                    : '停止'}
+                </Button>
+              </div>
             </div>
+
+            <RetryStatusInline
+              retryInfo={job.retry_info}
+              isCancelling={job.job_status === 'cancelling'}
+            />
 
             {stageProgress ? (
               <div className="flex flex-col gap-1">
@@ -573,6 +604,34 @@ export function JobDetailPage() {
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
               <span>重跑任務</span>
+            </Button>
+          </section>
+        ) : null}
+
+        {/* 已停止中性狀態卡與重新執行入口 */}
+        {job.job_status === 'cancelled' ? (
+          <section
+            role="status"
+            aria-label="任務已停止"
+            className="shrink-0 rounded-md bg-surface-elevated border border-border p-4 flex items-center justify-between gap-4 flex-wrap"
+          >
+            <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-ui-md font-semibold text-text-main">任務已停止</h2>
+                <StatusBadge status="cancelled" />
+              </div>
+              <p className="text-ui-sm text-text-muted break-words">
+                {job.error_message || '使用者已手動停止此任務，未完成的步驟未寫入。'}
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => openRerunModal()}
+              className="shrink-0"
+            >
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              <span>重新執行</span>
             </Button>
           </section>
         ) : null}
@@ -808,7 +867,10 @@ export function JobDetailPage() {
 
           <div className="flex-1 min-h-[280px] xl:min-h-0 overflow-y-auto p-5 bg-canvas">
             {!availableSet.has(activeTab) ? (
-              activeTab === 'summary' && !active && job.job_status !== 'failed' ? (
+              activeTab === 'summary' &&
+              !active &&
+              job.job_status !== 'failed' &&
+              job.job_status !== 'cancelled' ? (
                 job.summary_status === 'queued' ||
                 job.summary_status === 'running' ||
                 job.summary_status === 'cancelling' ? (

@@ -102,6 +102,8 @@ class ImportRawResult:
     summary: str
     warnings: list[str]
     exit_code: int  # 0=成功, 1=部分失敗, 3=全部失敗
+    summary_error: str | None = None
+    summary_attempts: int = 0
 
 
 # ── 服務例外 ──────────────────────────────────────────────────────────────
@@ -178,6 +180,7 @@ def run_import_raw(
     cancel_token: "CancelToken | None" = None,
     on_correction_attempt: "Callable[[AttemptProgress], None] | None" = None,
     on_summary_attempt: "Callable[[AttemptProgress], None] | None" = None,
+    before_summary_commit: "Callable[[], bool | None] | None" = None,
 ) -> ImportRawResult:
     """執行 import-raw 核心業務邏輯，回傳 ImportRawResult。
 
@@ -524,6 +527,8 @@ def run_import_raw(
         from pipeline.summarizer import SummaryResult, run_meeting_summary
 
         summary_status: str
+        summary_error: str | None = None
+        summary_attempts = 0
         summary_path_out: Path | None = None
 
         if request.no_summary:
@@ -544,55 +549,121 @@ def run_import_raw(
                 _summarizer_mod.generate_meeting_summary
                 is not _summarizer_mod._DEFAULT_GENERATE_MEETING_SUMMARY
             )
-            if request.effective_summary_llm:
-                from pipeline.llm.registry import parse_provider
-                provider = parse_provider(
-                    request.effective_summary_llm,
-                    purpose="summary",
-                    profiles=request.profiles,
-                    llama_manager=request.llama_manager,
+            try:
+                if request.effective_summary_llm:
+                    from pipeline.llm.registry import parse_provider
+                    provider = parse_provider(
+                        request.effective_summary_llm,
+                        purpose="summary",
+                        profiles=request.profiles,
+                        llama_manager=request.llama_manager,
+                    )
+                    if use_legacy_summary:
+                        ok = _summarizer_mod.generate_meeting_summary(
+                            outputs.transcript, summary_path_out, provider=provider
+                        )
+                        if (
+                            (before_summary_commit is not None and before_summary_commit() is False)
+                            or (cancel_token is not None and cancel_token.is_cancelled)
+                        ):
+                            summary_path_out.unlink(missing_ok=True)
+                            summary_res = SummaryResult(
+                                ok=False,
+                                cancelled=True,
+                                error="使用者已手動停止處理",
+                            )
+                        elif ok:
+                            summary_res = SummaryResult(ok=True, attempts=1)
+                        else:
+                            summary_res = SummaryResult(
+                                ok=False,
+                                cancelled=False,
+                                error="產生會議總結失敗，請確認模型設定與服務連線後重試",
+                                attempts=1,
+                            )
+                    else:
+                        summary_res = run_meeting_summary(
+                            outputs.transcript,
+                            summary_path_out,
+                            provider=provider,
+                            cancel_token=cancel_token,
+                            on_attempt=on_summary_attempt,
+                            before_commit=before_summary_commit,
+                        )
+                else:
+                    if use_legacy_summary:
+                        ok = _summarizer_mod.generate_meeting_summary(
+                            outputs.transcript,
+                            summary_path_out,
+                            agy_model=request.agy_model,
+                        )
+                        if (
+                            (before_summary_commit is not None and before_summary_commit() is False)
+                            or (cancel_token is not None and cancel_token.is_cancelled)
+                        ):
+                            summary_path_out.unlink(missing_ok=True)
+                            summary_res = SummaryResult(
+                                ok=False,
+                                cancelled=True,
+                                error="使用者已手動停止處理",
+                            )
+                        elif ok:
+                            summary_res = SummaryResult(ok=True, attempts=1)
+                        else:
+                            summary_res = SummaryResult(
+                                ok=False,
+                                cancelled=False,
+                                error="產生會議總結失敗，請確認模型設定與服務連線後重試",
+                                attempts=1,
+                            )
+                    else:
+                        summary_res = run_meeting_summary(
+                            outputs.transcript,
+                            summary_path_out,
+                            agy_model=request.agy_model,
+                            cancel_token=cancel_token,
+                            on_attempt=on_summary_attempt,
+                            before_commit=before_summary_commit,
+                        )
+            except CancelledError as exc:
+                summary_res = SummaryResult(
+                    ok=False,
+                    cancelled=True,
+                    error=str(exc) or "使用者已手動停止處理",
                 )
-                if use_legacy_summary:
-                    ok = _summarizer_mod.generate_meeting_summary(
-                        outputs.transcript, summary_path_out, provider=provider
-                    )
-                    summary_res = SummaryResult(ok=bool(ok))
-                else:
-                    summary_res = run_meeting_summary(
-                        outputs.transcript,
-                        summary_path_out,
-                        provider=provider,
-                        cancel_token=cancel_token,
-                        on_attempt=on_summary_attempt,
-                    )
-            else:
-                if use_legacy_summary:
-                    ok = _summarizer_mod.generate_meeting_summary(
-                        outputs.transcript,
-                        summary_path_out,
-                        agy_model=request.agy_model,
-                    )
-                    summary_res = SummaryResult(ok=bool(ok))
-                else:
-                    summary_res = run_meeting_summary(
-                        outputs.transcript,
-                        summary_path_out,
-                        agy_model=request.agy_model,
-                        cancel_token=cancel_token,
-                        on_attempt=on_summary_attempt,
-                    )
 
+            summary_attempts = summary_res.attempts
             if summary_res.cancelled:
-                raise CancelledError(summary_res.error or "使用者已手動停止處理")
-            if summary_res.ok:
+                outputs.summary.with_name(outputs.summary.name + ".tmp").unlink(missing_ok=True)
+                summary_status = "cancelled"
+                summary_error = summary_res.error or "使用者已手動停止處理"
+                summary_path_out = None
+                if job_repo is not None:
+                    try:
+                        job_repo.update_summary_status(job_id, "cancelled", summary_error)
+                    except Exception:
+                        pass
+            elif summary_res.ok:
                 summary_status = "ok"
+                summary_error = None
+                if job_repo is not None:
+                    try:
+                        job_repo.update_summary_status(job_id, None, None)
+                    except Exception:
+                        pass
                 if not request.json_output:
                     _log(f"已輸出 {summary_path_out}")
                 if request.docx:
                     _convert_to_docx(summary_path_out, json_output=request.json_output, log_fn=_log, warnings=warnings)
             else:
                 summary_status = "failed"
+                summary_error = summary_res.error or "產生會議總結失敗，請確認模型設定與服務連線後重試"
                 summary_path_out = None
+                if job_repo is not None:
+                    try:
+                        job_repo.update_summary_status(job_id, "failed", summary_error)
+                    except Exception:
+                        pass
 
         # ── 更新任務狀態 ──────────────────────────────────────────────────────
         if job_repo is not None:
@@ -624,7 +695,12 @@ def run_import_raw(
     # ── 決定結束碼 ────────────────────────────────────────────────────────
     any_engine_failed = any(s["segments_failed"] > 0 for s in engine_stats.values())
     fusion_had_fallbacks = fusion_result is not None and fusion_result.stats.fallbacks > 0
-    if summary_status == "failed" or any_engine_failed or segments_skipped > 0 or fusion_had_fallbacks:
+    if (
+        summary_status in ("failed", "cancelled")
+        or any_engine_failed
+        or segments_skipped > 0
+        or fusion_had_fallbacks
+    ):
         exit_code = 1
     else:
         exit_code = 0
@@ -654,6 +730,8 @@ def run_import_raw(
         summary=summary_status,
         warnings=warnings,
         exit_code=exit_code,
+        summary_error=summary_error,
+        summary_attempts=summary_attempts,
     )
 
 

@@ -741,6 +741,29 @@
         "title": "BuiltinAsrEngineOut",
         "type": "object"
       },
+      "CancelJobResponse": {
+        "description": "取消主任務回應模型（202 Accepted）。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "job_status": {
+            "enum": [
+              "cancelling",
+              "cancelled"
+            ],
+            "title": "Job Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "job_status"
+        ],
+        "title": "CancelJobResponse",
+        "type": "object"
+      },
       "CancelSummarizeResponse": {
         "description": "取消單獨補產會議總結回應模型（202 Accepted）。",
         "properties": {
@@ -7047,6 +7070,57 @@
           }
         ],
         "summary": "Create Job Audio Token"
+      }
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "description": "手動停止排隊中或執行中的主任務（建單或重跑）。",
+        "operationId": "cancel_job_api_v1_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "任務不存在"
+          },
+          "409": {
+            "description": "任務已完成或已終止結束"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Job"
       }
     },
     "/api/v1/jobs/{job_id}/eval": {
