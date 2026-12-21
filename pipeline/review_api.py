@@ -168,6 +168,18 @@ def create_app(
     _queue_lock = threading.Lock()
     _config_lock = threading.RLock()
 
+    # ── 系統狀態快取（5 秒）──────────────────────────────────────────────────
+    import time as _time_mod  # noqa: PLC0415
+
+    _sys_status_cache: list[dict[str, Any] | None] = [None]
+    _sys_status_cache_at: list[float] = [0.0]
+    _SYS_STATUS_TTL = 5.0
+    _status_clock_fn = status_clock or _time_mod.monotonic
+
+    def _invalidate_system_status_cache() -> None:
+        """清除系統狀態快取，讓佇列與停止狀態立即反映。"""
+        _sys_status_cache[0] = None
+
     def _make_tracked_task(
         job_id_str: str,
         inner: Callable[[], None],
@@ -181,12 +193,14 @@ def create_app(
                         _queued_job_ids.remove(job_id_str)
                     if _handles.get(job_id_str) is handle:
                         _handles.pop(job_id_str, None)
+                    _invalidate_system_status_cache()
                     return
                 if handle is not None:
                     handle.state = "running"
                 _running_job_id[0] = job_id_str
                 if job_id_str in _queued_job_ids:
                     _queued_job_ids.remove(job_id_str)
+                _invalidate_system_status_cache()
             try:
                 inner()
             finally:
@@ -197,6 +211,7 @@ def create_app(
                             handle.state = "finished"
                         handle.retry_info = None
                         _handles.pop(job_id_str, None)
+                    _invalidate_system_status_cache()
         return _wrapper
 
     def _enqueue_job(
@@ -212,6 +227,7 @@ def create_app(
             if handle is not None:
                 _handles[job_id_str] = handle
             _queued_job_ids.append(job_id_str)
+            _invalidate_system_status_cache()
         if job_executor is not None:
             try:
                 job_executor(tracked)
@@ -221,6 +237,7 @@ def create_app(
                         _queued_job_ids.remove(job_id_str)
                     if handle is not None and _handles.get(job_id_str) is handle:
                         _handles.pop(job_id_str, None)
+                    _invalidate_system_status_cache()
                 raise
         else:
             _job_queue.put(tracked)
@@ -2413,6 +2430,7 @@ def create_app(
                 )
             finally:
                 _close_quietly(j_repo_c)
+            _invalidate_system_status_cache()
             return CancelJobResponse(job_id=job_id, job_status="cancelled")
 
         if action == "cancelling_running":
@@ -2423,6 +2441,7 @@ def create_app(
                 j_repo_r.update_job_cancelling(job_id)
             finally:
                 _close_quietly(j_repo_r)
+            _invalidate_system_status_cache()
             return CancelJobResponse(job_id=job_id, job_status="cancelling")
 
         # 記憶體中無活躍 handle：檢查 DB 狀態判定 404 / 409 / queued 取消
@@ -2855,6 +2874,7 @@ def create_app(
                 j_repo_c.update_summary_status(job_id, "cancelled", "使用者已手動停止處理")
             finally:
                 _close_quietly(j_repo_c)
+            _invalidate_system_status_cache()
             return CancelSummarizeResponse(job_id=job_id, summary_status="cancelled")
 
         if action == "cancelling_running":
@@ -2870,6 +2890,7 @@ def create_app(
                 )
             finally:
                 _close_quietly(j_repo_r)
+            _invalidate_system_status_cache()
             return CancelSummarizeResponse(job_id=job_id, summary_status="cancelling")
 
         # 記憶體中無活躍 handle：檢查 DB 狀態判定 404 或 409
@@ -8140,6 +8161,7 @@ def create_app(
 
         queued: int
         running_job_id: str | None = None
+        cancelling: int = 0
 
     class DiskStatusOut(BaseModel):
         """磁碟狀態。"""
@@ -8172,14 +8194,6 @@ def create_app(
         name: str
         state: str
         ok: bool
-
-    # ── 系統狀態快取（5 秒）──────────────────────────────────────────────────
-    import time as _time_mod  # noqa: PLC0415
-
-    _sys_status_cache: list[dict[str, Any] | None] = [None]
-    _sys_status_cache_at: list[float] = [0.0]
-    _SYS_STATUS_TTL = 5.0
-    _status_clock_fn = status_clock or _time_mod.monotonic
 
     def _hf_model_cached(model_id: str) -> bool:
         """便宜的 HuggingFace 快取存在性檢查（不載入模型）。"""
@@ -8381,6 +8395,34 @@ def create_app(
         with _queue_lock:
             queue_queued = len(_queued_job_ids)
             queue_running = _running_job_id[0]
+            cancelling_ids: set[str] = {
+                qid
+                for qid, h in _handles.items()
+                if h.state == "cancelling"
+            }
+            for jid, st in _summary_tasks.items():
+                if st.status == "cancelling":
+                    cancelling_ids.add(_summarize_queue_id(jid))
+
+        j_url_status = _effective_jobs_db_url(cfg)
+        try:
+            from pipeline.glossary.repo import open_job_repo  # noqa: PLC0415
+
+            j_repo_st = open_job_repo(j_url_status)
+            try:
+                cancelling_rows, _ = j_repo_st.list_jobs(status="cancelling", limit=200, offset=0)
+                for rec in cancelling_rows:
+                    if rec.get("job_id"):
+                        cancelling_ids.add(str(rec["job_id"]))
+                recent_rows, _ = j_repo_st.list_jobs(limit=200, offset=0)
+                for rec in recent_rows:
+                    if rec.get("summary_status") == "cancelling" and rec.get("job_id"):
+                        cancelling_ids.add(_summarize_queue_id(str(rec["job_id"])))
+            finally:
+                _close_quietly(j_repo_st)
+        except Exception:
+            pass
+        queue_cancelling = len(cancelling_ids)
 
         # ── 磁碟 ──────────────────────────────────────────────────────────
         base_jobs = _effective_jobs_base()
@@ -8429,7 +8471,17 @@ def create_app(
 
         if queue_running:
             is_yellow = True
-            reasons.append(f"任務 {queue_running} 正在執行中")
+            if queue_running in cancelling_ids:
+                reasons.append(f"任務 {queue_running} 正在停止中")
+            else:
+                reasons.append(f"任務 {queue_running} 正在執行中")
+
+        extra_cancelling = (
+            cancelling_ids - {queue_running} if queue_running else cancelling_ids
+        )
+        if extra_cancelling:
+            is_yellow = True
+            reasons.append(f"有 {len(extra_cancelling)} 個任務正在停止中")
 
         if is_red:
             ready = "red"
@@ -8446,7 +8498,11 @@ def create_app(
             "diarization": diarization_out,
             "llm": llm_out,
             "glossary": glossary_out,
-            "queue": {"queued": queue_queued, "running_job_id": queue_running},
+            "queue": {
+                "queued": queue_queued,
+                "running_job_id": queue_running,
+                "cancelling": queue_cancelling,
+            },
             "disk": {"free_bytes": free_bytes},
             "memory": {"total_bytes": total_mem, "used_bytes": used_mem},
         }

@@ -283,6 +283,11 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
         schemas["AsrProviderOut"]["properties"].keys()
     )
 
+    # 14. Ticket 07：QueueStatusOut 含 cancelling 計數欄位
+    assert {"queued", "running_job_id", "cancelling"}.issubset(
+        schemas["QueueStatusOut"]["properties"].keys()
+    )
+
 
 def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
     """docs/api/openapi.json 須存在、採決定性排序格式，且與即時 create_app().openapi() 完全一致。"""

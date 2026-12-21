@@ -53,42 +53,53 @@ def test_format_rerun_command_is_pasteable_from_any_directory(tmp_path: Path, mo
     assert cmd[4:] == ["--agy-model", MODEL]
 
 
+def _make_popen_mock(*, returncode: int = 0, stdout: str = "", stderr: str = "", communicate_side_effect=None):
+    proc = MagicMock()
+    proc.returncode = returncode
+    proc.poll.return_value = returncode
+    if communicate_side_effect is not None:
+        proc.communicate.side_effect = communicate_side_effect
+    else:
+        proc.communicate.return_value = (stdout, stderr)
+    return proc
+
+
 def test_generate_meeting_summary_passes_transcript_in_argv_and_writes_atomically(tmp_path: Path):
     transcript = tmp_path / "meeting_transcript.md"
     transcript.write_text("逐字稿內容", encoding="utf-8")
     summary = tmp_path / "meeting_summary.md"
     # agy quirks（逐字稿放 argv、stdin=DEVNULL）現在只存在於 AgyProvider；改 patch Provider 的子程序
-    with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0, stdout="# 會議總結\n重點一\n\n", stderr="")
+    with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+        mock_popen.return_value = _make_popen_mock(returncode=0, stdout="# 會議總結\n重點一\n\n", stderr="")
         ok = generate_meeting_summary(transcript, summary, agy_model=MODEL)
     assert ok is True
     assert summary.read_text(encoding="utf-8") == "# 會議總結\n重點一\n"
-    assert "逐字稿內容" in mock_run.call_args.args[0][2]
+    assert "逐字稿內容" in mock_popen.call_args.args[0][2]
     # agy 會嘗試讀 stdin，必須關掉，否則 headless 模式可能卡住或被拒絕
-    assert mock_run.call_args.kwargs["stdin"] == subprocess.DEVNULL
-    assert "input" not in mock_run.call_args.kwargs
+    assert mock_popen.call_args.kwargs["stdin"] == subprocess.DEVNULL
+    assert "input" not in mock_popen.call_args.kwargs
     assert list(tmp_path.glob("*.tmp")) == []
 
 
 @pytest.mark.parametrize(
-    "run_kwargs",
+    "popen_kwargs",
     [
-        {"return_value": MagicMock(returncode=1, stdout="", stderr="Not logged in")},
-        {"return_value": MagicMock(returncode=0, stdout="  \n", stderr="")},
-        {"side_effect": subprocess.TimeoutExpired(cmd="agy", timeout=330)},
+        {"return_value": _make_popen_mock(returncode=1, stdout="", stderr="Not logged in")},
+        {"return_value": _make_popen_mock(returncode=0, stdout="  \n", stderr="")},
+        {"return_value": _make_popen_mock(communicate_side_effect=subprocess.TimeoutExpired(cmd="agy", timeout=330))},
         {"side_effect": FileNotFoundError("agy")},
         {"side_effect": OSError(7, "Argument list too long")},
     ],
     ids=["nonzero-exit", "empty-stdout", "timeout", "not-installed", "argv-too-long"],
 )
-def test_generate_meeting_summary_failure_keeps_outputs_and_prints_rerun(tmp_path: Path, capsys, run_kwargs):
+def test_generate_meeting_summary_failure_keeps_outputs_and_prints_rerun(tmp_path: Path, capsys, popen_kwargs):
     srt = tmp_path / "meeting.srt"
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n[SPEAKER_00] 保留測試\n", encoding="utf-8")
     transcript = tmp_path / "meeting_transcript.md"
     transcript.write_text("逐字稿內容", encoding="utf-8")
     summary = tmp_path / "meeting_summary.md"
     # agy quirks 現在只存在於 AgyProvider；改 patch Provider 的子程序
-    with patch("pipeline.llm.providers.agy.subprocess.run", **run_kwargs):
+    with patch("pipeline.llm.providers.agy.subprocess.Popen", **popen_kwargs):
         ok = generate_meeting_summary(transcript, summary, agy_model=MODEL)
     assert ok is False
     assert srt.exists() and transcript.exists()
@@ -103,9 +114,9 @@ def test_generate_meeting_summary_rejects_oversized_transcript_without_calling_a
     transcript.write_text("字" * (MAX_PROMPT_BYTES // 3 + 1), encoding="utf-8")  # 每字 3 bytes
     summary = tmp_path / "long_summary.md"
     # 大小超限在 AgyProvider 層（max_prompt_bytes）攔截，子程序不應被呼叫
-    with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
+    with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
         ok = generate_meeting_summary(transcript, summary)
     assert ok is False
-    mock_run.assert_not_called()
+    mock_popen.assert_not_called()
     assert not summary.exists()
     assert "過長" in capsys.readouterr().err

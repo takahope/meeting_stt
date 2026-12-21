@@ -258,6 +258,57 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
 
       expect(await screen.findByRole('heading', { name: '新建任務' })).toBeInTheDocument();
     });
+
+    it('近期任務支援顯示 cancelling 與 cancelled 狀態徽章、補產總結停止中與對應操作連結', async () => {
+      const recentJobs = [
+        makeJob({
+          job_id: 'job-cing',
+          title: '正在停止的會議',
+          job_status: 'cancelling',
+          available_files: [],
+        }),
+        makeJob({
+          job_id: 'job-ced',
+          title: '已停止的會議',
+          job_status: 'cancelled',
+          available_files: ['srt', 'transcript'],
+        }),
+        makeJob({
+          job_id: 'job-sum-cing',
+          title: '總結停止中的會議',
+          job_status: 'llm_done',
+          summary_status: 'cancelling',
+          available_files: ['srt', 'transcript'],
+        }),
+      ];
+
+      server.use(
+        http.get('/api/v1/jobs', () =>
+          HttpResponse.json(makeJobListResponse(recentJobs, { limit: 5 })),
+        ),
+        http.get('/api/v1/glossary/terms', () =>
+          HttpResponse.json(makePendingTermsResponse({ terms: [], total: 0 })),
+        ),
+      );
+
+      renderAppAt(['/studio']);
+
+      const cingRow = (await screen.findByText('正在停止的會議')).closest('tr')!;
+      expect(within(cingRow).getByText('停止中…')).toBeInTheDocument();
+      const cingLink = within(cingRow).getByRole('link', { name: '檢視進度' });
+      expect(cingLink).toHaveAttribute('href', '/studio/jobs/job-cing');
+      expect(cingLink).toHaveClass('text-amber-text');
+
+      const cedRow = screen.getByText('已停止的會議').closest('tr')!;
+      expect(within(cedRow).getByText('已停止')).toBeInTheDocument();
+      expect(within(cedRow).getByRole('link', { name: '檢視詳情' })).toHaveAttribute(
+        'href',
+        '/studio/jobs/job-ced',
+      );
+
+      const sumCingRow = screen.getByText('總結停止中的會議').closest('tr')!;
+      expect(within(sumCingRow).getByText('總結停止中…')).toBeInTheDocument();
+    });
   });
 
   describe('2. 任務列表 (/studio/jobs)', () => {
@@ -622,6 +673,145 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(await screen.findByText('已刪除 1 筆，略過 1 筆')).toBeInTheDocument();
       expect(await screen.findByText('第一頁任務 1')).toBeInTheDocument();
       expect(screen.getByText('顯示第 1–20 筆，共 20 筆')).toBeInTheDocument();
+    });
+
+    it('支援依 cancelling／cancelled 篩選、列表列停止主任務與補產總結、cancelling 禁用防重複且不可刪除，並處理 409 刷新', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+      let sumState: 'running' | 'cancelling' | 'cancelled' = 'running';
+      let mainCancelCalls = 0;
+      let sumCancelCalls = 0;
+      let listCalls = 0;
+
+      const queuedMain = makeJob({
+        job_id: 'job-list-q',
+        title: '排隊主管線',
+        job_status: 'queued',
+        queue_position: 0,
+      });
+      const runningMain = makeJob({
+        job_id: 'job-list-r',
+        title: '執行主管線',
+        job_status: 'running',
+        stage: 'transcribing',
+      });
+      const cancellingMain = makeJob({
+        job_id: 'job-list-cing',
+        title: '停止中主管線',
+        job_status: 'cancelling',
+      });
+      const cancelledMain = makeJob({
+        job_id: 'job-list-ced',
+        title: '已停止主管線',
+        job_status: 'cancelled',
+        error_message: '使用者已手動停止處理',
+      });
+
+      server.use(
+        http.get('/api/v1/jobs', ({ request }) => {
+          listCalls += 1;
+          const status = new URL(request.url).searchParams.get('status');
+          if (status === 'cancelled') {
+            return HttpResponse.json(makeJobListResponse([cancelledMain]));
+          }
+          if (status === 'cancelling') {
+            return HttpResponse.json(makeJobListResponse([cancellingMain]));
+          }
+          const sumRow = makeJob({
+            job_id: 'job-list-sum',
+            title: '補產總結中任務',
+            job_status: 'llm_done',
+            summary_status: sumState,
+            available_files: ['srt', 'transcript'],
+          });
+          return HttpResponse.json(
+            makeJobListResponse([queuedMain, runningMain, cancellingMain, cancelledMain, sumRow]),
+          );
+        }),
+        http.post('/api/v1/jobs/:jobId/cancel', ({ params }) => {
+          mainCancelCalls += 1;
+          if (params.jobId === 'job-list-r') {
+            return HttpResponse.json({ detail: '任務已完成' }, { status: 409 });
+          }
+          return HttpResponse.json(
+            { job_id: String(params.jobId), job_status: 'cancelled' } satisfies Schemas['CancelJobResponse'],
+            { status: 202 },
+          );
+        }),
+        http.post('/api/v1/jobs/:jobId/summarize/cancel', ({ params }) => {
+          sumCancelCalls += 1;
+          sumState = 'cancelling';
+          return HttpResponse.json(
+            { job_id: String(params.jobId), summary_status: 'cancelling' } satisfies Schemas['CancelSummarizeResponse'],
+            { status: 202 },
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+      expect(await screen.findByText('排隊主管線')).toBeInTheDocument();
+
+      // 1. cancelling 任務不可勾選刪除，且停止按鈕禁用顯示「停止中…」
+      const cingRow = screen.getByText('停止中主管線').closest('tr')!;
+      expect(within(cingRow).getByRole('checkbox')).toBeDisabled();
+      const cingStopBtn = within(cingRow).getByRole('button', { name: /停止/ });
+      expect(cingStopBtn).toBeDisabled();
+      expect(cingStopBtn).toHaveTextContent('停止中…');
+
+      // 2. 排隊中主任務點擊停止不彈確認視窗直接呼叫 /cancel，且不觸發導頁
+      const qRow = screen.getByText('排隊主管線').closest('tr')!;
+      await user.click(within(qRow).getByRole('button', { name: /停止/ }));
+      await waitFor(() => expect(mainCancelCalls).toBe(1));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: '任務列表' })).toBeInTheDocument();
+
+      // 3. 補產總結中任務點擊停止 → 彈出確認對話框 → 呼叫 /summarize/cancel → 轉為 cancelling 且不可刪除並持續輪詢
+      const sumRow = screen.getByText('補產總結中任務').closest('tr')!;
+      await user.click(within(sumRow).getByRole('button', { name: /停止/ }));
+      const sumDialog = await screen.findByRole('dialog', { name: /停止/ });
+      await user.click(within(sumDialog).getByRole('button', { name: /確認停止/ }));
+      await waitFor(() => expect(sumCancelCalls).toBe(1));
+
+      await waitFor(() => {
+        const updatedSumRow = screen.getByText('補產總結中任務').closest('tr')!;
+        expect(within(updatedSumRow).getByText('總結停止中…')).toBeInTheDocument();
+        expect(within(updatedSumRow).getByRole('button', { name: /停止/ })).toBeDisabled();
+        expect(within(updatedSumRow).getByRole('checkbox')).toBeDisabled();
+      });
+
+      // 驗證 summary_status=cancelling 期間仍持續背景輪詢直至收束
+      const callsWhileSumCancelling = listCalls;
+      sumState = 'cancelled';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await waitFor(() => expect(listCalls).toBeGreaterThan(callsWhileSumCancelling));
+      const settledSumRow = screen.getByText('補產總結中任務').closest('tr')!;
+      expect(within(settledSumRow).queryByRole('button', { name: /停止/ })).not.toBeInTheDocument();
+      expect(within(settledSumRow).getByRole('checkbox')).toBeEnabled();
+
+      // 4. 執行中主任務點擊停止 → 確認 → 收到 409 自動刷新列表並顯示 toast
+      const callsBefore409 = listCalls;
+      const rRow = screen.getByText('執行主管線').closest('tr')!;
+      await user.click(within(rRow).getByRole('button', { name: /停止/ }));
+      const mainDialog = await screen.findByRole('dialog', { name: /停止/ });
+      await user.click(within(mainDialog).getByRole('button', { name: /確認停止/ }));
+      await waitFor(() => expect(mainCancelCalls).toBe(2));
+      expect(await screen.findByText('任務已完成')).toBeInTheDocument();
+      await waitFor(() => expect(listCalls).toBeGreaterThan(callsBefore409));
+
+      // 5. 篩選 cancelled 與 cancelling
+      const statusSelect = screen.getByLabelText('篩選狀態');
+      await user.selectOptions(statusSelect, 'cancelled');
+      expect(await screen.findByText('已停止主管線')).toBeInTheDocument();
+      expect(screen.queryByText('排隊主管線')).not.toBeInTheDocument();
+      const cedRow = screen.getByText('已停止主管線').closest('tr')!;
+      expect(within(cedRow).getByRole('checkbox')).toBeEnabled();
+
+      await user.selectOptions(statusSelect, 'cancelling');
+      expect(await screen.findByText('停止中主管線')).toBeInTheDocument();
+      expect(screen.queryByText('已停止主管線')).not.toBeInTheDocument();
     });
   });
 

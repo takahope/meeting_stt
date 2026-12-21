@@ -25,6 +25,14 @@ export function isJobActive(status: string | undefined): boolean {
   return status !== undefined && ACTIVE_JOB_STATUSES.has(status);
 }
 
+export function isSummaryActive(summaryStatus?: string | null): boolean {
+  return (
+    summaryStatus === 'queued' ||
+    summaryStatus === 'running' ||
+    summaryStatus === 'cancelling'
+  );
+}
+
 export const STAGE_LABELS: Record<string, string> = {
   diarizing: '說話者辨識',
   transcribing: '多引擎轉錄',

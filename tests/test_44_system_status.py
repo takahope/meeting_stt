@@ -511,3 +511,168 @@ def test_default_mac_env_check_requires_qwen3_and_transformers(monkeypatch) -> N
     ok, missing = review_api._default_mac_env_check()
     assert ok is False
     assert any("qwen3" in m for m in missing) and any("transformers" in m for m in missing)
+
+
+def test_system_status_reflects_cancelling_main_and_summary_jobs(tmp_path: Path, monkeypatch) -> None:
+    """系統狀態端點應即時反映主任務與補產總結的 cancelling 狀態，並計入 queue.cancelling。"""
+    import importlib.util as ilu
+    import json as _json
+    import threading
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_glossary_repo, open_job_repo
+    from pipeline.review_api import create_app
+
+    monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: object())
+
+    g_url = f"sqlite:///{tmp_path / 'glossary.db'}"
+    j_url = f"sqlite:///{tmp_path / 'jobs.db'}"
+    open_glossary_repo(g_url).close()
+    open_job_repo(j_url).close()
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('privacy = "local-only"\n', encoding="utf-8")
+
+    # 預先 seed 兩筆僅存在 DB 的 cancelling 紀錄（主任務 + 補產總結），驗證 DB fallback
+    repo = open_job_repo(j_url)
+    try:
+        repo.create_job("db-cancelling-main", audio_uri="db1.m4a", domain_tag="資安", job_status="cancelling")
+        repo.create_job("db-cancelling-sum", audio_uri="db2.m4a", domain_tag="資安", job_status="llm_done")
+        repo.update_summary_status("db-cancelling-sum", "cancelling")
+    finally:
+        repo.close()
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _blocking_transcribe(*, audio_path: Path, output_dir: Path, cancel_token=None, **kwargs):
+        entered.set()
+        release.wait(timeout=5.0)
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        out = output_dir / f"{audio_path.stem}_raw_asr.json"
+        out.write_text(_json.dumps({"segments": [{"speaker": "SPEAKER_00", "start": 0.0, "end": 1.0, "results": {"cohere": {"text": "hi"}}}]}), encoding="utf-8")
+        return out
+
+    app = create_app(
+        glossary_url=g_url,
+        jobs_db_url=j_url,
+        config_path=cfg_path,
+        jobs_base_dir=tmp_path / "jobs",
+        secrets_path=tmp_path / "secrets.toml",
+        mac_env_check_fn=lambda **k: (True, []),
+        ffprobe_fn=lambda p: 5.0,
+        transcribe_fn=_blocking_transcribe,
+    )
+    with TestClient(app) as client:
+        # 注意：lifespan startup 會呼叫 mark_stale_jobs_failed，因此於 startup 後補回 DB-only cancelling 紀錄
+        repo2 = open_job_repo(j_url)
+        try:
+            repo2.update_job_status("db-cancelling-main", "cancelling")
+            repo2.update_summary_status("db-cancelling-sum", "cancelling")
+        finally:
+            repo2.close()
+
+        st_db = client.get("/api/v1/system/status").json()
+        assert st_db["ready"] == "yellow"
+        assert st_db["queue"]["cancelling"] == 2
+        assert any("正在停止中" in r for r in st_db["reasons"])
+
+        # 清回終止態，測試即時記憶體執行中主任務進入 cancelling（不依賴時鐘快轉，應立即失效快取）
+        repo3 = open_job_repo(j_url)
+        try:
+            repo3.update_job_finished("db-cancelling-main", "cancelled")
+            repo3.update_summary_status("db-cancelling-sum", "cancelled")
+        finally:
+            repo3.close()
+
+        # 先暖一次 status 快取
+        _ = client.get("/api/v1/system/status").json()
+
+        r = client.post(
+            "/api/v1/recordings",
+            files={"audio": ("rec.wav", b"RIFF0000WAVE", "audio/wav")},
+            data={"no_summary": "true", "no_correction": "true"},
+        )
+        assert r.status_code == 202
+        jid = r.json()["job_id"]
+        assert entered.wait(timeout=3.0)
+
+        try:
+            c = client.post(f"/api/v1/jobs/{jid}/cancel")
+            assert c.status_code == 202
+            assert c.json()["job_status"] == "cancelling"
+
+            st_running_cancel = client.get("/api/v1/system/status").json()
+            assert st_running_cancel["ready"] == "yellow"
+            assert st_running_cancel["queue"]["running_job_id"] == jid
+            assert st_running_cancel["queue"]["cancelling"] == 1
+            assert any(jid in r and "正在停止中" in r for r in st_running_cancel["reasons"])
+        finally:
+            release.set()
+
+        for _ in range(50):
+            if client.get(f"/api/v1/jobs/{jid}").json()["job_status"] == "cancelled":
+                break
+            threading.Event().wait(0.02)
+
+        # 補產總結進入 cancelling 時也正確反映於 system/status
+        sum_entered = threading.Event()
+        sum_release = threading.Event()
+        import pipeline.summarizer as summarizer_mod
+
+        def _blocking_run_summary(*args, **kwargs):
+            sum_entered.set()
+            sum_release.wait(timeout=5.0)
+            return summarizer_mod.SummaryResult(ok=False, cancelled=True, error="使用者已手動停止處理")
+
+        monkeypatch.setattr(summarizer_mod, "run_meeting_summary", _blocking_run_summary)
+
+        repo4 = open_job_repo(j_url)
+        try:
+            t_dir = tmp_path / "jobs" / "sum-cancel-job"
+            t_dir.mkdir(parents=True, exist_ok=True)
+            t_path = t_dir / "meeting_transcript.md"
+            t_path.write_text("**[00:00:00,000 - 00:00:03,000] [SPEAKER_00]**\n測試\n", encoding="utf-8")
+            repo4.create_job(
+                "sum-cancel-job",
+                audio_uri="s.m4a",
+                domain_tag="資安",
+                transcript_path=str(t_path),
+                job_status="llm_done",
+                output_stem="meeting",
+                request_params='{"local_only": false}',
+            )
+        finally:
+            repo4.close()
+
+        # 設定一組可解析的本機 provider，使 summarize_job 通過前置檢查
+        cfg_path.write_text(
+            'privacy = "allow-cloud"\n'
+            "[pipeline]\n"
+            'summary_llm = "profile:local_sim"\n\n'
+            "[providers.local_sim]\n"
+            'kind = "openai-compat"\n'
+            'base_url = "http://127.0.0.1:9999/v1"\n'
+            'model = "qwen"\n',
+            encoding="utf-8",
+        )
+        r_sum = client.post("/api/v1/jobs/sum-cancel-job/summarize")
+        assert r_sum.status_code == 202, r_sum.text
+        assert sum_entered.wait(timeout=3.0)
+        try:
+            c_sum = client.post("/api/v1/jobs/sum-cancel-job/summarize/cancel")
+            assert c_sum.status_code == 202
+            assert c_sum.json()["summary_status"] == "cancelling"
+
+            st_sum_cancel = client.get("/api/v1/system/status").json()
+            assert st_sum_cancel["ready"] == "yellow"
+            assert st_sum_cancel["queue"]["running_job_id"] == "summarize:sum-cancel-job"
+            assert st_sum_cancel["queue"]["cancelling"] == 1
+            assert any("summarize:sum-cancel-job" in r and "正在停止中" in r for r in st_sum_cancel["reasons"])
+        finally:
+            sum_release.set()
+
+        for _ in range(50):
+            if client.get("/api/v1/jobs/sum-cancel-job").json()["summary_status"] == "cancelled":
+                break
+            threading.Event().wait(0.02)
+

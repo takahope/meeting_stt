@@ -111,6 +111,7 @@ export function makeSystemStatus(
     queue: {
       queued: 0,
       running_job_id: null,
+      cancelling: 0,
     },
     disk: {
       free_bytes: 120 * 1024 * 1024 * 1024,

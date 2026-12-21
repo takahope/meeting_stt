@@ -20,8 +20,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Generator, Literal, Sequence
 
+from pipeline.cancellation import CancelledError, CancelToken
 from pipeline.llm.base import ProviderError
 from pipeline.llm.providers.openai_compat import OpenAICompatProvider
+from pipeline.llm.retry import AttemptProgress
 
 if TYPE_CHECKING:
     pass
@@ -159,8 +161,11 @@ class _ServerInstance:
 
     # ── 生命週期 ────────────────────────────────────────────────────────────────
 
-    def ensure_ready(self) -> None:
-        """確保伺服器已就緒（啟動或等待）。若失敗拋出 ProviderError。"""
+    def ensure_ready(self, cancel_token: CancelToken | None = None) -> None:
+        """確保伺服器已就緒（啟動或等待）。若失敗拋出 ProviderError；取消時只停止等待不停止共用程序。"""
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+
         with self._lock:
             if self._state in ("ready", "busy", "idle"):
                 return
@@ -171,8 +176,14 @@ class _ServerInstance:
                 self._start_locked()
                 # _start_locked 以背景執行緒完成
 
-        # 等待就緒（或失敗）
-        self._ready_event.wait()
+        # 等待就緒（或失敗）；支援以 cancel_token 中止等待而不影響共用程序
+        if cancel_token is None:
+            self._ready_event.wait()
+        else:
+            while not self._ready_event.wait(timeout=0.05):
+                cancel_token.raise_if_cancelled()
+            cancel_token.raise_if_cancelled()
+
         if self._start_error:
             raise ProviderError(self._start_error)
         with self._lock:
@@ -406,15 +417,25 @@ class _ServerInstance:
         top_k: int = 20,
         min_p: float = 0.0,
         max_tokens: int | None = None,
+        cancel_token: CancelToken | None = None,
+        on_attempt: Callable[[AttemptProgress], None] | None = None,
     ) -> str:
         """執行一次 LLM 呼叫，自動管理 busy/idle 狀態。
 
         「確認就緒」與「登記為進行中」必須在同一把鎖內完成：否則兩者之間的空窗
         若剛好碰上閒置逾時，server 會被關閉，請求打到已關閉的 port。
         """
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+
         while True:
-            self.ensure_ready()
+            if cancel_token is not None:
+                self.ensure_ready(cancel_token=cancel_token)
+            else:
+                self.ensure_ready()
             with self._lock:
+                if cancel_token is not None and cancel_token.is_cancelled:
+                    raise CancelledError("使用者已手動停止處理")
                 if self._state in ("ready", "busy", "idle") and self._port is not None:
                     self._enter_busy_locked()
                     port = self._port
@@ -434,7 +455,13 @@ class _ServerInstance:
             extra_body=extra,
         )
         try:
-            return delegate.complete(system, user, json_schema)
+            return delegate.complete(
+                system,
+                user,
+                json_schema,
+                cancel_token=cancel_token,
+                on_attempt=on_attempt,
+            )
         finally:
             self._leave_busy()
 
@@ -518,6 +545,8 @@ class LlamaServerManager:
         min_p: float = 0.0,
         max_tokens: int | None = None,
         context_size: int = 128000,
+        cancel_token: CancelToken | None = None,
+        on_attempt: Callable[[AttemptProgress], None] | None = None,
     ) -> str:
         """執行 LLM 呼叫（自動啟動伺服器、管理狀態）。"""
         instance = self._get_or_create_instance(
@@ -536,6 +565,8 @@ class LlamaServerManager:
             top_k=top_k,
             min_p=min_p,
             max_tokens=max_tokens,
+            cancel_token=cancel_token,
+            on_attempt=on_attempt,
         )
 
     def status(self, model_path: str) -> ServerStatus:
@@ -609,6 +640,9 @@ class ResidentLlamaProvider:
         system: str,
         user: str,
         json_schema: dict | None = None,
+        *,
+        cancel_token: CancelToken | None = None,
+        on_attempt: Callable[[AttemptProgress], None] | None = None,
     ) -> str:
         """呼叫常駐 llama-server。"""
         return self._manager.call(
@@ -625,4 +659,6 @@ class ResidentLlamaProvider:
             min_p=self._min_p,
             max_tokens=self._max_tokens,
             context_size=self._context_size,
+            cancel_token=cancel_token,
+            on_attempt=on_attempt,
         )

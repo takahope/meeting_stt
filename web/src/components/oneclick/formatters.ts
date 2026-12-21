@@ -5,6 +5,7 @@ import {
   formatDuration,
   formatFileSize,
   isJobActive,
+  isSummaryActive,
   parseStageProgress,
 } from '../../lib/jobUtils';
 
@@ -13,6 +14,7 @@ export {
   downloadJobFile,
   formatDuration,
   formatFileSize,
+  isSummaryActive,
   parseStageProgress,
 };
 
@@ -122,6 +124,20 @@ export function computeJobProgressPercent(job: JobOut): number {
 }
 
 export function formatJobListStatus(job: JobOut): string {
+  if (!isJobActive(job.job_status) && isSummaryActive(job.summary_status)) {
+    switch (job.summary_status) {
+      case 'cancelling':
+        return '停止總結中…';
+      case 'queued':
+        return typeof job.summary_queue_position === 'number'
+          ? `總結排隊中（前面 ${job.summary_queue_position} 個）`
+          : '總結排隊中';
+      case 'running':
+        return job.llm_loading ? '補產總結 · 載入模型中' : '補產總結中';
+      default:
+        break;
+    }
+  }
   switch (job.job_status) {
     case 'queued':
       return typeof job.queue_position === 'number'
