@@ -11,13 +11,16 @@ from pathlib import Path
 from pipeline.aligner import assign_speakers, chunk_subtitles
 from pipeline.asr import transcribe_words
 from pipeline.audio import SUPPORTED_EXTENSIONS, normalized_audio_wav
+from pipeline.cancellation import CancelledError, CancelToken, sigint_cancel_scope
 from pipeline.cli import add_llm_args, resolve_llm_args
 from pipeline.diarization import diarize_speakers
 
 from pipeline.exporters import export_srt, export_transcript_md
 from pipeline.outputs import allocate_output_set, summary_path_for
 from pipeline.speakers import parse_display_names, unknown_labels
-from pipeline.summarizer import generate_meeting_summary
+from pipeline.summarizer import generate_meeting_summary, run_cli_summary
+
+_DEFAULT_GENERATE_MEETING_SUMMARY = generate_meeting_summary
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -93,68 +96,120 @@ def _log(message: str) -> None:
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
+    from pipeline.config import load_config
     from pipeline.llm.registry import parse_provider
 
-    if args.summarize_only is not None:
-        transcript = args.summarize_only
-        if not transcript.is_file():
-            _log(f"找不到逐字稿：{transcript}")
-            return 1
+    token = CancelToken()
+    legacy_fn = (
+        None
+        if generate_meeting_summary is _DEFAULT_GENERATE_MEETING_SUMMARY
+        else generate_meeting_summary
+    )
 
-        # local-only + 未明確指定 Provider → 跳過
-        if args.privacy == "local-only" and not args._summary_llm_explicit:
-            _log("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留逐字稿）")
-            return 0
+    def _build_summary_provider():
+        profiles = load_config(getattr(args, "config", None)).providers
+        return parse_provider(args._effective_summary_llm, purpose="summary", profiles=profiles)
 
-        if args._effective_summary_llm:
-            provider = parse_provider(args._effective_summary_llm)
-            ok = generate_meeting_summary(transcript, summary_path_for(transcript), provider=provider)
-        else:
-            ok = generate_meeting_summary(transcript, summary_path_for(transcript), agy_model=args.agy_model)
-        return 0 if ok else 1
+    with sigint_cancel_scope(token):
+        try:
+            if args.summarize_only is not None:
+                transcript = args.summarize_only
+                if not transcript.is_file():
+                    _log(f"找不到逐字稿：{transcript}")
+                    return 1
 
-    output_dir = args.output_dir or args.audio_path.parent
-    output_dir.mkdir(parents=True, exist_ok=True)
-    outputs = allocate_output_set(output_dir, args.audio_path.stem)
+                # local-only + 未明確指定 Provider → 跳過
+                if args.privacy == "local-only" and not args._summary_llm_explicit:
+                    _log("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留逐字稿）")
+                    return 0
 
-    _log("[1/4] 正規化音訊")
-    with normalized_audio_wav(args.audio_path) as wav_path:
-        _log("[2/4] 語音辨識（mlx-whisper）")
-        words = transcribe_words(wav_path, language=args.language or "zh")
-        _log("[2/4] 說話者辨識（pyannote）")
-        turns = diarize_speakers(
-            wav_path,
-            hf_token=args.hf_token,
-            num_speakers=args.num_speakers,
-            min_speakers=args.min_speakers,
-            max_speakers=args.max_speakers,
-        )
+                if args._effective_summary_llm:
+                    provider = _build_summary_provider()
+                    res = run_cli_summary(
+                        transcript,
+                        summary_path_for(transcript),
+                        provider=provider,
+                        cancel_token=token,
+                        legacy_fn=legacy_fn,
+                    )
+                else:
+                    res = run_cli_summary(
+                        transcript,
+                        summary_path_for(transcript),
+                        agy_model=args.agy_model,
+                        cancel_token=token,
+                        legacy_fn=legacy_fn,
+                    )
+                if res.cancelled:
+                    _log("[summary] 已手動停止，保留既成檔案")
+                    return 130
+                return 0 if res.ok else 1
 
-    _log("[3/4] 對齊與匯出")
-    cues = chunk_subtitles(assign_speakers(words, turns))
-    for label in unknown_labels(args.display_names, {cue.speaker for cue in cues}):
-        _log(f"警告：--speakers 指定的 {label} 不存在於本次錄音的說話者標籤中，已忽略")
-    export_srt(cues, outputs.srt, args.display_names)
-    export_transcript_md(cues, outputs.transcript, args.display_names)
-    _log(f"已輸出 {outputs.srt}\n已輸出 {outputs.transcript}")
+            output_dir = args.output_dir or args.audio_path.parent
+            output_dir.mkdir(parents=True, exist_ok=True)
+            outputs = allocate_output_set(output_dir, args.audio_path.stem)
 
-    if args.no_summary:
-        return 0
+            _log("[1/4] 正規化音訊")
+            with normalized_audio_wav(args.audio_path) as wav_path:
+                token.raise_if_cancelled()
+                _log("[2/4] 語音辨識（mlx-whisper）")
+                words = transcribe_words(wav_path, language=args.language or "zh")
+                token.raise_if_cancelled()
+                _log("[2/4] 說話者辨識（pyannote）")
+                turns = diarize_speakers(
+                    wav_path,
+                    hf_token=args.hf_token,
+                    num_speakers=args.num_speakers,
+                    min_speakers=args.min_speakers,
+                    max_speakers=args.max_speakers,
+                )
 
-    # local-only + 未明確指定 Provider → 跳過總結（不視為錯誤）
-    if args.privacy == "local-only" and not args._summary_llm_explicit:
-        _log("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留字幕與逐字稿）")
-        return 0
+            token.raise_if_cancelled()
+            _log("[3/4] 對齊與匯出")
+            cues = chunk_subtitles(assign_speakers(words, turns))
+            for label in unknown_labels(args.display_names, {cue.speaker for cue in cues}):
+                _log(f"警告：--speakers 指定的 {label} 不存在於本次錄音的說話者標籤中，已忽略")
+            export_srt(cues, outputs.srt, args.display_names)
+            export_transcript_md(cues, outputs.transcript, args.display_names)
+            _log(f"已輸出 {outputs.srt}\n已輸出 {outputs.transcript}")
 
-    _log("[4/4] 會議總結")
-    if args._effective_summary_llm:
-        provider = parse_provider(args._effective_summary_llm)
-        ok = generate_meeting_summary(outputs.transcript, outputs.summary, provider=provider)
-    else:
-        ok = generate_meeting_summary(outputs.transcript, outputs.summary, agy_model=args.agy_model)
-    if ok:
-        _log(f"已輸出 {outputs.summary}")
-    return 0 if ok else 1
+            if args.no_summary:
+                return 0
+
+            # local-only + 未明確指定 Provider → 跳過總結（不視為錯誤）
+            if args.privacy == "local-only" and not args._summary_llm_explicit:
+                _log("注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留字幕與逐字稿）")
+                return 0
+
+            token.raise_if_cancelled()
+            _log("[4/4] 會議總結")
+            if args._effective_summary_llm:
+                provider = _build_summary_provider()
+                res = run_cli_summary(
+                    outputs.transcript,
+                    outputs.summary,
+                    provider=provider,
+                    cancel_token=token,
+                    legacy_fn=legacy_fn,
+                )
+            else:
+                res = run_cli_summary(
+                    outputs.transcript,
+                    outputs.summary,
+                    agy_model=args.agy_model,
+                    cancel_token=token,
+                    legacy_fn=legacy_fn,
+                )
+            if res.cancelled:
+                _log("已手動停止，保留既成輸出")
+                return 130
+            if res.ok:
+                _log(f"已輸出 {outputs.summary}")
+            return 0 if res.ok else 1
+        except (CancelledError, KeyboardInterrupt):
+            token.cancel()
+            _log("已手動停止，保留既成輸出")
+            return 130
 
 
 def main(argv: list[str] | None = None) -> int:

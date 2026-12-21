@@ -162,16 +162,18 @@ class TestCodexProvider:
 # ── OpenAICompatProvider ──────────────────────────────────────────────────────
 
 class TestOpenAICompatProvider:
-    def _make_response(self, content: str):
-        """模擬 urllib.request.urlopen 的回應物件。"""
-        body = json.dumps(
-            {"choices": [{"message": {"content": content}}]}
-        ).encode("utf-8")
-        mock_resp = MagicMock()
-        mock_resp.__enter__ = lambda s: s
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        mock_resp.read.return_value = body
-        return mock_resp
+    def _make_transport(self, content: str = "ok", *, status: int = 200, exc: Exception | None = None):
+        """建立可記錄請求的假 HTTP transport，回傳 (transport, captured_list)。"""
+        captured: list[dict] = []
+
+        def transport(*, url, headers, body, timeout, cancel_token):
+            captured.append({"url": url, "headers": dict(headers), "body": json.loads(body.decode("utf-8"))})
+            if exc is not None:
+                raise exc
+            resp_bytes = json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+            return status, {"Content-Type": "application/json"}, resp_bytes
+
+        return transport, captured
 
     def test_localhost_is_local(self):
         p = OpenAICompatProvider("http://localhost:8080/v1")
@@ -190,109 +192,93 @@ class TestOpenAICompatProvider:
         assert p.locality == "cloud"
 
     def test_complete_posts_to_chat_completions(self):
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("回答")
-            result = OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(
-                system="系統指示", user="問題"
-            )
+        transport, captured = self._make_transport("回答")
+        result = OpenAICompatProvider("http://127.0.0.1:8080/v1", transport=transport).complete(
+            system="系統指示", user="問題"
+        )
         assert result == "回答"
-        req = mock_open.call_args.args[0]
-        assert req.full_url.endswith("/chat/completions")
-        body = json.loads(req.data)
+        assert captured[0]["url"].endswith("/chat/completions")
+        body = captured[0]["body"]
         assert any(m["content"] == "系統指示" for m in body["messages"])
         assert any(m["content"] == "問題" for m in body["messages"])
 
     def test_complete_includes_json_schema_in_response_format(self):
         schema = {"name": "my_schema", "schema": {"type": "object"}}
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("{}")
-            OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(
-                system="", user="x", json_schema=schema
-            )
-        body = json.loads(mock_open.call_args.args[0].data)
+        transport, captured = self._make_transport("{}")
+        OpenAICompatProvider("http://127.0.0.1:8080/v1", transport=transport).complete(
+            system="", user="x", json_schema=schema
+        )
+        body = captured[0]["body"]
         assert body["response_format"]["type"] == "json_schema"
         assert body["response_format"]["json_schema"] == schema
 
     def test_complete_includes_api_key_when_env_set(self, monkeypatch):
         monkeypatch.setenv("MEETING_LLM_API_KEY", "sk-test-key")
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("ok")
-            OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(system="", user="x")
-        req = mock_open.call_args.args[0]
-        assert req.get_header("Authorization") == "Bearer sk-test-key"
+        transport, captured = self._make_transport("ok")
+        OpenAICompatProvider("http://127.0.0.1:8080/v1", transport=transport).complete(system="", user="x")
+        assert captured[0]["headers"].get("Authorization") == "Bearer sk-test-key"
 
     def test_complete_raises_on_http_error(self):
-        import urllib.error
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.side_effect = urllib.error.HTTPError(
-                url="http://x", code=401, msg="Unauthorized", hdrs=None, fp=None
-            )
-            with pytest.raises(ProviderError, match="401"):
-                OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(system="", user="x")
+        transport, _ = self._make_transport(status=401)
+        with pytest.raises(ProviderError, match="401"):
+            OpenAICompatProvider("http://127.0.0.1:8080/v1", transport=transport).complete(system="", user="x")
 
     def test_complete_raises_on_connection_error(self):
-        import urllib.error
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.side_effect = urllib.error.URLError("Connection refused")
-            with pytest.raises(ProviderError, match="連線失敗"):
-                OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(system="", user="x")
+        transport, _ = self._make_transport(exc=OSError("Connection refused"))
+        with pytest.raises(ProviderError, match="連線失敗"):
+            OpenAICompatProvider("http://127.0.0.1:8080/v1", transport=transport).complete(system="", user="x")
 
     def test_api_key_param_used_when_no_env(self, monkeypatch):
         """api_key= 建構子參數在環境變數未設時使用。"""
         monkeypatch.delenv("MEETING_LLM_API_KEY", raising=False)
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("ok")
-            OpenAICompatProvider("http://127.0.0.1:8080/v1", api_key="sk-direct").complete(system="", user="x")
-        req = mock_open.call_args.args[0]
-        assert req.get_header("Authorization") == "Bearer sk-direct"
+        transport, captured = self._make_transport("ok")
+        OpenAICompatProvider("http://127.0.0.1:8080/v1", api_key="sk-direct", transport=transport).complete(
+            system="", user="x"
+        )
+        assert captured[0]["headers"].get("Authorization") == "Bearer sk-direct"
 
     def test_api_key_env_param_takes_precedence_over_api_key(self, monkeypatch):
         """api_key_env 指定的環境變數優先於 api_key= 參數（secrets）。"""
         monkeypatch.setenv("MY_CUSTOM_KEY", "sk-from-custom-env")
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("ok")
-            OpenAICompatProvider(
-                "http://127.0.0.1:8080/v1",
-                api_key="sk-from-secrets",
-                api_key_env="MY_CUSTOM_KEY",
-            ).complete(system="", user="x")
-        req = mock_open.call_args.args[0]
-        assert req.get_header("Authorization") == "Bearer sk-from-custom-env"
+        transport, captured = self._make_transport("ok")
+        OpenAICompatProvider(
+            "http://127.0.0.1:8080/v1",
+            api_key="sk-from-secrets",
+            api_key_env="MY_CUSTOM_KEY",
+            transport=transport,
+        ).complete(system="", user="x")
+        assert captured[0]["headers"].get("Authorization") == "Bearer sk-from-custom-env"
 
     def test_api_key_param_used_when_api_key_env_not_set(self, monkeypatch):
         """api_key_env 環境變數未設時降級使用 api_key= 參數（secrets）。"""
         monkeypatch.delenv("MISSING_ENV_KEY", raising=False)
         monkeypatch.delenv("MEETING_LLM_API_KEY", raising=False)
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("ok")
-            OpenAICompatProvider(
-                "http://127.0.0.1:8080/v1",
-                api_key="sk-from-secrets",
-                api_key_env="MISSING_ENV_KEY",
-            ).complete(system="", user="x")
-        req = mock_open.call_args.args[0]
-        assert req.get_header("Authorization") == "Bearer sk-from-secrets"
+        transport, captured = self._make_transport("ok")
+        OpenAICompatProvider(
+            "http://127.0.0.1:8080/v1",
+            api_key="sk-from-secrets",
+            api_key_env="MISSING_ENV_KEY",
+            transport=transport,
+        ).complete(system="", user="x")
+        assert captured[0]["headers"].get("Authorization") == "Bearer sk-from-secrets"
 
     def test_meeting_llm_api_key_still_works_as_fallback(self, monkeypatch):
         """MEETING_LLM_API_KEY 在沒有 api_key= 也沒有 api_key_env 時仍有效（向後相容）。"""
         monkeypatch.setenv("MEETING_LLM_API_KEY", "sk-fallback")
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("ok")
-            OpenAICompatProvider("http://127.0.0.1:8080/v1").complete(system="", user="x")
-        req = mock_open.call_args.args[0]
-        assert req.get_header("Authorization") == "Bearer sk-fallback"
+        transport, captured = self._make_transport("ok")
+        OpenAICompatProvider("http://127.0.0.1:8080/v1", transport=transport).complete(system="", user="x")
+        assert captured[0]["headers"].get("Authorization") == "Bearer sk-fallback"
 
     def test_api_key_precedence_full_chain(self, monkeypatch):
         """完整優先序：api_key_env > api_key（secrets） > MEETING_LLM_API_KEY。"""
         monkeypatch.setenv("MEETING_LLM_API_KEY", "sk-lowest")
         monkeypatch.delenv("MY_KEY", raising=False)
-        with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen") as mock_open:
-            mock_open.return_value = self._make_response("ok")
-            # api_key_env 未設時，secrets 優先於 MEETING_LLM_API_KEY
-            OpenAICompatProvider(
-                "http://127.0.0.1:8080/v1",
-                api_key="sk-secrets",
-                api_key_env="MY_KEY",
-            ).complete(system="", user="x")
-        req = mock_open.call_args.args[0]
-        assert req.get_header("Authorization") == "Bearer sk-secrets"
+        transport, captured = self._make_transport("ok")
+        # api_key_env 未設時，secrets 優先於 MEETING_LLM_API_KEY
+        OpenAICompatProvider(
+            "http://127.0.0.1:8080/v1",
+            api_key="sk-secrets",
+            api_key_env="MY_KEY",
+            transport=transport,
+        ).complete(system="", user="x")
+        assert captured[0]["headers"].get("Authorization") == "Bearer sk-secrets"

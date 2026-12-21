@@ -709,3 +709,231 @@ def test_service_run_import_raw_unexpected_exception_after_job_creation_marks_jo
     assert job["job_status"] == "failed"
     assert "服務層寫檔中斷" in (job["error_message"] or "")
     assert job["finished_at"] is not None
+
+
+class TestSummarizeRetryAndSigint:
+    def test_summarize_prints_retry_progress_to_stderr_and_succeeds_on_retry(
+        self, tmp_path: Path, capsys, monkeypatch
+    ):
+        """meeting summarize 遇雲端暫時錯誤重試時，應於 stderr 回報進度並於第 2 次成功。"""
+        import http.server
+        import threading
+
+        from pipeline.llm.retry import RetryPolicy
+
+        attempts = 0
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal attempts
+                attempts += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                if attempts == 1:
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps({"choices": [{"message": {"content": "# 會議總結\n重試成功"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            cfg = tmp_path / "meeting_stt.toml"
+            cfg.write_text(
+                f'[providers.cloud_test]\n'
+                f'kind = "openai-compat"\n'
+                f'base_url = "http://127.0.0.1:{port}/v1"\n'
+                f'model = "test-model"\n'
+                f'locality = "cloud"\n',
+                encoding="utf-8",
+            )
+            transcript = tmp_path / "demo_transcript.md"
+            transcript.write_text("**[00:00:01,000 - 00:00:02,000] [SPEAKER_00]**\n測試\n", encoding="utf-8")
+
+            monkeypatch.setattr(
+                "pipeline.llm.retry.SUMMARY_RETRY_POLICY",
+                RetryPolicy(timeout_sec=2.0, max_attempts=3, backoff_sec=(0.01, 0.02)),
+            )
+            code = main([
+                "summarize",
+                str(transcript),
+                "--config", str(cfg),
+                "--summary-llm", "profile:cloud_test",
+            ])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert code == 0
+        assert attempts == 2
+        assert (tmp_path / "demo_summary.md").read_text(encoding="utf-8") == "# 會議總結\n重試成功\n"
+        err = capsys.readouterr().err
+        assert "1/3" in err
+        assert "2/3" in err
+        assert "重試" in err
+
+    def test_summarize_subprocess_sigint_during_http_hang_exits_130_and_keeps_files(self, tmp_path: Path):
+        """真實子程序 meeting summarize 在雲端 HTTP 卡住時收到 SIGINT，應立即中止、保留舊檔並以 130 離開。"""
+        import http.server
+        import signal
+        import subprocess
+        import threading
+        import time
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        class HangingHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                entered.set()
+                release.wait(timeout=10.0)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HangingHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            cfg = tmp_path / "meeting_stt.toml"
+            cfg.write_text(
+                f'[providers.cloud_test]\n'
+                f'kind = "openai-compat"\n'
+                f'base_url = "http://127.0.0.1:{port}/v1"\n'
+                f'model = "test-model"\n'
+                f'locality = "cloud"\n',
+                encoding="utf-8",
+            )
+            srt = tmp_path / "demo.srt"
+            srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n保留字幕\n", encoding="utf-8")
+            transcript = tmp_path / "demo_transcript.md"
+            transcript.write_text("逐字稿內容", encoding="utf-8")
+            old_summary = tmp_path / "demo_summary.md"
+            old_summary.write_text("舊版總結\n", encoding="utf-8")
+
+            import os
+            repo_root = str(Path(__file__).resolve().parents[1])
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; from pipeline.cli import main; sys.exit(main())",
+                    "summarize",
+                    str(transcript),
+                    "--config",
+                    str(cfg),
+                    "--summary-llm",
+                    "profile:cloud_test",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env={**os.environ, "PYTHONPATH": repo_root},
+            )
+            assert entered.wait(timeout=5.0), "CLI 未送出 HTTP 請求"
+            time.sleep(0.05)
+            t0 = time.monotonic()
+            proc.send_signal(signal.SIGINT)
+            stdout, stderr = proc.communicate(timeout=3.0)
+            elapsed = time.monotonic() - t0
+        finally:
+            release.set()
+            srv.shutdown()
+            srv.server_close()
+
+        assert proc.returncode == 130
+        assert elapsed < 2.0
+        assert stdout == ""
+        assert srt.read_text(encoding="utf-8") == "1\n00:00:00,000 --> 00:00:01,000\n保留字幕\n"
+        assert transcript.read_text(encoding="utf-8") == "逐字稿內容"
+        assert old_summary.read_text(encoding="utf-8") == "舊版總結\n"
+        assert not (tmp_path / "demo_summary_1.md").exists()
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    def test_summarize_subprocess_sigint_during_backoff_stops_before_next_request(self, tmp_path: Path):
+        """真實子程序 meeting summarize 在 5 秒退避等待期間收到 SIGINT，不發第 2 次請求並以 130 離開。"""
+        import http.server
+        import signal
+        import subprocess
+        import threading
+        import time
+
+        calls = 0
+        first_done = threading.Event()
+
+        class FailOnceHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal calls
+                calls += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                first_done.set()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FailOnceHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            cfg = tmp_path / "meeting_stt.toml"
+            cfg.write_text(
+                f'[providers.cloud_test]\n'
+                f'kind = "openai-compat"\n'
+                f'base_url = "http://127.0.0.1:{port}/v1"\n'
+                f'model = "test-model"\n'
+                f'locality = "cloud"\n',
+                encoding="utf-8",
+            )
+            transcript = tmp_path / "demo_transcript.md"
+            transcript.write_text("逐字稿內容", encoding="utf-8")
+
+            import os
+            repo_root = str(Path(__file__).resolve().parents[1])
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; from pipeline.cli import main; sys.exit(main())",
+                    "summarize",
+                    str(transcript),
+                    "--config",
+                    str(cfg),
+                    "--summary-llm",
+                    "profile:cloud_test",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env={**os.environ, "PYTHONPATH": repo_root},
+            )
+            assert first_done.wait(timeout=5.0)
+            time.sleep(0.15)  # 確認已進入 5 秒 backoff 等待
+            t0 = time.monotonic()
+            proc.send_signal(signal.SIGINT)
+            _stdout, stderr = proc.communicate(timeout=3.0)
+            elapsed = time.monotonic() - t0
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert proc.returncode == 130
+        assert elapsed < 2.0
+        assert calls == 1
+        assert "5 秒後重試" in stderr
+        assert list(tmp_path.glob("*.tmp")) == []

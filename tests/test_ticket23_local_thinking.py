@@ -6,13 +6,15 @@ from unittest.mock import MagicMock, patch
 
 
 def _capture(provider):
-    resp = MagicMock()
-    resp.read.return_value = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
-    resp.__enter__ = lambda s: s
-    resp.__exit__ = lambda *a: None
-    with patch("pipeline.llm.providers.openai_compat.urllib.request.urlopen", return_value=resp) as m:
-        assert provider.complete("sys", "user") == "ok"
-    return json.loads(m.call_args[0][0].data.decode())
+    captured = {}
+
+    def _fake_transport(*, url, headers, body, timeout, cancel_token):
+        captured["body"] = json.loads(body.decode())
+        return 200, {}, json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+
+    provider._transport = _fake_transport
+    assert provider.complete("sys", "user") == "ok"
+    return captured["body"]
 
 
 def test_openai_compat_merges_extra_body():

@@ -122,3 +122,79 @@ def test_main_passes_language_to_transcriber(tmp_path: Path):
         exit_code = main([str(audio), "--language", "en", "--no-summary", "--output-dir", str(tmp_path)])
     assert exit_code == 0
     mock_transcribe.assert_called_once_with(tmp_path / "temp_16k.wav", language="en")
+
+
+def test_compat_cli_subprocess_sigint_exits_130_and_keeps_files(tmp_path: Path):
+    """相容入口 meeting_pipeline.py --summarize-only 收到 SIGINT 時應以 130 離開並保留既有輸出。"""
+    import http.server
+    import json
+    import signal
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class HangingHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            entered.set()
+            release.wait(timeout=10.0)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HangingHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        cfg = tmp_path / "meeting_stt.toml"
+        cfg.write_text(
+            f'[providers.cloud_test]\n'
+            f'kind = "openai-compat"\n'
+            f'base_url = "http://127.0.0.1:{port}/v1"\n'
+            f'model = "test-model"\n'
+            f'locality = "cloud"\n',
+            encoding="utf-8",
+        )
+        transcript = tmp_path / "weekly_sync_transcript.md"
+        transcript.write_text("逐字稿內容", encoding="utf-8")
+        cli_script = Path(__file__).resolve().parents[1] / "meeting_pipeline.py"
+
+        import os
+        repo_root = str(Path(__file__).resolve().parents[1])
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(cli_script),
+                "--summarize-only",
+                str(transcript),
+                "--config",
+                str(cfg),
+                "--summary-llm",
+                "profile:cloud_test",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "PYTHONPATH": repo_root},
+        )
+        assert entered.wait(timeout=5.0)
+        time.sleep(0.05)
+        t0 = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        _stdout, _stderr = proc.communicate(timeout=3.0)
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+        srv.shutdown()
+        srv.server_close()
+
+    assert proc.returncode == 130
+    assert elapsed < 2.0
+    assert transcript.exists()
+    assert not (tmp_path / "weekly_sync_summary.md").exists()
+    assert list(tmp_path.glob("*.tmp")) == []
