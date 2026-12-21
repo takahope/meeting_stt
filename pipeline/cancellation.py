@@ -5,11 +5,23 @@
 """
 from __future__ import annotations
 
+import inspect
 import signal
 import subprocess
 import threading
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
+
+
+def accepts_cancel_token(fn: Any) -> bool:
+    """檢查可呼叫物件是否接受 ``cancel_token`` 關鍵字參數或 ``**kwargs``。"""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ) or "cancel_token" in sig.parameters
 
 
 class CancelledError(Exception):
@@ -131,7 +143,12 @@ def terminate_process(proc: Any, grace_sec: float = 1.5) -> None:
 
 @contextmanager
 def sigint_cancel_scope(token: CancelToken) -> Iterator[None]:
-    """在主執行緒安裝 SIGINT 處理，將 Ctrl+C 轉為即時中止阻塞並標記取消。"""
+    """在主執行緒安裝 SIGINT 處理，將 Ctrl+C 轉為 KeyboardInterrupt 並於退出時標記取消。
+
+    不在 Python signal handler 內直接取得 ``CancelToken`` 鎖（避免同執行緒死鎖），
+    而是交由 ``signal.default_int_handler`` 拋出 ``KeyboardInterrupt``，
+    再於 ``except KeyboardInterrupt`` 中安全呼叫 ``token.cancel()`` 後重拋。
+    """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -144,5 +161,8 @@ def sigint_cancel_scope(token: CancelToken) -> Iterator[None]:
     signal.signal(signal.SIGINT, _on_sigint)
     try:
         yield
+    except KeyboardInterrupt:
+        token.cancel()
+        raise
     finally:
         signal.signal(signal.SIGINT, prev)

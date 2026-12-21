@@ -706,6 +706,26 @@ class TestTranscriptionStageCancellation:
         assert isinstance(seen.get("cancel_token"), CancelToken)
         assert seen["cancel_token"].is_cancelled is True
 
+    def test_sigint_cancel_scope_cancels_token_on_keyboard_interrupt_and_restores_handler(self):
+        import signal
+        from pipeline.cancellation import sigint_cancel_scope
+
+        token = CancelToken()
+        prev = signal.getsignal(signal.SIGINT)
+        with pytest.raises(KeyboardInterrupt):
+            with sigint_cancel_scope(token):
+                raise KeyboardInterrupt()
+        assert token.is_cancelled is True
+        assert signal.getsignal(signal.SIGINT) == prev
+
+    def test_accepts_cancel_token_helper(self):
+        from pipeline.cancellation import accepts_cancel_token
+
+        assert accepts_cancel_token(lambda x, cancel_token=None: None) is True
+        assert accepts_cancel_token(lambda x, **kwargs: None) is True
+        assert accepts_cancel_token(lambda x: None) is False
+
+
 
 
 

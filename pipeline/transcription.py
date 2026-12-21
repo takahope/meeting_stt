@@ -29,16 +29,7 @@ if TYPE_CHECKING:
     from pipeline.models import SpeakerTurn
 
 
-def _accepts_cancel_token(fn: Any) -> bool:
-    import inspect  # noqa: PLC0415
-
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    return any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    ) or "cancel_token" in sig.parameters
+from pipeline.cancellation import accepts_cancel_token
 
 
 def run_transcription(
@@ -134,7 +125,7 @@ def run_transcription(
 
     norm_cm = (
         normalized_audio_wav(audio_path, cancel_token=cancel_token)
-        if cancel_token is not None and _accepts_cancel_token(normalized_audio_wav)
+        if cancel_token is not None and accepts_cancel_token(normalized_audio_wav)
         else normalized_audio_wav(audio_path)
     )
     with norm_cm as wav_path:
@@ -153,7 +144,7 @@ def run_transcription(
         native_embeddings: dict[str, list[float]] = {}
         try:
             diarize_kwargs: dict[str, Any] = {"num_speakers": num_speakers}
-            if cancel_token is not None and _accepts_cancel_token(run_diarization_with_embeddings):
+            if cancel_token is not None and accepts_cancel_token(run_diarization_with_embeddings):
                 diarize_kwargs["cancel_token"] = cancel_token
             turns, native_embeddings = run_diarization_with_embeddings(
                 backend, wav_path, **diarize_kwargs
@@ -219,7 +210,7 @@ def run_transcription(
                 "engine_languages": engine_languages,
                 "whole_audio_path": wav_path,
             }
-            if cancel_token is not None and _accepts_cancel_token(run_ensemble):
+            if cancel_token is not None and accepts_cancel_token(run_ensemble):
                 ensemble_kwargs["cancel_token"] = cancel_token
             engine_results = run_ensemble(
                 seg_audio_list,
@@ -414,7 +405,7 @@ def transcribe_recording(
             "engine_languages": engine_languages,
             "on_diarized": on_diarized,
         }
-        if cancel_token is not None and _accepts_cancel_token(run_transcription):
+        if cancel_token is not None and accepts_cancel_token(run_transcription):
             run_kwargs["cancel_token"] = cancel_token
         return run_transcription(**run_kwargs)
     finally:

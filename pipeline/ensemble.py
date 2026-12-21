@@ -24,7 +24,6 @@ M0 實測三引擎並行節省約 37%（8.22 s → 5.28 s）。
 
 from __future__ import annotations
 
-import inspect
 import json
 import sys
 import tempfile
@@ -34,7 +33,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pipeline.cancellation import CancelledError, terminate_process
+from pipeline.cancellation import CancelledError, accepts_cancel_token, terminate_process
 from pipeline.config import resolve_engine_language
 from pipeline.engines.base import AsrEngine, EnginePrompt, EngineResult, SegmentAudio, normalize_language_hint
 from pipeline.hallucination import is_hallucination
@@ -50,16 +49,6 @@ def _is_builtin_mac_engine(engine: AsrEngine) -> bool:
     if getattr(engine, "run_in_process", False) is True:
         return False
     return type(engine).__module__.startswith("pipeline.engines.mac.")
-
-
-def _accepts_cancel_token(fn: Any) -> bool:
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    return any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    ) or "cancel_token" in sig.parameters
 
 
 def _terminate_processes_concurrently(procs: list[Any], grace_sec: float = 1.5) -> None:
@@ -443,14 +432,14 @@ def _run_one_engine(
             cancel_token.raise_if_cancelled()
         if whole_audio_path is not None and getattr(engine, "supports_whole_audio", False) is True:
             kwargs: dict[str, Any] = {}
-            if cancel_token is not None and _accepts_cancel_token(engine.transcribe_whole_audio):
+            if cancel_token is not None and accepts_cancel_token(engine.transcribe_whole_audio):
                 kwargs["cancel_token"] = cancel_token
             raw_results = engine.transcribe_whole_audio(
                 whole_audio_path, segments, prompt, language, **kwargs
             )
         else:
             kwargs = {}
-            if cancel_token is not None and _accepts_cancel_token(engine.transcribe):
+            if cancel_token is not None and accepts_cancel_token(engine.transcribe):
                 kwargs["cancel_token"] = cancel_token
             raw_results = engine.transcribe(segments, prompt, language, **kwargs)
     except (CancelledError, KeyboardInterrupt):

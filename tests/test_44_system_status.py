@@ -676,3 +676,35 @@ def test_system_status_reflects_cancelling_main_and_summary_jobs(tmp_path: Path,
                 break
             threading.Event().wait(0.02)
 
+
+def test_system_status_counts_cancelling_summary_beyond_200_jobs(tmp_path: Path) -> None:
+    """資料庫超過 200 筆較新任務時，較舊的 summary_status='cancelling' 仍須精確計入。"""
+    from fastapi.testclient import TestClient
+    from pipeline.glossary.repo import open_job_repo
+
+    app, j_url = _make_app(tmp_path)
+    repo = open_job_repo(j_url)
+    try:
+        repo.create_job(
+            "old-cancelling-sum",
+            audio_uri="old.m4a",
+            domain_tag="資安",
+            job_status="llm_done",
+        )
+        repo.update_summary_status("old-cancelling-sum", "cancelling", "正在停止…")
+        for i in range(210):
+            repo.create_job(
+                f"newer-job-{i:03d}",
+                audio_uri=f"m{i}.m4a",
+                domain_tag="資安",
+                job_status="llm_done",
+            )
+    finally:
+        repo.close()
+
+    client = TestClient(app)
+    body = client.get("/api/v1/system/status").json()
+    assert body["queue"]["cancelling"] == 1
+    assert any("正在停止中" in r for r in body["reasons"])
+
+

@@ -705,3 +705,144 @@ class TestCliProvidersCancel:
         assert exc_info.value.attempts == 1
         assert progress == [AttemptProgress(attempt=1, max_attempts=1, retry_in_sec=None)]
 
+
+class TestAbortableTcpConnect:
+    """驗證 TCP connect 與 TLS handshake 期間可即時中止並釋放 socket。"""
+
+    def test_cancel_aborts_pending_tcp_connect_under_one_point_five_seconds(self, monkeypatch):
+        import errno
+        import select as _select
+        import socket as _socket
+
+        from pipeline.llm.providers.openai_compat import _AbortableHTTPConnection
+
+        connect_entered = threading.Event()
+        closed_flag = threading.Event()
+
+        class _HangingSock:
+            def __init__(self, af, socktype, proto):
+                self.closed = False
+                self.shutdown_called = False
+
+            def setblocking(self, flag):
+                pass
+
+            def settimeout(self, timeout):
+                pass
+
+            def bind(self, addr):
+                pass
+
+            def connect_ex(self, sa):
+                connect_entered.set()
+                return errno.EINPROGRESS
+
+            def getsockopt(self, level, optname):
+                return 0
+
+            def shutdown(self, how):
+                self.shutdown_called = True
+
+            def close(self):
+                self.closed = True
+                closed_flag.set()
+
+        created: list[_HangingSock] = []
+
+        def _fake_socket(af, socktype, proto=0):
+            s = _HangingSock(af, socktype, proto)
+            created.append(s)
+            return s
+
+        monkeypatch.setattr(
+            _socket,
+            "getaddrinfo",
+            lambda host, port, type=0: [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("192.0.2.1", port))],
+        )
+        monkeypatch.setattr(_socket, "socket", _fake_socket)
+        monkeypatch.setattr(_select, "select", lambda r, w, x, timeout=None: (time.sleep(timeout or 0), ([], [], []))[1])
+
+        token = CancelToken()
+        conn = _AbortableHTTPConnection("192.0.2.1", port=443, timeout=30.0, cancel_token=token)
+        unreg = token.register_hook(conn.abort)
+
+        def _trigger():
+            assert connect_entered.wait(timeout=2.0)
+            time.sleep(0.05)
+            token.cancel()
+
+        threading.Thread(target=_trigger, daemon=True).start()
+        t0 = time.monotonic()
+        try:
+            with pytest.raises(CancelledError):
+                conn.connect()
+        finally:
+            unreg()
+
+        assert time.monotonic() - t0 < 1.5
+        assert len(created) == 1
+        assert created[0].closed is True
+        assert closed_flag.is_set()
+
+    def test_cancel_during_https_wrap_socket_aborts_active_sock(self, monkeypatch):
+        import socket as _socket
+
+        from pipeline.llm.providers.openai_compat import _AbortableHTTPSConnection
+
+        wrap_entered = threading.Event()
+        raw_closed = threading.Event()
+
+        class _FakeRawSock:
+            def setblocking(self, flag):
+                pass
+
+            def settimeout(self, timeout):
+                pass
+
+            def connect_ex(self, sa):
+                return 0
+
+            def shutdown(self, how):
+                pass
+
+            def close(self):
+                raw_closed.set()
+
+        fake_raw = _FakeRawSock()
+
+        class _FakeSSLContext:
+            def wrap_socket(self, sock, server_hostname=None):
+                assert sock is fake_raw
+                wrap_entered.set()
+                raw_closed.wait(timeout=2.0)
+                raise OSError("socket closed during handshake")
+
+        monkeypatch.setattr(
+            _socket,
+            "getaddrinfo",
+            lambda host, port, type=0: [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("192.0.2.1", port))],
+        )
+        monkeypatch.setattr(_socket, "socket", lambda af, socktype, proto=0: fake_raw)
+
+        token = CancelToken()
+        conn = _AbortableHTTPSConnection("example.com", port=443, timeout=30.0, cancel_token=token)
+        conn._context = _FakeSSLContext()  # type: ignore[assignment]
+        unreg = token.register_hook(conn.abort)
+
+        def _trigger():
+            assert wrap_entered.wait(timeout=2.0)
+            time.sleep(0.03)
+            token.cancel()
+
+        threading.Thread(target=_trigger, daemon=True).start()
+        t0 = time.monotonic()
+        try:
+            with pytest.raises(CancelledError):
+                conn.connect()
+        finally:
+            unreg()
+
+        assert time.monotonic() - t0 < 1.5
+        assert raw_closed.is_set()
+
+

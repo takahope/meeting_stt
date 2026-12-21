@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import os
 import subprocess
@@ -27,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
-from pipeline.cancellation import terminate_process
+from pipeline.cancellation import accepts_cancel_token, terminate_process
 from pipeline.models import SpeakerTurn
 
 if TYPE_CHECKING:
@@ -641,16 +640,6 @@ def _run_mac_diarization_subprocess(
         raise RuntimeError(f"說話者辨識子程序未產生結果（exit {proc.returncode}）：{stderr_tail}")
 
 
-def _accepts_cancel_token(fn: Any) -> bool:
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    return any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    ) or "cancel_token" in sig.parameters
-
-
 def run_diarization_with_embeddings(
     backend: DiarizationBackend,
     wav_path: Path,
@@ -663,10 +652,10 @@ def run_diarization_with_embeddings(
     fn = getattr(backend, "diarize_with_embeddings", None)
     if callable(fn):
         kwargs: dict[str, Any] = {"num_speakers": num_speakers}
-        if cancel_token is not None and _accepts_cancel_token(fn):
+        if cancel_token is not None and accepts_cancel_token(fn):
             kwargs["cancel_token"] = cancel_token
         return fn(wav_path, **kwargs)
     kwargs = {"num_speakers": num_speakers}
-    if cancel_token is not None and _accepts_cancel_token(backend.diarize):
+    if cancel_token is not None and accepts_cancel_token(backend.diarize):
         kwargs["cancel_token"] = cancel_token
     return backend.diarize(wav_path, **kwargs), {}

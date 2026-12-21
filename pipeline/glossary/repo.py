@@ -868,6 +868,10 @@ class JobRepo(ABC):
         """統計指定領域目前仍在排隊或執行中的任務數量。"""
 
     @abstractmethod
+    def list_cancelling_job_ids(self) -> tuple[list[str], list[str]]:
+        """回傳資料庫中目前處於 cancelling 的 (job_ids, summary_job_ids)，無筆數上限。"""
+
+    @abstractmethod
     def rename_domain_references(self, old_name: str, new_name: str) -> tuple[int, int]:
         """更新任務記錄與別名觀察記錄中的領域標籤，回傳 (更新任務數, 更新觀察數)。"""
 
@@ -2421,6 +2425,18 @@ class _SqliteJobRepo(JobRepo):
             (domain_tag,),
         ).fetchone()
         return int(row[0]) if row else 0
+
+    def list_cancelling_job_ids(self) -> tuple[list[str], list[str]]:
+        job_rows = self._conn.execute(
+            "SELECT job_id FROM transcription_jobs WHERE job_status='cancelling'"
+        ).fetchall()
+        summary_rows = self._conn.execute(
+            "SELECT job_id FROM transcription_jobs WHERE summary_status='cancelling'"
+        ).fetchall()
+        return (
+            [str(r["job_id"]) for r in job_rows if r["job_id"]],
+            [str(r["job_id"]) for r in summary_rows if r["job_id"]],
+        )
 
     def rename_domain_references(self, old_name: str, new_name: str) -> tuple[int, int]:
         rows = self._conn.execute(
