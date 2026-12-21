@@ -95,14 +95,19 @@ def test_local_provider_passes_ctx_size_and_sampling_params(monkeypatch):
             pass
 
     def _fake_urlopen(req, *a, **kw):
-        if isinstance(req, str):
-            return _FakeResp(b'{"status": "ok"}')
-        captured_bodies.append(json.loads(req.data.decode("utf-8")))
-        return _FakeResp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+        return _FakeResp(b'{"status": "ok"}')
+
+    def _fake_transport(*, url, headers, body, timeout, cancel_token):
+        captured_bodies.append(json.loads(body.decode("utf-8")))
+        return 200, {}, json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
 
     monkeypatch.setattr(local_mod.subprocess, "Popen", _fake_popen)
     monkeypatch.setattr(local_mod.urllib.request, "urlopen", _fake_urlopen)
     monkeypatch.setattr(local_mod, "_find_free_port", lambda: 18080)
+    monkeypatch.setattr(
+        "pipeline.llm.providers.openai_compat._http_client_transport",
+        _fake_transport,
+    )
 
     from pipeline.config import ProviderProfile
     from pipeline.llm.registry import parse_provider

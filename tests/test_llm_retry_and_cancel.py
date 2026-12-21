@@ -1,0 +1,564 @@
+"""雲端 LLM 重試協調、錯誤分類與可中止 HTTP 傳輸的行為測試。"""
+from __future__ import annotations
+
+import email.utils
+from datetime import datetime, timezone
+
+import pytest
+
+from pipeline.cancellation import CancelledError, CancelToken
+from pipeline.llm.base import ProviderError
+from pipeline.llm.retry import (
+    CORRECTION_RETRY_POLICY,
+    SUMMARY_RETRY_POLICY,
+    AttemptProgress,
+    RetryPolicy,
+    call_with_retry,
+    parse_retry_after,
+)
+
+
+class TestProviderErrorAndPolicies:
+    def test_provider_error_preserves_legacy_positional_init(self):
+        err = ProviderError("連線失敗")
+        assert str(err) == "連線失敗"
+        assert err.http_status is None
+        assert err.retryable is False
+        assert err.circuit_break is False
+        assert err.retry_after_sec is None
+        assert err.attempts == 1
+
+    def test_provider_error_accepts_structured_metadata(self):
+        err = ProviderError(
+            "無效的金鑰",
+            http_status=401,
+            retryable=False,
+            circuit_break=True,
+            retry_after_sec=None,
+            attempts=1,
+        )
+        assert err.http_status == 401
+        assert err.retryable is False
+        assert err.circuit_break is True
+        assert err.attempts == 1
+
+    def test_default_retry_policies_match_spec(self):
+        assert SUMMARY_RETRY_POLICY == RetryPolicy(
+            timeout_sec=180.0,
+            max_attempts=3,
+            backoff_sec=(5.0, 15.0),
+            retry_after_cap_sec=60.0,
+        )
+        assert CORRECTION_RETRY_POLICY == RetryPolicy(
+            timeout_sec=60.0,
+            max_attempts=2,
+            backoff_sec=(5.0,),
+            retry_after_cap_sec=60.0,
+        )
+
+
+class TestParseRetryAfter:
+    def test_parses_integer_seconds_and_rejects_invalid(self):
+        assert parse_retry_after("10") == 10.0
+        assert parse_retry_after(" 3600 ") == 3600.0
+        assert parse_retry_after("0") == 0.0
+        assert parse_retry_after("-1") is None
+        assert parse_retry_after("not-a-number") is None
+        assert parse_retry_after(None) is None
+        assert parse_retry_after("") is None
+
+    def test_parses_http_date_relative_to_now(self):
+        base = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+        target = datetime(2026, 12, 21, 10, 0, 25, tzinfo=timezone.utc)
+        header = email.utils.format_datetime(target, usegmt=True)
+        assert parse_retry_after(header, now=base.timestamp()) == pytest.approx(25.0, abs=0.5)
+
+        past = datetime(2026, 12, 21, 9, 59, 50, tzinfo=timezone.utc)
+        past_header = email.utils.format_datetime(past, usegmt=True)
+        assert parse_retry_after(past_header, now=base.timestamp()) == 0.0
+
+
+class TestCallWithRetry:
+    def test_succeeds_on_second_attempt_and_reports_progress(self):
+        calls = 0
+        sleeps: list[float] = []
+        progress_events: list[AttemptProgress] = []
+
+        def fn() -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ProviderError("讀取逾時", retryable=True)
+            return "成功摘要"
+
+        result = call_with_retry(
+            fn,
+            SUMMARY_RETRY_POLICY,
+            on_attempt=progress_events.append,
+            sleep_fn=sleeps.append,
+        )
+
+        assert result == "成功摘要"
+        assert calls == 2
+        assert sleeps == [5.0]
+        assert [
+            (p.attempt, p.max_attempts, p.retry_in_sec) for p in progress_events
+        ] == [
+            (1, 3, None),
+            (1, 3, 5.0),
+            (2, 3, None),
+        ]
+        assert progress_events[1].last_error == "讀取逾時"
+
+    def test_exhausts_all_attempts_and_reports_attempts_and_last_error(self):
+        calls = 0
+        sleeps: list[float] = []
+
+        def fn() -> str:
+            nonlocal calls
+            calls += 1
+            raise ProviderError(f"第 {calls} 次連線逾時", http_status=503, retryable=True)
+
+        with pytest.raises(ProviderError) as exc_info:
+            call_with_retry(fn, SUMMARY_RETRY_POLICY, sleep_fn=sleeps.append)
+
+        assert calls == 3
+        assert sleeps == [5.0, 15.0]
+        assert exc_info.value.attempts == 3
+        assert exc_info.value.http_status == 503
+        assert "3/3" in str(exc_info.value)
+        assert "第 3 次連線逾時" in str(exc_info.value)
+
+    def test_non_retryable_error_fails_immediately_preserving_circuit_break(self):
+        calls = 0
+        sleeps: list[float] = []
+
+        def fn() -> str:
+            nonlocal calls
+            calls += 1
+            raise ProviderError("認證失敗", http_status=401, retryable=False, circuit_break=True)
+
+        with pytest.raises(ProviderError) as exc_info:
+            call_with_retry(fn, SUMMARY_RETRY_POLICY, sleep_fn=sleeps.append)
+
+        assert calls == 1
+        assert sleeps == []
+        assert exc_info.value.attempts == 1
+        assert exc_info.value.http_status == 401
+        assert exc_info.value.circuit_break is True
+
+    def test_retry_after_within_cap_overrides_backoff(self):
+        calls = 0
+        sleeps: list[float] = []
+        progress_events: list[AttemptProgress] = []
+
+        def fn() -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ProviderError("限流", http_status=429, retryable=True, retry_after_sec=10.0)
+            return "ok"
+
+        result = call_with_retry(
+            fn,
+            SUMMARY_RETRY_POLICY,
+            on_attempt=progress_events.append,
+            sleep_fn=sleeps.append,
+        )
+        assert result == "ok"
+        assert sleeps == [10.0]
+        assert progress_events[1].retry_in_sec == 10.0
+
+    def test_retry_after_exceeding_cap_fails_early_without_retry(self):
+        calls = 0
+        sleeps: list[float] = []
+
+        def fn() -> str:
+            nonlocal calls
+            calls += 1
+            raise ProviderError("限流", http_status=429, retryable=True, retry_after_sec=3600.0)
+
+        with pytest.raises(ProviderError) as exc_info:
+            call_with_retry(fn, SUMMARY_RETRY_POLICY, sleep_fn=sleeps.append)
+
+        assert calls == 1
+        assert sleeps == []
+        assert exc_info.value.http_status == 429
+        assert exc_info.value.retryable is False
+        assert exc_info.value.attempts == 1
+        assert "60" in str(exc_info.value)
+
+    def test_cancel_during_backoff_stops_before_next_attempt(self):
+        token = CancelToken()
+        calls = 0
+
+        def fn() -> str:
+            nonlocal calls
+            calls += 1
+            raise ProviderError("暫時錯誤", http_status=502, retryable=True)
+
+        def cancel_on_sleep(_sec: float) -> None:
+            token.cancel()
+            token.raise_if_cancelled()
+
+        with pytest.raises(CancelledError):
+            call_with_retry(
+                fn,
+                SUMMARY_RETRY_POLICY,
+                cancel_token=token,
+                sleep_fn=cancel_on_sleep,
+            )
+
+        assert calls == 1
+
+
+import http.server
+import json
+import socket
+import threading
+import time
+from pipeline.llm.providers.openai_compat import OpenAICompatProvider
+
+
+def _start_test_server(handler_cls):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+class TestOpenAICompatProviderRetryAndCancel:
+    def test_cloud_provider_retries_timeout_and_succeeds_on_second_attempt(self):
+        attempts_received: list[bytes] = []
+        gate = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                attempts_received.append(body)
+                if len(attempts_received) == 1:
+                    gate.wait(timeout=2.0)
+                    return
+                resp = json.dumps({"choices": [{"message": {"content": "第2次成功"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = _start_test_server(Handler)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(
+                f"http://127.0.0.1:{port}/v1",
+                model="test-model",
+                locality_override="cloud",
+            )
+            policy = RetryPolicy(timeout_sec=0.15, max_attempts=3, backoff_sec=(0.01, 0.02))
+            progress: list[AttemptProgress] = []
+            result = provider.complete(
+                "sys",
+                "user",
+                on_attempt=progress.append,
+                retry_policy=policy,
+            )
+        finally:
+            gate.set()
+            srv.shutdown()
+            srv.server_close()
+
+        assert result == "第2次成功"
+        assert len(attempts_received) == 2
+        assert attempts_received[0] == attempts_received[1]  # 原樣重送
+        assert [(p.attempt, p.max_attempts) for p in progress] == [(1, 3), (1, 3), (2, 3)]
+
+    @pytest.mark.parametrize(
+        ("status_code", "expect_circuit_break"),
+        [(400, False), (401, True), (403, True), (404, True)],
+    )
+    def test_cloud_provider_does_not_retry_non_transient_http_errors(
+        self, status_code: int, expect_circuit_break: bool
+    ):
+        calls = 0
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal calls
+                calls += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                err_body = json.dumps({"error": {"message": f"err-{status_code}"}}).encode("utf-8")
+                self.send_response(status_code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err_body)))
+                self.end_headers()
+                self.wfile.write(err_body)
+
+        srv = _start_test_server(Handler)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(
+                f"http://127.0.0.1:{port}/v1",
+                locality_override="cloud",
+                api_key="sk-secret-value-123",
+            )
+            policy = RetryPolicy(timeout_sec=1.0, max_attempts=3, backoff_sec=(0.01, 0.02))
+            with pytest.raises(ProviderError) as exc_info:
+                provider.complete("sys", "user", retry_policy=policy)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert calls == 1
+        assert exc_info.value.http_status == status_code
+        assert exc_info.value.retryable is False
+        assert exc_info.value.circuit_break is expect_circuit_break
+        assert "sk-secret-value-123" not in str(exc_info.value)
+
+    def test_cloud_provider_429_respects_retry_after_and_caps_over_60s(self):
+        calls = 0
+
+        class HandlerOk(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal calls
+                calls += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                if calls == 1:
+                    self.send_response(429)
+                    self.send_header("Retry-After", "1")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                resp = json.dumps({"choices": [{"message": {"content": "ok-after-429"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = _start_test_server(HandlerOk)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(f"http://127.0.0.1:{port}/v1", locality_override="cloud")
+            slept: list[float] = []
+            policy = RetryPolicy(timeout_sec=1.0, max_attempts=3, backoff_sec=(5.0, 15.0))
+            out = provider.complete("sys", "user", retry_policy=policy, sleep_fn=slept.append)
+            assert out == "ok-after-429"
+            assert slept == [1.0]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # Retry-After: 3600 -> 提前失敗不重試
+        calls2 = 0
+
+        class HandlerCap(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal calls2
+                calls2 += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(429)
+                self.send_header("Retry-After", "3600")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv2 = _start_test_server(HandlerCap)
+        try:
+            port2 = srv2.server_address[1]
+            provider2 = OpenAICompatProvider(f"http://127.0.0.1:{port2}/v1", locality_override="cloud")
+            with pytest.raises(ProviderError) as exc_info:
+                provider2.complete(
+                    "sys",
+                    "user",
+                    retry_policy=RetryPolicy(timeout_sec=1.0, max_attempts=3, backoff_sec=(0.01, 0.02)),
+                )
+            assert calls2 == 1
+            assert exc_info.value.http_status == 429
+            assert "60" in str(exc_info.value)
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
+
+    def test_cancel_aborts_hang_before_headers_under_two_seconds(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class HangBeforeHeaders(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                entered.set()
+                release.wait(timeout=10.0)
+
+        srv = _start_test_server(HangBeforeHeaders)
+        token = CancelToken()
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(f"http://127.0.0.1:{port}/v1", locality_override="cloud")
+
+            def trigger():
+                entered.wait(timeout=2.0)
+                time.sleep(0.05)
+                token.cancel()
+
+            threading.Thread(target=trigger, daemon=True).start()
+            t0 = time.monotonic()
+            with pytest.raises(CancelledError):
+                provider.complete(
+                    "sys",
+                    "user",
+                    cancel_token=token,
+                    retry_policy=RetryPolicy(timeout_sec=30.0, max_attempts=3, backoff_sec=(5.0, 15.0)),
+                )
+            assert time.monotonic() - t0 < 1.5
+        finally:
+            release.set()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_cancel_aborts_hang_during_body_read_under_two_seconds(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class HangDuringBody(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "200")
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"partial')
+                self.wfile.flush()
+                entered.set()
+                release.wait(timeout=10.0)
+
+        srv = _start_test_server(HangDuringBody)
+        token = CancelToken()
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(f"http://127.0.0.1:{port}/v1", locality_override="cloud")
+
+            def trigger():
+                entered.wait(timeout=2.0)
+                time.sleep(0.05)
+                token.cancel()
+
+            threading.Thread(target=trigger, daemon=True).start()
+            t0 = time.monotonic()
+            with pytest.raises(CancelledError):
+                provider.complete(
+                    "sys",
+                    "user",
+                    cancel_token=token,
+                    retry_policy=RetryPolicy(timeout_sec=30.0, max_attempts=3, backoff_sec=(5.0, 15.0)),
+                )
+            assert time.monotonic() - t0 < 1.5
+        finally:
+            release.set()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_local_provider_skips_cloud_timeout_and_retry_but_supports_cancel(self):
+        seen_timeouts: list[float | None] = []
+        calls = 0
+
+        def fake_transport(*, url, headers, body, timeout, cancel_token):
+            nonlocal calls
+            calls += 1
+            seen_timeouts.append(timeout)
+            if calls == 1:
+                raise TimeoutError("slow")
+            return 200, {}, json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+
+        local_provider = OpenAICompatProvider(
+            "http://127.0.0.1:8080/v1",
+            transport=fake_transport,
+        )
+        assert local_provider.locality == "local"
+
+        # 即使呼叫端傳入雲端重試策略，local Provider 也不套用雲端逾時與自動重試
+        with pytest.raises(ProviderError):
+            local_provider.complete("sys", "user", retry_policy=SUMMARY_RETRY_POLICY)
+        assert calls == 1
+        assert seen_timeouts == [None]
+
+        # 但本機 Provider 若透過真實 socket 卡住，仍可被 cancel_token 中止
+        entered = threading.Event()
+        release = threading.Event()
+
+        class SlowLocal(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                entered.set()
+                release.wait(timeout=10.0)
+
+        srv = _start_test_server(SlowLocal)
+        token = CancelToken()
+        try:
+            port = srv.server_address[1]
+            p = OpenAICompatProvider(f"http://127.0.0.1:{port}/v1")
+            assert p.locality == "local"
+
+            def trigger():
+                entered.wait(timeout=2.0)
+                time.sleep(0.05)
+                token.cancel()
+
+            threading.Thread(target=trigger, daemon=True).start()
+            t0 = time.monotonic()
+            with pytest.raises(CancelledError):
+                p.complete("sys", "user", cancel_token=token)
+            assert time.monotonic() - t0 < 1.5
+        finally:
+            release.set()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_api_key_never_leaks_in_errors_or_progress(self):
+        secret = "sk-top-secret-key-999"
+
+        def failing_transport(*, url, headers, body, timeout, cancel_token):
+            assert headers["Authorization"] == f"Bearer {secret}"
+            raise OSError(f"failed with header Bearer {secret}")
+
+        provider = OpenAICompatProvider(
+            "https://api.example.com/v1",
+            api_key=secret,
+            transport=failing_transport,
+        )
+        progress: list[AttemptProgress] = []
+        policy = RetryPolicy(timeout_sec=1.0, max_attempts=2, backoff_sec=(0.0,))
+
+        with pytest.raises(ProviderError) as exc_info:
+            provider.complete("sys", "user", on_attempt=progress.append, retry_policy=policy)
+
+        assert secret not in str(exc_info.value)
+        for p in progress:
+            if p.last_error:
+                assert secret not in p.last_error
+
