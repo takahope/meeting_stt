@@ -6,6 +6,8 @@ import { useVerifyAliasMutation } from '../../components/glossary/api';
 import {
   formatDateTime,
   getJobDisplayTitle,
+  isJobActive,
+  isSummaryActive,
 } from '../../components/jobs/jobFormatters';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -27,6 +29,10 @@ function getDashboardJobAction(status: string): { label: string; className: stri
   switch (status) {
     case 'running':
       return { label: '檢視進度', className: 'text-primary-accent hover:underline' };
+    case 'cancelling':
+      return { label: '檢視進度', className: 'text-amber-text hover:underline' };
+    case 'cancelled':
+      return { label: '檢視詳情', className: 'text-text-muted hover:text-text-main' };
     case 'llm_done':
       return { label: '開始審閱', className: 'text-primary-accent hover:underline font-medium' };
     case 'queued':
@@ -288,7 +294,31 @@ export function DashboardPage() {
                           {job.domain_tag}
                         </td>
                         <td className="py-2.5 px-4 whitespace-nowrap">
-                          <StatusBadge status={job.job_status} />
+                          <div className="inline-flex items-center gap-1.5 flex-wrap">
+                            <StatusBadge status={job.job_status} />
+                            {!isJobActive(job.job_status) && isSummaryActive(job.summary_status) ? (
+                              <Badge
+                                tone={
+                                  job.summary_status === 'cancelling'
+                                    ? 'warning'
+                                    : job.summary_status === 'running'
+                                      ? 'primary'
+                                      : 'neutral'
+                                }
+                                dot
+                                pulse={
+                                  job.summary_status === 'running' ||
+                                  job.summary_status === 'cancelling'
+                                }
+                              >
+                                {job.summary_status === 'cancelling'
+                                  ? '總結停止中…'
+                                  : job.summary_status === 'running'
+                                    ? '補產總結中'
+                                    : '總結排隊中'}
+                              </Badge>
+                            ) : null}
+                          </div>
                         </td>
                         <td
                           className="py-2.5 px-4 text-right whitespace-nowrap"

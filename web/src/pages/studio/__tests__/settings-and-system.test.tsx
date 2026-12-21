@@ -1401,6 +1401,7 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
           queue: {
             queued: 0,
             running_job_id: null,
+            cancelling: 0,
           },
           disk: { free_bytes: 200 * 1024 * 1024 * 1024 },
           memory: {
@@ -1505,8 +1506,8 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
               ready: queueActive ? 'yellow' : 'green',
               reasons: queueActive ? ['任務 job-999 正在執行中'] : [],
               queue: queueActive
-                ? { queued: 1, running_job_id: 'job-999' }
-                : { queued: 0, running_job_id: null },
+                ? { queued: 1, running_job_id: 'job-999', cancelling: 0 }
+                : { queued: 0, running_job_id: null, cancelling: 0 },
               llm: [],
             }),
           );
@@ -1533,6 +1534,39 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
         await vi.advanceTimersByTimeAsync(5000);
       });
       expect(calls).toBe(settledCalls);
+    });
+
+    it('佇列有 cancelling（含 summarize: 總結任務）時顯示停止中數量、正確導向詳情並持續輪詢', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let cancellingActive = true;
+
+      server.use(
+        http.get('/api/v1/system/status', () =>
+          HttpResponse.json(
+            makeSystemStatus({
+              ready: cancellingActive ? 'yellow' : 'green',
+              reasons: cancellingActive ? ['任務 summarize:job-sum-9 正在停止中'] : [],
+              queue: cancellingActive
+                ? { queued: 0, running_job_id: 'summarize:job-sum-9', cancelling: 1 }
+                : { queued: 0, running_job_id: null, cancelling: 0 },
+              llm: [],
+            }),
+          ),
+        ),
+      );
+
+      renderAppAt(['/studio/system']);
+
+      const jobLink = await screen.findByRole('link', { name: 'summarize:job-sum-9' });
+      expect(jobLink).toHaveAttribute('href', '/studio/jobs/job-sum-9');
+      expect(screen.getByText(/停止中 1/)).toBeInTheDocument();
+
+      cancellingActive = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+
+      await waitFor(() => expect(screen.getByText('目前無執行中任務')).toBeInTheDocument());
     });
 
     it('ready 為 red 且詞庫連線失敗時顯示錯誤訊息與原因清單', async () => {

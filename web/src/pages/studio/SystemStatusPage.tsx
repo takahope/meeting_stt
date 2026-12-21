@@ -87,7 +87,10 @@ export function SystemStatusPage() {
       return;
     }
     const hasLoading = data.llm.some((item) => item.state === 'loading');
-    const hasQueue = data.queue.queued > 0 || Boolean(data.queue.running_job_id);
+    const hasQueue =
+      data.queue.queued > 0 ||
+      Boolean(data.queue.running_job_id) ||
+      (data.queue.cancelling ?? 0) > 0;
     setShouldPoll(hasLoading || hasQueue || warmingProfiles.size > 0);
   }, [statusQuery.data, warmingProfiles]);
 
@@ -328,17 +331,31 @@ export function SystemStatusPage() {
             >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-ui-md font-semibold text-text-main">佇列狀態</h2>
-                <Badge tone={data.queue.queued > 0 || data.queue.running_job_id ? 'primary' : 'neutral'}>
-                  {data.queue.queued > 0 || data.queue.running_job_id
-                    ? `排隊 ${data.queue.queued} · 執行中 ${data.queue.running_job_id ? 1 : 0}`
-                    : `排隊 ${data.queue.queued}`}
+                <Badge
+                  tone={
+                    (data.queue.cancelling ?? 0) > 0
+                      ? 'warning'
+                      : data.queue.queued > 0 || data.queue.running_job_id
+                        ? 'primary'
+                        : 'neutral'
+                  }
+                >
+                  {(data.queue.cancelling ?? 0) > 0
+                    ? `排隊 ${data.queue.queued} · 執行中 ${data.queue.running_job_id ? 1 : 0} · 停止中 ${data.queue.cancelling}`
+                    : data.queue.queued > 0 || data.queue.running_job_id
+                      ? `排隊 ${data.queue.queued} · 執行中 ${data.queue.running_job_id ? 1 : 0}`
+                      : `排隊 ${data.queue.queued}`}
                 </Badge>
               </div>
               {data.queue.running_job_id ? (
                 <div className="flex items-center justify-between text-ui-xs">
                   <span className="text-text-muted">執行中任務：</span>
                   <Link
-                    to={`/studio/jobs/${data.queue.running_job_id}`}
+                    to={`/studio/jobs/${
+                      data.queue.running_job_id.startsWith('summarize:')
+                        ? data.queue.running_job_id.slice('summarize:'.length)
+                        : data.queue.running_job_id
+                    }`}
                     className="font-mono text-primary-accent hover:underline"
                   >
                     {data.queue.running_job_id}
