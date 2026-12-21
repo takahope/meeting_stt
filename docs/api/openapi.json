@@ -4101,6 +4101,11 @@
       "QueueStatusOut": {
         "description": "任務佇列狀態。",
         "properties": {
+          "cancelling": {
+            "default": 0,
+            "title": "Cancelling",
+            "type": "integer"
+          },
           "queued": {
             "title": "Queued",
             "type": "integer"

@@ -7,7 +7,9 @@ import { ArtifactIcons } from '../../components/jobs/ArtifactIcons';
 import {
   formatDateTime,
   getJobDisplayTitle,
+  isJobActive,
   isJobBusy,
+  isSummaryActive,
 } from '../../components/jobs/jobFormatters';
 import { clearReviewDraft } from '../../components/review/reviewUtils';
 import { Badge } from '../../components/ui/Badge';
@@ -17,6 +19,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
+import { useCancelJob, type CancelTarget } from '../../hooks/useCancelJob';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 
 function isJobDeletable(job: Schemas['JobOut']): boolean {
@@ -31,6 +34,8 @@ const STATUS_OPTIONS = [
   { value: '', label: '全部狀態' },
   { value: 'queued', label: '排隊中 (queued)' },
   { value: 'running', label: '處理中 (running)' },
+  { value: 'cancelling', label: '停止中 (cancelling)' },
+  { value: 'cancelled', label: '已停止 (cancelled)' },
   { value: 'llm_done', label: '已完成 (llm_done)' },
   { value: 'human_reviewed', label: '已審閱定稿 (human_reviewed)' },
   { value: 'failed', label: '失敗 (failed)' },
@@ -47,6 +52,10 @@ function getJobActions(job: JobOut): JobAction[] {
   switch (job.job_status) {
     case 'running':
       return [{ label: '檢視進度', to: detailTo, className: 'text-primary-accent hover:underline' }];
+    case 'cancelling':
+      return [{ label: '檢視進度', to: detailTo, className: 'text-amber-text hover:underline' }];
+    case 'cancelled':
+      return [{ label: '詳情', to: detailTo, className: 'text-text-muted hover:text-text-main' }];
     case 'llm_done':
       return [
         {
@@ -69,10 +78,32 @@ function getJobActions(job: JobOut): JobAction[] {
   }
 }
 
+function getRowCancelTarget(job: JobOut): CancelTarget | null {
+  const title = getJobDisplayTitle(job);
+  if (isJobActive(job.job_status)) {
+    return {
+      jobId: job.job_id,
+      kind: 'job',
+      status: job.job_status,
+      title,
+    };
+  }
+  if (isSummaryActive(job.summary_status)) {
+    return {
+      jobId: job.job_id,
+      kind: 'summarize',
+      status: job.summary_status,
+      title: `${title}（會議總結）`,
+    };
+  }
+  return null;
+}
+
 export function JobsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
+  const cancelJob = useCancelJob();
   const [statusFilter, setStatusFilter] = useState('');
   const [domainFilter, setDomainFilter] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -124,6 +155,10 @@ export function JobsPage() {
 
   const jobs = useMemo(() => jobsQuery.data?.jobs ?? [], [jobsQuery.data?.jobs]);
   const total = jobsQuery.data?.total ?? 0;
+
+  useEffect(() => {
+    setHasActiveJobs(jobs.some(isJobBusy));
+  }, [jobs]);
 
   const deletableJobs = useMemo(() => jobs.filter(isJobDeletable), [jobs]);
 
@@ -464,6 +499,11 @@ export function JobsPage() {
                       const actions = getJobActions(job);
                       const deletable = isJobDeletable(job);
                       const checked = selectedIds.has(job.job_id);
+                      const cancelTarget = getRowCancelTarget(job);
+                      const isRowCancelling = cancelTarget
+                        ? cancelTarget.status === 'cancelling' ||
+                          cancelJob.isCancellingTarget(job.job_id, cancelTarget.kind)
+                        : false;
                       return (
                         <tr
                           key={job.job_id}
@@ -502,6 +542,10 @@ export function JobsPage() {
                                 <span className="text-ui-xs text-danger truncate mt-0.5">
                                   {job.error_message}
                                 </span>
+                              ) : job.job_status === 'cancelled' && job.error_message ? (
+                                <span className="text-ui-xs text-text-muted truncate mt-0.5">
+                                  {job.error_message}
+                                </span>
                               ) : null}
                             </div>
                           </td>
@@ -509,7 +553,31 @@ export function JobsPage() {
                             {job.domain_tag}
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
-                            <StatusBadge status={job.job_status} />
+                            <div className="inline-flex items-center gap-1.5 flex-wrap">
+                              <StatusBadge status={job.job_status} />
+                              {!isJobActive(job.job_status) && isSummaryActive(job.summary_status) ? (
+                                <Badge
+                                  tone={
+                                    job.summary_status === 'cancelling'
+                                      ? 'warning'
+                                      : job.summary_status === 'running'
+                                        ? 'primary'
+                                        : 'neutral'
+                                  }
+                                  dot
+                                  pulse={
+                                    job.summary_status === 'running' ||
+                                    job.summary_status === 'cancelling'
+                                  }
+                                >
+                                  {job.summary_status === 'cancelling'
+                                    ? '總結停止中…'
+                                    : job.summary_status === 'running'
+                                      ? '補產總結中'
+                                      : '總結排隊中'}
+                                </Badge>
+                              ) : null}
+                            </div>
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
                             <ArtifactIcons
@@ -522,6 +590,21 @@ export function JobsPage() {
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="inline-flex items-center gap-3">
+                              {cancelTarget ? (
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={isRowCancelling || cancelJob.isCancelling}
+                                  aria-label={
+                                    isRowCancelling
+                                      ? `正在停止 ${getJobDisplayTitle(job)}`
+                                      : `停止 ${getJobDisplayTitle(job)}`
+                                  }
+                                  onClick={() => cancelJob.requestCancel(cancelTarget)}
+                                >
+                                  {isRowCancelling ? '停止中…' : '停止'}
+                                </Button>
+                              ) : null}
                               {actions.map((action) => (
                                 <Link
                                   key={action.label}
@@ -604,6 +687,7 @@ export function JobsPage() {
           }
         }}
       />
+      <ConfirmDialog {...cancelJob.confirmDialogProps} />
     </div>
   );
 }

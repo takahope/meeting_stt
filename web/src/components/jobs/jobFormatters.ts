@@ -6,6 +6,7 @@ import {
   formatDuration,
   formatFileSize,
   isJobActive,
+  isSummaryActive,
   parseSrtBlocks,
   parseStageProgress,
   type SrtBlock,
@@ -19,6 +20,7 @@ export {
   formatDuration,
   formatFileSize,
   isJobActive,
+  isSummaryActive,
   parseSrtBlocks,
   parseStageProgress,
   type SrtBlock,
@@ -26,14 +28,6 @@ export {
 };
 
 export type JobOut = Schemas['JobOut'];
-
-export function isSummaryActive(summaryStatus?: string | null): boolean {
-  return (
-    summaryStatus === 'queued' ||
-    summaryStatus === 'running' ||
-    summaryStatus === 'cancelling'
-  );
-}
 
 export function isJobBusy(job: Pick<JobOut, 'job_status' | 'summary_status'>): boolean {
   return isJobActive(job.job_status) || isSummaryActive(job.summary_status);

@@ -16,15 +16,18 @@ import {
   getJobDisplayName,
   hasSupportedAudioExtension,
   isJobInProgress,
+  isSummaryActive,
   stripFileExtension,
 } from '../../components/oneclick/formatters';
 import { useAsrEngineOptions } from '../../components/settings/AsrEngineSelector';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { JOB_STATUS_META } from '../../components/ui/StatusBadge';
 import { useToast } from '../../context/ToastContext';
+import { useCancelJob, type CancelTarget } from '../../hooks/useCancelJob';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
 import { cloudEngineSpecs } from '../../lib/pipelineOptions';
 
@@ -58,10 +61,32 @@ function requestNotificationPermissionOnce(): void {
   }
 }
 
+function getRecentJobCancelTarget(job: Schemas['JobOut']): CancelTarget | null {
+  const title = getJobDisplayName(job);
+  if (isJobInProgress(job.job_status)) {
+    return {
+      jobId: job.job_id,
+      kind: 'job',
+      status: job.job_status,
+      title,
+    };
+  }
+  if (isSummaryActive(job.summary_status)) {
+    return {
+      jobId: job.job_id,
+      kind: 'summarize',
+      status: job.summary_status,
+      title: `${title}（會議總結）`,
+    };
+  }
+  return null;
+}
+
 export function OneClickHomePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
+  const cancelJob = useCancelJob();
   const fileInputId = useId();
   const domainSelectId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -150,7 +175,9 @@ export function OneClickHomePage() {
 
   useEffect(() => {
     const list = jobsQuery.data?.jobs ?? [];
-    setHasActiveJobs(list.some((j) => isJobInProgress(j.job_status)));
+    setHasActiveJobs(
+      list.some((j) => isJobInProgress(j.job_status) || isSummaryActive(j.summary_status)),
+    );
   }, [jobsQuery.data]);
 
   // Read audio duration client-side for newly queued files
@@ -588,12 +615,25 @@ export function OneClickHomePage() {
                 </thead>
                 <tbody className="divide-y divide-border text-ui-md">
                   {jobs.map((job) => {
-                    const statusBadge = JOB_STATUS_META[job.job_status] ?? {
-                      tone: 'neutral' as const,
-                      pulse: false,
-                    };
+                    const summaryActive =
+                      !isJobInProgress(job.job_status) && isSummaryActive(job.summary_status);
+                    const statusBadge = summaryActive
+                      ? job.summary_status === 'cancelling'
+                        ? { tone: 'warning' as const, pulse: true }
+                        : job.summary_status === 'running'
+                          ? { tone: 'primary' as const, pulse: true }
+                          : { tone: 'neutral' as const, pulse: false }
+                      : (JOB_STATUS_META[job.job_status] ?? {
+                          tone: 'neutral' as const,
+                          pulse: false,
+                        });
                     const statusLabel = formatJobListStatus(job);
                     const meetingPath = `/m/${encodeURIComponent(job.job_id)}`;
+                    const cancelTarget = getRecentJobCancelTarget(job);
+                    const isRowCancelling = cancelTarget
+                      ? cancelTarget.status === 'cancelling' ||
+                        cancelJob.isCancellingTarget(job.job_id, cancelTarget.kind)
+                      : false;
                     return (
                       <tr
                         key={job.job_id}
@@ -610,14 +650,34 @@ export function OneClickHomePage() {
                           </Link>
                         </td>
                         <td className="py-3 px-4">
-                          <Badge
-                            tone={statusBadge.tone}
-                            dot
-                            pulse={statusBadge.pulse}
-                            className="tabular-nums"
-                          >
-                            {statusLabel}
-                          </Badge>
+                          <div className="inline-flex items-center gap-2 flex-wrap">
+                            <Badge
+                              tone={statusBadge.tone}
+                              dot
+                              pulse={statusBadge.pulse}
+                              className="tabular-nums"
+                            >
+                              {statusLabel}
+                            </Badge>
+                            {cancelTarget ? (
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                disabled={isRowCancelling || cancelJob.isCancelling}
+                                aria-label={
+                                  isRowCancelling
+                                    ? `正在停止 ${getJobDisplayName(job)}`
+                                    : `停止 ${getJobDisplayName(job)}`
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelJob.requestCancel(cancelTarget);
+                                }}
+                              >
+                                {isRowCancelling ? '停止中…' : '停止'}
+                              </Button>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="py-3 px-4 font-mono text-ui-sm text-text-muted tabular-nums">
                           {formatDuration(job.audio_duration_sec)}
@@ -643,6 +703,7 @@ export function OneClickHomePage() {
           setDomainTouched(true);
         }}
       />
+      <ConfirmDialog {...cancelJob.confirmDialogProps} />
     </div>
   );
 }

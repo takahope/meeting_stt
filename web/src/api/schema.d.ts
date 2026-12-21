@@ -2671,6 +2671,11 @@ export interface components {
          * @description 任務佇列狀態。
          */
         QueueStatusOut: {
+            /**
+             * Cancelling
+             * @default 0
+             */
+            cancelling: number;
             /** Queued */
             queued: number;
             /** Running Job Id */

@@ -687,6 +687,124 @@ describe('Ticket 45 一鍵層前端', () => {
     const speakerSection = screen.getByRole('region', { name: '說話者命名' });
     expect(await within(speakerSection).findByLabelText('SPEAKER_00')).toBeInTheDocument();
   });
+
+  it('首頁近期會議列顯示 cancelling／cancelled 與補產總結中任務停止按鈕、確認對話框、409 刷新並於總結活躍期間持續輪詢', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    let mainCalls = 0;
+    let sumCalls = 0;
+    let listCalls = 0;
+    let sumState: 'running' | 'cancelling' | 'cancelled' = 'running';
+    let mainState: 'running' | 'llm_done' = 'running';
+
+    server.use(
+      http.get('/api/v1/jobs', () => {
+        listCalls += 1;
+        return HttpResponse.json(
+          makeJobListResponse([
+            makeJob({
+              job_id: 'oc-q',
+              title: '排隊錄音甲',
+              job_status: 'queued',
+              queue_position: 1,
+            }),
+            makeJob({
+              job_id: 'oc-run',
+              title: '處理錄音乙',
+              job_status: mainState,
+              stage: mainState === 'running' ? 'transcribing' : null,
+            }),
+            makeJob({
+              job_id: 'oc-cing',
+              title: '停止中錄音丙',
+              job_status: 'cancelling',
+            }),
+            makeJob({
+              job_id: 'oc-ced',
+              title: '已停止錄音丁',
+              job_status: 'cancelled',
+            }),
+            makeJob({
+              job_id: 'oc-sum',
+              title: '補產總結錄音戊',
+              job_status: 'llm_done',
+              summary_status: sumState,
+              available_files: ['srt', 'transcript'],
+            }),
+          ]),
+        );
+      }),
+      http.post('/api/v1/jobs/:jobId/cancel', ({ params }) => {
+        mainCalls += 1;
+        if (params.jobId === 'oc-run') {
+          mainState = 'llm_done';
+          return HttpResponse.json({ detail: '任務已完成' }, { status: 409 });
+        }
+        return HttpResponse.json(
+          { job_id: String(params.jobId), job_status: 'cancelled' } satisfies Schemas['CancelJobResponse'],
+          { status: 202 },
+        );
+      }),
+      http.post('/api/v1/jobs/:jobId/summarize/cancel', ({ params }) => {
+        sumCalls += 1;
+        sumState = 'cancelling';
+        return HttpResponse.json(
+          { job_id: String(params.jobId), summary_status: 'cancelling' } satisfies Schemas['CancelSummarizeResponse'],
+          { status: 202 },
+        );
+      }),
+    );
+
+    renderAppAt(['/']);
+
+    expect(await screen.findByText('排隊錄音甲')).toBeInTheDocument();
+    expect(screen.getByText('已停止')).toBeInTheDocument();
+    expect(screen.getByText('補產總結中')).toBeInTheDocument();
+
+    // 1. cancelling 任務顯示「停止中…」且停止按鈕禁用
+    const cingRow = screen.getByText('停止中錄音丙').closest('tr')!;
+    const cingStopBtn = within(cingRow).getByRole('button', { name: /停止/ });
+    expect(within(cingRow).getAllByText('停止中…').length).toBeGreaterThanOrEqual(2);
+    expect(cingStopBtn).toBeDisabled();
+    expect(cingStopBtn).toHaveTextContent('停止中…');
+
+    // 2. 已停止任務不顯示停止按鈕
+    const cedRow = screen.getByText('已停止錄音丁').closest('tr')!;
+    expect(within(cedRow).queryByRole('button', { name: /停止/ })).not.toBeInTheDocument();
+
+    // 3. 排隊任務直接送出 /cancel（不開確認框、不導頁）
+    const qRow = screen.getByText('排隊錄音甲').closest('tr')!;
+    await user.click(within(qRow).getByRole('button', { name: /停止/ }));
+    await waitFor(() => expect(mainCalls).toBe(1));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '上傳會議錄音' })).toBeInTheDocument();
+
+    // 4. 補產總結中任務點擊停止 → 確認 → 呼叫 /summarize/cancel → 轉為停止總結中… 且持續背景輪詢
+    const sumRow = screen.getByText('補產總結錄音戊').closest('tr')!;
+    await user.click(within(sumRow).getByRole('button', { name: /停止/ }));
+    const sumDialog = await screen.findByRole('dialog', { name: /停止/ });
+    await user.click(within(sumDialog).getByRole('button', { name: /確認停止/ }));
+    await waitFor(() => expect(sumCalls).toBe(1));
+
+    expect(await screen.findByText('停止總結中…')).toBeInTheDocument();
+    const callsWhileCancelling = listCalls;
+    sumState = 'cancelled';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(listCalls).toBeGreaterThan(callsWhileCancelling);
+
+    // 5. 執行中主任務點擊停止 → 確認 → 收到 409 自動刷新並提示
+    const callsBefore409 = listCalls;
+    const runRow = screen.getByText('處理錄音乙').closest('tr')!;
+    await user.click(within(runRow).getByRole('button', { name: /停止/ }));
+    const mainDialog = await screen.findByRole('dialog', { name: /停止/ });
+    await user.click(within(mainDialog).getByRole('button', { name: /確認停止/ }));
+    await waitFor(() => expect(mainCalls).toBe(2));
+    expect(await screen.findByText('任務已完成')).toBeInTheDocument();
+    await waitFor(() => expect(listCalls).toBeGreaterThan(callsBefore409));
+  });
 });
 
 describe('Ticket 49 一鍵結果頁單獨補產會議總結', () => {
