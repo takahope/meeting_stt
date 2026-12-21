@@ -562,3 +562,146 @@ class TestOpenAICompatProviderRetryAndCancel:
             if p.last_error:
                 assert secret not in p.last_error
 
+
+class TestCliProvidersCancel:
+    @pytest.mark.parametrize(
+        ("provider_cls", "module_path"),
+        [
+            ("AgyProvider", "pipeline.llm.providers.agy"),
+            ("ClaudeProvider", "pipeline.llm.providers.claude"),
+            ("CodexProvider", "pipeline.llm.providers.codex"),
+        ],
+    )
+    @pytest.mark.parametrize("ignore_sigterm", [False, True])
+    def test_cli_provider_cancel_terminates_real_subprocess_under_two_seconds(
+        self, tmp_path, monkeypatch, provider_cls: str, module_path: str, ignore_sigterm: bool
+    ):
+        import importlib
+        import subprocess
+        import sys
+
+        mod = importlib.import_module(module_path)
+        provider = getattr(mod, provider_cls)()
+
+        ready_flag = tmp_path / "ready.txt"
+        spawned: list[subprocess.Popen] = []
+        orig_popen = subprocess.Popen
+
+        child_code = (
+            "import pathlib, signal, sys, time\n"
+            + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignore_sigterm else "")
+            + "pathlib.Path(sys.argv[1]).write_text('1', encoding='utf-8')\n"
+            "time.sleep(30)\n"
+        )
+
+        def _spawn_real_sleep(cmd, **kwargs):
+            assert kwargs.get("stdin") == subprocess.DEVNULL
+            proc = orig_popen([sys.executable, "-c", child_code, str(ready_flag)], **kwargs)
+            spawned.append(proc)
+            return proc
+
+        monkeypatch.setattr(mod.subprocess, "Popen", _spawn_real_sleep)
+
+        token = CancelToken()
+        cancel_started_at: list[float] = []
+
+        def _cancel_once_running():
+            deadline = time.monotonic() + 5.0
+            while not ready_flag.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert ready_flag.exists(), "子程序未及時啟動"
+            cancel_started_at.append(time.monotonic())
+            token.cancel()
+
+        threading.Thread(target=_cancel_once_running, daemon=True).start()
+
+        with pytest.raises(CancelledError):
+            provider.complete("sys", "hello", cancel_token=token)
+
+        elapsed_after_cancel = time.monotonic() - cancel_started_at[0]
+        assert elapsed_after_cancel < 2.0
+        assert len(spawned) == 1
+        assert spawned[0].poll() is not None
+
+    @pytest.mark.parametrize(
+        ("provider_cls", "module_path"),
+        [
+            ("AgyProvider", "pipeline.llm.providers.agy"),
+            ("ClaudeProvider", "pipeline.llm.providers.claude"),
+            ("CodexProvider", "pipeline.llm.providers.codex"),
+        ],
+    )
+    def test_cli_provider_pre_cancelled_does_not_spawn_subprocess(
+        self, monkeypatch, provider_cls: str, module_path: str
+    ):
+        import importlib
+
+        mod = importlib.import_module(module_path)
+        provider = getattr(mod, provider_cls)()
+
+        called = False
+
+        def _unexpected_popen(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("不應啟動子程序")
+
+        monkeypatch.setattr(mod.subprocess, "Popen", _unexpected_popen)
+
+        token = CancelToken()
+        token.cancel()
+        with pytest.raises(CancelledError):
+            provider.complete("sys", "hello", cancel_token=token)
+        assert called is False
+
+    @pytest.mark.parametrize(
+        ("provider_cls", "module_path"),
+        [
+            ("AgyProvider", "pipeline.llm.providers.agy"),
+            ("ClaudeProvider", "pipeline.llm.providers.claude"),
+            ("CodexProvider", "pipeline.llm.providers.codex"),
+        ],
+    )
+    def test_cli_provider_does_not_auto_retry_and_reports_single_attempt(
+        self, monkeypatch, provider_cls: str, module_path: str
+    ):
+        import importlib
+
+        mod = importlib.import_module(module_path)
+        provider = getattr(mod, provider_cls)()
+
+        calls = 0
+
+        class _FailProc:
+            returncode = 1
+
+            def poll(self):
+                return 1
+
+            def communicate(self, timeout=None):
+                return "", "cli error"
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 1
+
+        def _popen(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return _FailProc()
+
+        monkeypatch.setattr(mod.subprocess, "Popen", _popen)
+
+        progress: list[AttemptProgress] = []
+        with pytest.raises(ProviderError) as exc_info:
+            provider.complete("sys", "hello", on_attempt=progress.append)
+
+        assert calls == 1
+        assert exc_info.value.attempts == 1
+        assert progress == [AttemptProgress(attempt=1, max_attempts=1, retry_in_sec=None)]
+
