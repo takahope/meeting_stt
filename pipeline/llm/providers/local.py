@@ -5,11 +5,13 @@ import socket
 import subprocess
 import time
 import urllib.request
-from typing import Literal
+from typing import Callable, Literal
 
+from pipeline.cancellation import CancelledError, CancelToken
 from pipeline.llm.base import ProviderError
 from pipeline.llm.llama_server_manager import build_llama_request_body, build_llama_server_args
 from pipeline.llm.providers.openai_compat import OpenAICompatProvider
+from pipeline.llm.retry import AttemptProgress
 
 
 def _find_free_port() -> int:
@@ -88,8 +90,11 @@ class LocalProvider:
     def __exit__(self, *_) -> None:
         self._stop()
 
-    def _start(self) -> None:
+    def _start(self, cancel_token: CancelToken | None = None) -> None:
         """啟動 llama-server 並等待 /health。"""
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+
         port = _find_free_port()
         cmd = ["llama-server", "-m", self._model_path, "--port", str(port), "--jinja"]
         cmd.extend(build_llama_server_args(self._context_size, self._extra_args))
@@ -111,16 +116,29 @@ class LocalProvider:
 
         health_url = f"http://127.0.0.1:{port}/health"
         deadline = time.monotonic() + self._HEALTH_TIMEOUT_SEC
-        while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(health_url, timeout=1):
-                    return  # server 就緒
-            except Exception:
-                if self._proc.poll() is not None:
-                    raise ProviderError(
-                        f"llama-server 意外結束（路徑：{self._model_path}）"
-                    )
-                time.sleep(0.5)
+        try:
+            while time.monotonic() < deadline:
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
+                try:
+                    with urllib.request.urlopen(health_url, timeout=1):
+                        if cancel_token is not None:
+                            cancel_token.raise_if_cancelled()
+                        return  # server 就緒
+                except CancelledError:
+                    raise
+                except Exception:
+                    if self._proc.poll() is not None:
+                        raise ProviderError(
+                            f"llama-server 意外結束（路徑：{self._model_path}）"
+                        )
+                    if cancel_token is not None:
+                        cancel_token.sleep(0.5)
+                    else:
+                        time.sleep(0.5)
+        except CancelledError:
+            self._stop()
+            raise
         self._stop()
         raise ProviderError(
             f"llama-server 未能在 {self._HEALTH_TIMEOUT_SEC} 秒內就緒"
@@ -145,9 +163,20 @@ class LocalProvider:
         system: str,
         user: str,
         json_schema: dict | None = None,
+        *,
+        cancel_token: CancelToken | None = None,
+        on_attempt: Callable[[AttemptProgress], None] | None = None,
     ) -> str:
         """呼叫本機 llama-server；尚未啟動則懶啟動。"""
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         if self._delegate is None:
-            self._start()
+            self._start(cancel_token=cancel_token)
             atexit.register(self._stop)
-        return self._delegate.complete(system, user, json_schema)
+        return self._delegate.complete(
+            system,
+            user,
+            json_schema,
+            cancel_token=cancel_token,
+            on_attempt=on_attempt,
+        )

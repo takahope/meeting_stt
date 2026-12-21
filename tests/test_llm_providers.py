@@ -14,6 +14,18 @@ from pipeline.llm.providers.codex import CodexProvider
 from pipeline.llm.providers.openai_compat import OpenAICompatProvider
 
 
+def _make_popen_mock(*, returncode: int = 0, stdout: str = "", stderr: str = "", communicate_side_effect=None):
+    """建立模擬 subprocess.Popen 回傳值的假 Popen 物件。"""
+    proc = MagicMock()
+    proc.returncode = returncode
+    proc.poll.return_value = returncode
+    if communicate_side_effect is not None:
+        proc.communicate.side_effect = communicate_side_effect
+    else:
+        proc.communicate.return_value = (stdout, stderr)
+    return proc
+
+
 # ── AgyProvider ──────────────────────────────────────────────────────────────
 
 class TestAgyProvider:
@@ -30,61 +42,65 @@ class TestAgyProvider:
         assert AgyProvider().max_prompt_bytes == 100_000
 
     def test_complete_calls_agy_with_timeout_and_no_mode_flag(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="結果", stderr="")
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            proc = _make_popen_mock(returncode=0, stdout="結果", stderr="")
+            mock_popen.return_value = proc
             result = AgyProvider().complete(system="", user="提示詞內容")
         assert result == "結果"
-        cmd = mock_run.call_args.args[0]
+        cmd = mock_popen.call_args.args[0]
         assert cmd[:2] == ["agy", "-p"]
         assert "提示詞內容" in cmd[2]
         assert "--print-timeout" in cmd
         assert "--mode" not in cmd
-        assert mock_run.call_args.kwargs.get("stdin") == subprocess.DEVNULL
+        assert mock_popen.call_args.kwargs.get("stdin") == subprocess.DEVNULL
+        assert proc.communicate.call_args.kwargs.get("timeout") == 330
 
     def test_complete_includes_model_when_set(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="結果", stderr="")
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=0, stdout="結果", stderr="")
             AgyProvider(model="Claude 3.7").complete(system="", user="提示詞")
-        cmd = mock_run.call_args.args[0]
+        cmd = mock_popen.call_args.args[0]
         assert cmd[-2:] == ["--model", "Claude 3.7"]
 
     def test_complete_merges_system_and_user(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="結果", stderr="")
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=0, stdout="結果", stderr="")
             AgyProvider().complete(system="系統指示", user="使用者訊息")
-        prompt = mock_run.call_args.args[0][2]
+        prompt = mock_popen.call_args.args[0][2]
         assert "系統指示" in prompt
         assert "使用者訊息" in prompt
 
     def test_complete_raises_on_nonzero_exit(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="未登入")
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=1, stdout="", stderr="未登入")
             with pytest.raises(ProviderError, match="結束碼"):
                 AgyProvider().complete(system="", user="x")
 
     def test_complete_raises_on_empty_stdout(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="  \n", stderr="")
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=0, stdout="  \n", stderr="")
             with pytest.raises(ProviderError, match="沒有輸出"):
                 AgyProvider().complete(system="", user="x")
 
     def test_complete_raises_on_timeout(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.side_effect = subprocess.TimeoutExpired(cmd="agy", timeout=330)
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(
+                communicate_side_effect=subprocess.TimeoutExpired(cmd="agy", timeout=330)
+            )
             with pytest.raises(ProviderError, match="逾時"):
                 AgyProvider().complete(system="", user="x")
 
     def test_complete_raises_on_file_not_found(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
-            mock_run.side_effect = FileNotFoundError("agy")
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
+            mock_popen.side_effect = FileNotFoundError("agy")
             with pytest.raises(ProviderError, match="找不到"):
                 AgyProvider().complete(system="", user="x")
 
     def test_complete_raises_on_oversized_prompt(self):
-        with patch("pipeline.llm.providers.agy.subprocess.run") as mock_run:
+        with patch("pipeline.llm.providers.agy.subprocess.Popen") as mock_popen:
             with pytest.raises(ProviderError, match="過長"):
                 AgyProvider().complete(system="", user="字" * 35_000)  # 每字 3 bytes → >100_000
-        mock_run.assert_not_called()
+        mock_popen.assert_not_called()
 
 
 # ── ClaudeProvider ────────────────────────────────────────────────────────────
@@ -95,32 +111,32 @@ class TestClaudeProvider:
 
     def test_complete_parses_result_field(self):
         response_json = json.dumps({"result": "摘要內容", "session_id": "abc"})
-        with patch("pipeline.llm.providers.claude.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout=response_json, stderr="")
+        with patch("pipeline.llm.providers.claude.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=0, stdout=response_json, stderr="")
             result = ClaudeProvider().complete(system="", user="提示詞")
         assert result == "摘要內容"
-        cmd = mock_run.call_args.args[0]
+        cmd = mock_popen.call_args.args[0]
         assert cmd[:2] == ["claude", "-p"]
         assert "--output-format" in cmd
         assert "json" in cmd
 
     def test_complete_raises_on_nonzero_exit(self):
-        with patch("pipeline.llm.providers.claude.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="err")
+        with patch("pipeline.llm.providers.claude.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=1, stdout="", stderr="err")
             with pytest.raises(ProviderError):
                 ClaudeProvider().complete(system="", user="x")
 
     def test_complete_raises_on_missing_result_field(self):
-        with patch("pipeline.llm.providers.claude.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
+        with patch("pipeline.llm.providers.claude.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(
                 returncode=0, stdout=json.dumps({"output": "x"}), stderr=""
             )
             with pytest.raises(ProviderError, match="格式異常"):
                 ClaudeProvider().complete(system="", user="x")
 
     def test_complete_raises_on_file_not_found(self):
-        with patch("pipeline.llm.providers.claude.subprocess.run") as mock_run:
-            mock_run.side_effect = FileNotFoundError()
+        with patch("pipeline.llm.providers.claude.subprocess.Popen") as mock_popen:
+            mock_popen.side_effect = FileNotFoundError()
             with pytest.raises(ProviderError, match="找不到"):
                 ClaudeProvider().complete(system="", user="x")
 
@@ -132,31 +148,57 @@ class TestCodexProvider:
         assert CodexProvider().locality == "cloud"
 
     def test_complete_reads_stdout(self):
-        with patch("pipeline.llm.providers.codex.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="最終訊息", stderr="")
+        with patch("pipeline.llm.providers.codex.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=0, stdout="最終訊息", stderr="")
             result = CodexProvider().complete(system="", user="問題")
         assert result == "最終訊息"
-        cmd = mock_run.call_args.args[0]
+        cmd = mock_popen.call_args.args[0]
         assert cmd[0] == "codex"
         assert "exec" in cmd
 
     def test_complete_raises_on_nonzero_exit(self):
-        with patch("pipeline.llm.providers.codex.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
+        with patch("pipeline.llm.providers.codex.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=1, stdout="", stderr="")
             with pytest.raises(ProviderError):
                 CodexProvider().complete(system="", user="x")
 
     def test_complete_raises_on_empty_stdout(self):
-        with patch("pipeline.llm.providers.codex.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("pipeline.llm.providers.codex.subprocess.Popen") as mock_popen:
+            mock_popen.return_value = _make_popen_mock(returncode=0, stdout="", stderr="")
             with pytest.raises(ProviderError, match="沒有輸出"):
                 CodexProvider().complete(system="", user="x")
 
     def test_complete_raises_on_file_not_found(self):
-        with patch("pipeline.llm.providers.codex.subprocess.run") as mock_run:
-            mock_run.side_effect = FileNotFoundError()
+        with patch("pipeline.llm.providers.codex.subprocess.Popen") as mock_popen:
+            mock_popen.side_effect = FileNotFoundError()
             with pytest.raises(ProviderError, match="找不到"):
                 CodexProvider().complete(system="", user="x")
+
+    @pytest.mark.parametrize(
+        ("provider_cls", "popen_target"),
+        [
+            (AgyProvider, "pipeline.llm.providers.agy.subprocess.Popen"),
+            (ClaudeProvider, "pipeline.llm.providers.claude.subprocess.Popen"),
+            (CodexProvider, "pipeline.llm.providers.codex.subprocess.Popen"),
+        ],
+    )
+    def test_cli_providers_cancel_terminates_proc_and_raises(self, provider_cls, popen_target):
+        from pipeline.cancellation import CancelledError, CancelToken
+
+        token = CancelToken()
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.returncode = -15
+
+        def _communicate(timeout=None):
+            token.cancel()
+            return "", ""
+
+        proc.communicate.side_effect = _communicate
+        with patch(popen_target, return_value=proc):
+            with pytest.raises(CancelledError):
+                provider_cls().complete(system="", user="x", cancel_token=token)
+        proc.terminate.assert_called_once()
 
 
 # ── OpenAICompatProvider ──────────────────────────────────────────────────────

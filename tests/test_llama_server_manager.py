@@ -711,3 +711,180 @@ def test_resident_provider_starts_with_ctx_size_and_updates_sampling_without_res
     finally:
         mgr.shutdown_all()
         server.shutdown()
+
+
+def test_ensure_ready_cancel_stops_waiting_without_stopping_shared_server(monkeypatch):
+    """ensure_ready 等待就緒期間被取消，只停止當前等待並拋 CancelledError，絕不關閉共用程序。"""
+    import pipeline.llm.llama_server_manager as mgr_mod
+    from pipeline.cancellation import CancelledError, CancelToken
+    from pipeline.llm.llama_server_manager import _ServerInstance
+
+    health_ready = threading.Event()
+    health_requested = threading.Event()
+
+    class _GatedHealthHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            health_requested.set()
+            health_ready.wait(timeout=5.0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status": "ok"}')
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _GatedHealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(mgr_mod, "_find_free_port", lambda: server.server_address[1])
+
+    procs: list[FakeProc] = []
+
+    def _popen(cmd, **kw):
+        p = FakeProc()
+        procs.append(p)
+        return p
+
+    inst = _ServerInstance(
+        model_path="/fake/model.gguf",
+        idle_timeout_sec=600,
+        clock=time.monotonic,
+        popen_factory=_popen,
+        llama_server_cmd="llama-server",
+        extra_args=[],
+    )
+    token = CancelToken()
+    try:
+        def _cancel_when_loading():
+            health_requested.wait(timeout=2.0)
+            time.sleep(0.05)
+            token.cancel()
+
+        threading.Thread(target=_cancel_when_loading, daemon=True).start()
+        t0 = time.monotonic()
+        with pytest.raises(CancelledError):
+            inst.ensure_ready(cancel_token=token)
+        assert time.monotonic() - t0 < 1.0
+
+        # 共用程序仍在啟動中，絕不能被停止
+        assert len(procs) == 1
+        assert procs[0].poll() is None
+
+        # 放行健康檢查後，另一位呼叫者可直接復用同一個常駐程序
+        health_ready.set()
+        inst.ensure_ready()
+        assert inst.status().state == "ready"
+        assert len(procs) == 1
+        assert procs[0].poll() is None
+    finally:
+        health_ready.set()
+        inst.stop()
+        server.shutdown()
+
+
+def test_resident_provider_cancel_aborts_single_request_without_stopping_shared_server(monkeypatch):
+    """ResidentLlamaProvider 單次請求被取消時於 2 秒內中止 HTTP socket，且不關閉共用常駐程序。"""
+    import http.server
+    import pipeline.llm.llama_server_manager as mgr_mod
+    from pipeline.cancellation import CancelledError, CancelToken
+    from pipeline.llm.llama_server_manager import LlamaServerManager, ResidentLlamaProvider
+
+    first_entered = threading.Event()
+    first_release = threading.Event()
+    call_count = 0
+
+    class _Handler(_HealthHandler):
+        def do_POST(self):
+            nonlocal call_count
+            call_count += 1
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            if call_count == 1:
+                first_entered.set()
+                first_release.wait(timeout=10.0)
+                return
+            body = json.dumps({"choices": [{"message": {"content": "ok-after-cancel"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(mgr_mod, "_find_free_port", lambda: server.server_address[1])
+
+    procs: list[FakeProc] = []
+
+    def _popen(cmd, **kw):
+        p = FakeProc()
+        procs.append(p)
+        return p
+
+    mgr = LlamaServerManager(popen_factory=_popen)
+    provider = ResidentLlamaProvider(model_path="/fake/shared.gguf", thinking=False, manager=mgr)
+    token = CancelToken()
+    try:
+        def _trigger_cancel():
+            first_entered.wait(timeout=2.0)
+            time.sleep(0.05)
+            token.cancel()
+
+        threading.Thread(target=_trigger_cancel, daemon=True).start()
+        t0 = time.monotonic()
+        with pytest.raises(CancelledError):
+            provider.complete("sys", "u1", cancel_token=token)
+        assert time.monotonic() - t0 < 1.5
+
+        # 共用程序必須維持存活並恢復為 idle（inflight 歸零）
+        assert len(procs) == 1
+        assert procs[0].poll() is None
+        assert mgr.status("/fake/shared.gguf").state == "idle"
+
+        # 同一常駐程序可立即服務下一筆請求
+        assert provider.complete("sys", "u2") == "ok-after-cancel"
+        assert len(procs) == 1
+        assert call_count == 2
+    finally:
+        first_release.set()
+        mgr.shutdown_all()
+        server.shutdown()
+        server.server_close()
+
+
+def test_resident_provider_skips_cloud_timeout_and_retry(monkeypatch):
+    """ResidentLlamaProvider 的 locality=local，不套用雲端重試也不限 60/180 秒逾時。"""
+    import http.server
+    import pipeline.llm.llama_server_manager as mgr_mod
+    from pipeline.llm.base import ProviderError
+    from pipeline.llm.llama_server_manager import LlamaServerManager, ResidentLlamaProvider
+    from pipeline.llm.retry import AttemptProgress
+
+    calls = 0
+
+    class _Err503Handler(_HealthHandler):
+        def do_POST(self):
+            nonlocal calls
+            calls += 1
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Err503Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(mgr_mod, "_find_free_port", lambda: server.server_address[1])
+
+    mgr = LlamaServerManager(popen_factory=lambda *a, **kw: FakeProc())
+    provider = ResidentLlamaProvider(model_path="/fake/local.gguf", thinking=False, manager=mgr)
+    progress: list[AttemptProgress] = []
+    try:
+        with pytest.raises(ProviderError, match="503"):
+            provider.complete("sys", "u", on_attempt=progress.append)
+        assert calls == 1
+        assert progress == [AttemptProgress(attempt=1, max_attempts=1, retry_in_sec=None)]
+    finally:
+        mgr.shutdown_all()
+        server.shutdown()
+        server.server_close()

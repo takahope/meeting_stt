@@ -6,10 +6,15 @@ agy 1.4.2 實測確認的怪癖（docs/notes/2026-10-19-agy-findings.md）：
 - 空白 stdout + 結束碼 0 視為失敗（headless 模式拒絕工具權限）
 - --mode plan 產出計畫檔而非摘要，不使用
 """
-import subprocess
-from typing import Literal
+from __future__ import annotations
 
+import subprocess
+from typing import Callable, Literal
+
+from pipeline.cancellation import CancelToken
 from pipeline.llm.base import ProviderError
+from pipeline.llm.providers._cli import run_cli_subprocess
+from pipeline.llm.retry import AttemptProgress
 
 AGY_PRINT_TIMEOUT = "5m"
 AGY_PRINT_TIMEOUT_SEC = 300
@@ -31,8 +36,14 @@ class AgyProvider:
         system: str,
         user: str,
         json_schema: dict | None = None,
+        *,
+        cancel_token: CancelToken | None = None,
+        on_attempt: Callable[[AttemptProgress], None] | None = None,
     ) -> str:
         """以 agy -p 呼叫，回傳 stdout。失敗時拋出 ProviderError。"""
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+
         # agy 不支援 system/user 分離；合併為單一提示詞
         prompt = (system.strip() + "\n\n" + user) if system.strip() else user
         prompt_bytes = len(prompt.encode("utf-8"))
@@ -46,33 +57,18 @@ class AgyProvider:
         if self._model:
             cmd += ["--model", self._model]
 
-        try:
-            result = subprocess.run(
-                cmd,
-                stdin=subprocess.DEVNULL,  # agy 會嘗試讀 stdin；關掉以免被拒絕或卡住
-                capture_output=True,
-                text=True,
-                timeout=AGY_PRINT_TIMEOUT_SEC + _SUBPROCESS_GRACE_SEC,
-            )
-        except FileNotFoundError:
-            raise ProviderError(
-                "找不到 agy 執行檔，請確認 Antigravity CLI 已安裝並在 PATH 中"
-            )
-        except subprocess.TimeoutExpired:
-            raise ProviderError("agy 執行逾時")
-        except OSError as exc:
-            raise ProviderError(f"無法啟動 agy：{exc}")
-
-        if result.returncode != 0:
-            raise ProviderError(
-                f"agy 結束碼 {result.returncode}（可能未登入或模型名稱無效）："
-                f"{(result.stderr or '').strip()}"
-            )
-
-        output = (result.stdout or "").strip()
-        if not output:
-            detail = (result.stderr or "").strip()
-            raise ProviderError(
-                "agy 沒有輸出任何內容" + (f"：{detail}" if detail else "")
-            )
-        return output
+        return run_cli_subprocess(
+            cmd,
+            cli_label="agy",
+            not_found_message="找不到 agy 執行檔，請確認 Antigravity CLI 已安裝並在 PATH 中",
+            popen_fn=subprocess.Popen,
+            timeout_sec=AGY_PRINT_TIMEOUT_SEC + _SUBPROCESS_GRACE_SEC,
+            nonzero_message=lambda code, err: (
+                f"agy 結束碼 {code}（可能未登入或模型名稱無效）：{err}"
+            ),
+            empty_output_message=lambda err: (
+                "agy 沒有輸出任何內容" + (f"：{err}" if err else "")
+            ),
+            cancel_token=cancel_token,
+            on_attempt=on_attempt,
+        )
