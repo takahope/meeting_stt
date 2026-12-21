@@ -18,10 +18,20 @@
 
 from __future__ import annotations
 
+import inspect
+import json
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
+from pipeline.cancellation import terminate_process
 from pipeline.models import SpeakerTurn
+
+if TYPE_CHECKING:
+    from pipeline.cancellation import CancelToken
 
 
 NEMOTRON3_MODEL_ID = "nvidia/Nemotron-3-Diarization"
@@ -79,9 +89,18 @@ class _Nemotron3Backend:
         self,
         wav_path: Path,
         num_speakers: int | None = None,
+        cancel_token: CancelToken | None = None,
     ) -> list[SpeakerTurn]:
-        """執行 Nemotron-3 說話者辨識（Mac：MPS；非 Mac：委派至 CUDA 實作）。"""
+        """執行 Nemotron-3 說話者辨識（Mac 帶取消權杖時走子程序；非 Mac：委派至 CUDA 實作）。"""
         if _is_mac():
+            if cancel_token is not None:
+                turns, _ = _run_mac_diarization_subprocess(
+                    self.name,
+                    wav_path,
+                    num_speakers=num_speakers,
+                    cancel_token=cancel_token,
+                )
+                return turns
             return _nemotron3_mac_diarize(wav_path, num_speakers)
         else:
             return _Nemotron3CudaBackend().diarize(wav_path, num_speakers)
@@ -90,9 +109,10 @@ class _Nemotron3Backend:
         self,
         wav_path: Path,
         num_speakers: int | None = None,
+        cancel_token: CancelToken | None = None,
     ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
         """Nemotron-3 不產出原生聲紋向量，回傳 ``(turns, {})``。"""
-        return self.diarize(wav_path, num_speakers=num_speakers), {}
+        return self.diarize(wav_path, num_speakers=num_speakers, cancel_token=cancel_token), {}
 
 
 def _nemotron3_mac_diarize(
@@ -189,18 +209,29 @@ class _PyannoteCommunity1Backend:
         self,
         wav_path: Path,
         num_speakers: int | None = None,
+        cancel_token: CancelToken | None = None,
     ) -> list[SpeakerTurn]:
         """執行 pyannote speaker-diarization-community-1（Mac：MPS；非 Mac：CUDA）。"""
-        turns, _ = self.diarize_with_embeddings(wav_path, num_speakers=num_speakers)
+        turns, _ = self.diarize_with_embeddings(
+            wav_path, num_speakers=num_speakers, cancel_token=cancel_token
+        )
         return turns
 
     def diarize_with_embeddings(
         self,
         wav_path: Path,
         num_speakers: int | None = None,
+        cancel_token: CancelToken | None = None,
     ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
         """執行 pyannote 4.x 說話者辨識並同時回傳依標籤對應的 L2 正規化原生向量。"""
         if _is_mac():
+            if cancel_token is not None:
+                return _run_mac_diarization_subprocess(
+                    self.name,
+                    wav_path,
+                    num_speakers=num_speakers,
+                    cancel_token=cancel_token,
+                )
             return _pyannote_community1_mac_diarize(wav_path, num_speakers)
         else:
             return _PyannoteCommunity1CudaBackend().diarize_with_embeddings(
@@ -526,13 +557,116 @@ def list_backends() -> list[str]:
     return list(_REGISTRY)
 
 
+def _run_mac_diarization_subprocess(
+    backend_name: str,
+    wav_path: Path,
+    *,
+    num_speakers: int | None = None,
+    cancel_token: CancelToken | None = None,
+) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
+    """於獨立子程序執行 Mac 本機說話者辨識，僅以暫存 JSON 傳遞非敏感輸入與結果。"""
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled()
+
+    with tempfile.TemporaryDirectory(prefix="diarize_") as tmpdir:
+        tmp = Path(tmpdir)
+        task_json = tmp / "task.json"
+        out_path = tmp / "result.json"
+        err_log = tmp / "stderr.log"
+
+        # 絕不將 HF_TOKEN 或任何憑證寫入暫存檔；認證資訊僅透過子程序環境變數傳遞。
+        task_data = {
+            "backend": backend_name,
+            "wav_path": str(wav_path),
+            "num_speakers": num_speakers,
+            "out_path": str(out_path),
+        }
+        task_json.write_text(json.dumps(task_data, ensure_ascii=False), encoding="utf-8")
+
+        worker_script = Path(__file__).parent / "_diarization_worker.py"
+        proc: subprocess.Popen[Any] | None = None
+        unregister: Callable[[], None] | None = None
+        try:
+            with open(err_log, "wb") as err_f:
+                proc = subprocess.Popen(  # noqa: S603
+                    [sys.executable, str(worker_script), str(task_json)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_f,
+                    env=os.environ.copy(),
+                )
+            if cancel_token is not None:
+                proc_ref = proc
+                unregister = cancel_token.register_hook(
+                    lambda: terminate_process(proc_ref, grace_sec=1.5)
+                )
+            try:
+                proc.wait()
+            except BaseException:
+                terminate_process(proc, grace_sec=1.5)
+                raise
+            finally:
+                if unregister is not None:
+                    unregister()
+                    unregister = None
+        finally:
+            if unregister is not None:
+                unregister()
+            if proc is not None and proc.poll() is None:
+                terminate_process(proc, grace_sec=1.5)
+
+        if cancel_token is not None and cancel_token.is_cancelled:
+            cancel_token.raise_if_cancelled()
+
+        if out_path.is_file():
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            if payload.get("error"):
+                raise RuntimeError(str(payload["error"]))
+            if proc.returncode != 0:
+                raise RuntimeError(f"說話者辨識子程序失敗（exit {proc.returncode}）")
+            turns = [
+                SpeakerTurn(
+                    speaker=str(t["speaker"]),
+                    start=float(t["start"]),
+                    end=float(t["end"]),
+                )
+                for t in (payload.get("turns") or [])
+            ]
+            embeddings = {
+                str(k): [float(x) for x in v]
+                for k, v in (payload.get("embeddings") or {}).items()
+            }
+            return turns, embeddings
+
+        stderr_tail = err_log.read_text(encoding="utf-8", errors="replace")[-200:] if err_log.is_file() else ""
+        raise RuntimeError(f"說話者辨識子程序未產生結果（exit {proc.returncode}）：{stderr_tail}")
+
+
+def _accepts_cancel_token(fn: Any) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ) or "cancel_token" in sig.parameters
+
+
 def run_diarization_with_embeddings(
     backend: DiarizationBackend,
     wav_path: Path,
     num_speakers: int | None = None,
+    cancel_token: CancelToken | None = None,
 ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
     """統一執行說話者辨識，若後端支援則同時取回各標籤的 L2 正規化原生向量。"""
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled()
     fn = getattr(backend, "diarize_with_embeddings", None)
     if callable(fn):
-        return fn(wav_path, num_speakers=num_speakers)
-    return backend.diarize(wav_path, num_speakers=num_speakers), {}
+        kwargs: dict[str, Any] = {"num_speakers": num_speakers}
+        if cancel_token is not None and _accepts_cancel_token(fn):
+            kwargs["cancel_token"] = cancel_token
+        return fn(wav_path, **kwargs)
+    kwargs = {"num_speakers": num_speakers}
+    if cancel_token is not None and _accepts_cancel_token(backend.diarize):
+        kwargs["cancel_token"] = cancel_token
+    return backend.diarize(wav_path, **kwargs), {}

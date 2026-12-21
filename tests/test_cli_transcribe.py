@@ -128,3 +128,130 @@ def test_transcribe_recording_forwards_engine_languages(tmp_path, monkeypatch):
     )
     assert seen["language"] == "en"
     assert seen["engine_languages"] == {"breeze": "auto"}
+
+
+def test_cli_transcribe_passes_cancel_token_and_exits_130_on_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """meeting transcribe 傳入 CancelToken 至 run_transcription，取消時清理暫存提示詞並以 130 離開。"""
+    import pipeline.transcription as tr
+    from pipeline.cancellation import CancelledError, CancelToken
+    from pipeline.cli import main
+
+    prompt_tmp = tmp_path / "auto_prompts.json"
+    prompt_tmp.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tr, "compile_glossary_asr_prompts", lambda *a, **kw: prompt_tmp)
+
+    seen: dict = {}
+
+    def _fake(**kw):
+        seen.update(kw)
+        raise CancelledError("使用者已手動停止處理")
+
+    monkeypatch.setattr(tr, "run_transcription", _fake)
+    out_dir = tmp_path / "out"
+    code = main([
+        "transcribe",
+        str(_wav(tmp_path / "a.wav")),
+        "--output-dir",
+        str(out_dir),
+        "--no-correction",
+        "--no-summary",
+    ])
+    assert code == 130
+    assert isinstance(seen.get("cancel_token"), CancelToken)
+    assert seen["cancel_token"].is_cancelled is True
+    assert not prompt_tmp.exists()
+
+
+def test_cli_transcribe_real_subprocess_sigint_terminates_worker_and_exits_130(
+    tmp_path: Path,
+) -> None:
+    """真實子程序執行 meeting transcribe 並收到 SIGINT，應終止底層子程序、清理暫存並以 130 離開。"""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    audio = _wav(tmp_path / "meeting.wav")
+    out_dir = tmp_path / "out"
+    tmp_dir = tmp_path / "tmp"
+    tmp_dir.mkdir()
+    pid_file = tmp_path / "child.pid"
+    ready_file = tmp_path / "ready.flag"
+
+    driver = tmp_path / "run_cli_driver.py"
+    driver.write_text(
+        f"""\
+import subprocess, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+tempfile.tempdir = {str(tmp_dir)!r}
+real_popen = subprocess.Popen
+
+def _fake_ffmpeg_popen(cmd, **kwargs):
+    proc = real_popen(
+        [sys.executable, "-c", "import os, time; Path = __import__('pathlib').Path; Path({str(pid_file)!r}).write_text(str(os.getpid())); Path({str(ready_file)!r}).write_text('1'); time.sleep(30)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return proc
+
+from pipeline.cli import main
+with patch("pipeline.audio.subprocess.Popen", side_effect=_fake_ffmpeg_popen):
+    rc = main([
+        "transcribe",
+        {str(audio)!r},
+        "--output-dir", {str(out_dir)!r},
+        "--engines", "cohere",
+        "--diarization", "none",
+        "--no-correction",
+        "--no-summary",
+    ])
+sys.exit(rc)
+""",
+        encoding="utf-8",
+    )
+
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
+
+    proc = subprocess.Popen(
+        [sys.executable, str(driver)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while not ready_file.exists():
+            if proc.poll() is not None:
+                out, err = proc.communicate()
+                raise AssertionError(f"CLI 子程序提早結束 rc={proc.returncode} err={err}")
+            assert time.monotonic() < deadline, "等待測試子程序啟動逾時"
+            time.sleep(0.02)
+
+        child_pid = int(pid_file.read_text(encoding="utf-8"))
+        t0 = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        rc = proc.wait(timeout=3.0)
+        elapsed = time.monotonic() - t0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    assert rc == 130
+    assert elapsed < 2.0
+    # 確認底層子程序已被終止（os.kill(pid, 0) 應拋 ProcessLookupError）
+    time.sleep(0.05)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+    assert list(tmp_dir.iterdir()) == []
+    assert not (out_dir / "meeting_raw_asr.json").exists()
+

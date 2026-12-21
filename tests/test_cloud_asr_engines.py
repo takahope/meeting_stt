@@ -345,3 +345,120 @@ def test_transcription_records_cloud_profile_and_locality(tmp_path: Path) -> Non
     assert info.model == "test-model"
     assert info.locality == "cloud"
     assert info.seconds >= 0
+
+
+def test_gemini_transcribe_cancels_during_polling_and_between_segments(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from pipeline.cancellation import CancelledError, CancelToken
+
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"wav")
+    uploaded = SimpleNamespace(
+        name="files/cancel-me", uri="https://files.test/cancel", mime_type="audio/wav"
+    )
+    files = MagicMock()
+    files.upload.return_value = uploaded
+    interactions = MagicMock()
+    interactions.create.return_value = SimpleNamespace(status="in_progress", id="int-1")
+    interactions.get.return_value = SimpleNamespace(status="in_progress", id="int-1")
+
+    client = SimpleNamespace(files=files, interactions=interactions)
+    engine = GeminiTranscribeEngine(
+        _profile("gemini-transcribe", timeout_sec=30.0), client=client
+    )
+
+    token = CancelToken()
+    timer = threading.Timer(0.05, token.cancel)
+    timer.start()
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(CancelledError):
+            engine.transcribe_whole_audio(
+                audio, _segments(tmp_path), None, "zh", cancel_token=token
+            )
+    finally:
+        timer.cancel()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.0
+    files.delete.assert_called_once_with(name="files/cancel-me")
+
+    # 逐段呼叫間取消：第 1 段後取消，第 2 段不應送出且直接拋 CancelledError
+    segs = _segments(tmp_path)
+    for seg in segs:
+        Path(seg.wav_path).write_bytes(b"wav")
+    token2 = CancelToken()
+    upload_calls = 0
+
+    def _upload_and_cancel(file: str):
+        nonlocal upload_calls
+        upload_calls += 1
+        token2.cancel()
+        return uploaded
+
+    files2 = MagicMock()
+    files2.upload.side_effect = _upload_and_cancel
+    interactions2 = MagicMock()
+    interactions2.create.return_value = SimpleNamespace(status="completed", output_text="第一段", steps=[])
+    engine2 = GeminiTranscribeEngine(_profile("gemini-transcribe"), client=SimpleNamespace(files=files2, interactions=interactions2))
+    with pytest.raises(CancelledError):
+        engine2.transcribe(segs, None, "zh", cancel_token=token2)
+    assert upload_calls == 1
+
+
+def test_openai_audio_compat_cancels_between_segments_and_chunks(tmp_path: Path) -> None:
+    from pipeline.cancellation import CancelledError, CancelToken
+
+    segs = _segments(tmp_path)
+    for seg in segs:
+        Path(seg.wav_path).write_bytes(b"audio")
+
+    token = CancelToken()
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        token.cancel()
+        return httpx.Response(200, json={"text": "first"})
+
+    engine = OpenAiAudioCompatEngine(_profile(), transport=httpx.MockTransport(handler))
+    with pytest.raises(CancelledError):
+        engine.transcribe(segs, None, "en", cancel_token=token)
+    assert calls == 1
+
+    # 整場切分塊上傳期間取消：第 1 塊後立即中止
+    audio = tmp_path / "large.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 1600)
+
+    token2 = CancelToken()
+    chunk_calls = 0
+
+    def chunk_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal chunk_calls
+        chunk_calls += 1
+        token2.cancel()
+        return httpx.Response(
+            200,
+            json={"text": "x", "words": [{"word": "x", "start": 0.005, "end": 0.01}]},
+        )
+
+    engine2 = OpenAiAudioCompatEngine(
+        _profile(max_upload_mb=0.001),
+        transport=httpx.MockTransport(chunk_handler),
+    )
+    with pytest.raises(CancelledError):
+        engine2.transcribe_whole_audio(
+            audio,
+            [SegmentAudio(1, 0.0, 0.02, "S", str(audio))],
+            None,
+            "en",
+            cancel_token=token2,
+        )
+    assert chunk_calls == 1
+
