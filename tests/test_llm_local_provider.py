@@ -140,3 +140,101 @@ def test_local_provider_passes_ctx_size_and_sampling_params(monkeypatch):
     assert captured_bodies[0]["min_p"] == 0.05
     assert captured_bodies[0]["max_tokens"] == 1024
     assert captured_bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_local_provider_cancel_during_health_polling_stops_under_two_seconds(monkeypatch):
+    """LocalProvider 冷啟動輪詢 /health 期間收到取消時，立即中止等待並清理單次子程序，且保留 900s 上限。"""
+    import time
+    from pipeline.cancellation import CancelledError, CancelToken
+
+    assert LocalProvider._HEALTH_TIMEOUT_SEC == 900
+
+    proc = FakeProc()
+    token = CancelToken()
+    poll_calls = 0
+
+    def _failing_urlopen(url, timeout=1):
+        nonlocal poll_calls
+        poll_calls += 1
+        token.cancel()
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(local_mod.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(local_mod.urllib.request, "urlopen", _failing_urlopen)
+    monkeypatch.setattr(local_mod, "_find_free_port", lambda: 18080)
+
+    p = LocalProvider("/m.gguf")
+    t0 = time.monotonic()
+    with pytest.raises(CancelledError):
+        p.complete("sys", "usr", cancel_token=token)
+    assert time.monotonic() - t0 < 1.0
+    assert poll_calls == 1
+    assert proc.terminated is True
+    assert p._proc is None
+    assert p._delegate is None
+
+
+def test_local_provider_cancel_aborts_active_request_and_skips_cloud_retry(monkeypatch):
+    """LocalProvider 透過 OpenAICompatProvider 透傳 cancel_token，於 2 秒內中止卡住請求，且不套用雲端重試。"""
+    import http.server
+    import threading
+    import time
+    from pipeline.cancellation import CancelledError, CancelToken
+    from pipeline.llm.retry import AttemptProgress
+
+    entered = threading.Event()
+    release = threading.Event()
+    post_calls = 0
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def do_POST(self):
+            nonlocal post_calls
+            post_calls += 1
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            if post_calls == 1:
+                entered.set()
+                release.wait(timeout=10.0)
+                return
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(local_mod.subprocess, "Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setattr(local_mod, "_find_free_port", lambda: srv.server_address[1])
+
+    token = CancelToken()
+    p = LocalProvider("/m.gguf")
+    try:
+        def _cancel_when_waiting():
+            entered.wait(timeout=2.0)
+            time.sleep(0.05)
+            token.cancel()
+
+        threading.Thread(target=_cancel_when_waiting, daemon=True).start()
+        t0 = time.monotonic()
+        with pytest.raises(CancelledError):
+            p.complete("sys", "u1", cancel_token=token)
+        assert time.monotonic() - t0 < 1.5
+
+        progress: list[AttemptProgress] = []
+        with pytest.raises(ProviderError, match="503"):
+            p.complete("sys", "u2", on_attempt=progress.append)
+        assert post_calls == 2
+        assert progress == [AttemptProgress(attempt=1, max_attempts=1, retry_in_sec=None)]
+    finally:
+        release.set()
+        p._stop()
+        srv.shutdown()
+        srv.server_close()
