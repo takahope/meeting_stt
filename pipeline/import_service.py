@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
-    pass
+    from pipeline.cancellation import CancelToken
+    from pipeline.llm.retry import AttemptProgress
 
 
 # ── 常數與共用失敗收斂 ────────────────────────────────────────────────────
@@ -174,6 +175,9 @@ def project_and_export_cues(
 def run_import_raw(
     request: ImportRawRequest,
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
+    cancel_token: "CancelToken | None" = None,
+    on_correction_attempt: "Callable[[AttemptProgress], None] | None" = None,
+    on_summary_attempt: "Callable[[AttemptProgress], None] | None" = None,
 ) -> ImportRawResult:
     """執行 import-raw 核心業務邏輯，回傳 ImportRawResult。
 
@@ -188,11 +192,16 @@ def run_import_raw(
     Raises:
         ImportRawError: 在建立輸出目錄前的驗證失敗（對應 exit 2）。
     """
+    from pipeline.cancellation import CancelledError
     from pipeline.outputs import allocate_output_set
     from pipeline.raw_asr import RawAsrValidationError, read_raw_asr
     from pipeline.speakers import parse_display_names, unknown_labels
 
     warnings: list[str] = []
+
+    def _check_cancel() -> None:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
 
     def _log(msg: str) -> None:
         if not request.json_output:
@@ -277,7 +286,9 @@ def run_import_raw(
         job_repo = None
 
     job_finalized = False
+    outputs = None
     try:
+        _check_cancel()
         # ── 規則式別名替換 ────────────────────────────────────────────────────
         rule_replaced_texts: dict[int, str] = {}
         if glossary_repo is not None and language == "zh":
@@ -326,7 +337,14 @@ def run_import_raw(
                     config=fusion_config,
                     created_by=request.created_by,
                     progress=progress,
+                    cancel_token=cancel_token,
+                    on_attempt=on_correction_attempt,
                 )
+                fusion_warnings = getattr(fusion_result, "warnings", None)
+                if isinstance(fusion_warnings, (list, tuple)):
+                    for w in fusion_warnings:
+                        warnings.append(w)
+                        _log(w)
                 fused_texts = fusion_result.fused_texts()
                 fused_seg_ids = set(fused_texts)
                 for seg in raw_asr.segments:
@@ -344,6 +362,8 @@ def run_import_raw(
                         segment_sources.append(
                             {"segment_id": seg.segment_id, "engine": None, "skipped": True}
                         )
+            except (CancelledError, KeyboardInterrupt):
+                raise
             except Exception as exc:
                 w = f"警告：LLM 融合校正失敗：{exc}，降級為規則式替換"
                 warnings.append(w)
@@ -385,6 +405,7 @@ def run_import_raw(
                     {"segment_id": seg.segment_id, "engine": source_engine_name, "skipped": False}
                 )
 
+        _check_cancel()
         total_segments = len(raw_asr.segments)
         segments_used = total_segments - segments_skipped
 
@@ -430,6 +451,7 @@ def run_import_raw(
                 _log(w)
 
         # ── 計時投影與字幕分塊 & 匯出 ─────────────────────────────────────────
+        _check_cancel()
         if not request.json_output:
             step = "2" if can_do_fusion else "1"
             total = "4" if can_do_fusion else "3"
@@ -475,6 +497,11 @@ def run_import_raw(
         if job_repo is not None:
             try:
                 job_repo.update_transcript_path(job_id, str(outputs.transcript.resolve()))
+                job_repo.update_llm_corrected_text(
+                    job_id,
+                    {str(k): v for k, v in fused_texts.items()},
+                    fusion_applied=fusion_result is not None,
+                )
             except Exception:
                 pass
 
@@ -490,16 +517,18 @@ def run_import_raw(
             _convert_to_docx(outputs.transcript, json_output=request.json_output, log_fn=_log, warnings=warnings)
             _convert_to_docx(outputs.ensemble_report, json_output=request.json_output, log_fn=_log, warnings=warnings)
 
+        _check_cancel()
+
         # ── 總結 ──────────────────────────────────────────────────────────────
-        from pipeline.summarizer import generate_meeting_summary
-        from pipeline.outputs import summary_path_for
+        import pipeline.summarizer as _summarizer_mod
+        from pipeline.summarizer import SummaryResult, run_meeting_summary
 
         summary_status: str
         summary_path_out: Path | None = None
 
         if request.no_summary:
             summary_status = "skipped"
-        elif request.privacy == "local-only" and request.effective_summary_llm is None:
+        elif request.privacy == "local-only" and not request.effective_summary_llm:
             w = "注意：--local-only 模式下未設定本機 Provider，跳過總結（已保留字幕與逐字稿）"
             warnings.append(w)
             _log(w)
@@ -511,6 +540,10 @@ def run_import_raw(
                 _log(f"[{last_step}/{total_steps}] 會議總結…")
             _report("summarizing")
             summary_path_out = outputs.summary
+            use_legacy_summary = (
+                _summarizer_mod.generate_meeting_summary
+                is not _summarizer_mod._DEFAULT_GENERATE_MEETING_SUMMARY
+            )
             if request.effective_summary_llm:
                 from pipeline.llm.registry import parse_provider
                 provider = parse_provider(
@@ -519,14 +552,39 @@ def run_import_raw(
                     profiles=request.profiles,
                     llama_manager=request.llama_manager,
                 )
-                ok = generate_meeting_summary(outputs.transcript, summary_path_out, provider=provider)
+                if use_legacy_summary:
+                    ok = _summarizer_mod.generate_meeting_summary(
+                        outputs.transcript, summary_path_out, provider=provider
+                    )
+                    summary_res = SummaryResult(ok=bool(ok))
+                else:
+                    summary_res = run_meeting_summary(
+                        outputs.transcript,
+                        summary_path_out,
+                        provider=provider,
+                        cancel_token=cancel_token,
+                        on_attempt=on_summary_attempt,
+                    )
             else:
-                ok = generate_meeting_summary(
-                    outputs.transcript,
-                    summary_path_out,
-                    agy_model=request.agy_model,
-                )
-            if ok:
+                if use_legacy_summary:
+                    ok = _summarizer_mod.generate_meeting_summary(
+                        outputs.transcript,
+                        summary_path_out,
+                        agy_model=request.agy_model,
+                    )
+                    summary_res = SummaryResult(ok=bool(ok))
+                else:
+                    summary_res = run_meeting_summary(
+                        outputs.transcript,
+                        summary_path_out,
+                        agy_model=request.agy_model,
+                        cancel_token=cancel_token,
+                        on_attempt=on_summary_attempt,
+                    )
+
+            if summary_res.cancelled:
+                raise CancelledError(summary_res.error or "使用者已手動停止處理")
+            if summary_res.ok:
                 summary_status = "ok"
                 if not request.json_output:
                     _log(f"已輸出 {summary_path_out}")
@@ -541,14 +599,21 @@ def run_import_raw(
             try:
                 final_status = "done" if summary_status in ("ok", "skipped") else "partial"
                 job_repo.update_job_status(job_id, final_status)
-                job_repo.update_llm_corrected_text(
-                    job_id,
-                    {str(k): v for k, v in fused_texts.items()},
-                    fusion_applied=fusion_result is not None,
-                )
             except Exception:
                 pass
         job_finalized = True
+    except (CancelledError, KeyboardInterrupt):
+        if cancel_token is not None:
+            cancel_token.cancel()
+        if outputs is not None:
+            outputs.summary.with_name(outputs.summary.name + ".tmp").unlink(missing_ok=True)
+        if not job_finalized and created_job and job_repo is not None:
+            try:
+                job_repo.update_job_status(job_id, "cancelled")
+            except Exception:
+                pass
+        job_finalized = True
+        raise
     except Exception as exc:
         if not job_finalized and created_job:
             mark_job_failed_quietly(job_repo, job_id, str(exc) or type(exc).__name__, warnings)

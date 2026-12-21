@@ -265,6 +265,7 @@ def run_cli_summary(
     provider: "Provider | None" = None,
     cancel_token: "CancelToken | None" = None,
     legacy_fn: Callable[..., bool] | None = None,
+    quiet: bool = False,
 ) -> SummaryResult:
     """CLI 共用總結執行器：輸出重試進度至 stderr，並相容既有 monkeypatch。"""
     if legacy_fn is not None:
@@ -275,6 +276,8 @@ def run_cli_summary(
         return SummaryResult(ok=bool(ok))
 
     def _on_attempt(progress: "AttemptProgress") -> None:
+        if quiet:
+            return
         msg = format_summary_attempt_progress(progress)
         if msg:
             print(msg, file=sys.stderr, flush=True)
