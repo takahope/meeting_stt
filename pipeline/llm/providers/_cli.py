@@ -1,6 +1,7 @@
 """CLI Provider 共用的可中止子程序執行輔助。"""
 from __future__ import annotations
 
+import shutil
 import subprocess
 from typing import Any, Callable
 
@@ -28,13 +29,19 @@ def run_cli_subprocess(
     if on_attempt is not None:
         on_attempt(AttemptProgress(attempt=1, max_attempts=1, retry_in_sec=None))
 
+    resolved_cmd = list(cmd)
+    if resolved_cmd:
+        resolved_cmd[0] = shutil.which(resolved_cmd[0]) or resolved_cmd[0]
+
     try:
         proc = popen_fn(
-            cmd,
+            resolved_cmd,
             stdin=subprocess.DEVNULL,  # 避免 CLI 嘗試讀取 stdin 而卡住或被拒絕
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except FileNotFoundError:
         raise ProviderError(not_found_message)

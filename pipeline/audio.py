@@ -42,6 +42,8 @@ def normalized_audio_wav(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         if cancel_token is not None:
             proc_ref = proc

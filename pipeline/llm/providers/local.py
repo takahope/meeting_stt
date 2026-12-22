@@ -1,6 +1,7 @@
 """本機 llama-server GGUF Provider（以子程序啟動 llama-server，支援 context manager）。"""
 import atexit
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -96,7 +97,8 @@ class LocalProvider:
             cancel_token.raise_if_cancelled()
 
         port = _find_free_port()
-        cmd = ["llama-server", "-m", self._model_path, "--port", str(port), "--jinja"]
+        executable = shutil.which("llama-server") or "llama-server"
+        cmd = [executable, "-m", self._model_path, "--port", str(port), "--jinja"]
         cmd.extend(build_llama_server_args(self._context_size, self._extra_args))
         self._proc = subprocess.Popen(
             cmd,

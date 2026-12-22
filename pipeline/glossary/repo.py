@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import unicodedata
 from abc import ABC, abstractmethod
@@ -2486,6 +2487,17 @@ class _SqliteJobRepo(JobRepo):
 # ── 工廠函式 ──────────────────────────────────────────────────────────────
 
 
+_WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^/[A-Za-z]:[\\/]")
+
+
+def _sqlite_db_path_from_url(url: str) -> str:
+    """從 ``sqlite:///`` URL 解析資料庫路徑，正規化 Windows 磁碟機四斜線前綴。"""
+    db_path = url[len("sqlite:///"):]
+    if _WINDOWS_DRIVE_PREFIX_RE.match(db_path):
+        db_path = db_path[1:]
+    return db_path
+
+
 def open_glossary_repo(url: str) -> GlossaryRepo:
     """依連線字串開啟詞庫 Repository。
 
@@ -2499,7 +2511,7 @@ def open_glossary_repo(url: str) -> GlossaryRepo:
         ValueError: 若 URL 格式不支援。
     """
     if url.startswith("sqlite:///"):
-        db_path = url[len("sqlite:///"):]
+        db_path = _sqlite_db_path_from_url(url)
         return _SqliteGlossaryRepo(db_path)
     if url.startswith("postgresql://") or url.startswith("postgres://"):
         return _PgGlossaryRepo(url)
@@ -2519,7 +2531,7 @@ def open_job_repo(url: str) -> JobRepo:
         JobRepo 實作。
     """
     if url.startswith("sqlite:///"):
-        db_path = url[len("sqlite:///"):]
+        db_path = _sqlite_db_path_from_url(url)
         return _SqliteJobRepo(db_path)
     raise ValueError(
         f"任務 Repository 不支援 PostgreSQL（含會議內容）：{url!r}。"

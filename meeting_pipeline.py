@@ -213,6 +213,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform != "darwin":
+        _log(
+            "錯誤：舊版相容入口 meeting_pipeline.py 僅支援 macOS Apple Silicon（MLX）。\n"
+            "請改用跨平台入口：meeting CLI（例如 meeting transcribe / meeting summarize）或 meeting serve。"
+        )
+        return 1
     return run_pipeline(parse_args(argv))
 
 

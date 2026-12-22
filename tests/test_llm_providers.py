@@ -48,7 +48,8 @@ class TestAgyProvider:
             result = AgyProvider().complete(system="", user="提示詞內容")
         assert result == "結果"
         cmd = mock_popen.call_args.args[0]
-        assert cmd[:2] == ["agy", "-p"]
+        assert Path(cmd[0]).name == "agy"
+        assert cmd[1] == "-p"
         assert "提示詞內容" in cmd[2]
         assert "--print-timeout" in cmd
         assert "--mode" not in cmd
@@ -116,7 +117,8 @@ class TestClaudeProvider:
             result = ClaudeProvider().complete(system="", user="提示詞")
         assert result == "摘要內容"
         cmd = mock_popen.call_args.args[0]
-        assert cmd[:2] == ["claude", "-p"]
+        assert Path(cmd[0]).name == "claude"
+        assert cmd[1] == "-p"
         assert "--output-format" in cmd
         assert "json" in cmd
 
@@ -153,7 +155,7 @@ class TestCodexProvider:
             result = CodexProvider().complete(system="", user="問題")
         assert result == "最終訊息"
         cmd = mock_popen.call_args.args[0]
-        assert cmd[0] == "codex"
+        assert Path(cmd[0]).name == "codex"
         assert "exec" in cmd
 
     def test_complete_raises_on_nonzero_exit(self):

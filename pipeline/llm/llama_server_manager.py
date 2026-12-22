@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import atexit
 import os
+import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -109,6 +111,8 @@ def _rss_mb(pid: int) -> float | None:
         return p.memory_info().rss / (1024 * 1024)
     except Exception:
         pass
+    if sys.platform == "win32":
+        return None
     # fallback: ps
     try:
         out = subprocess.check_output(
@@ -221,8 +225,9 @@ class _ServerInstance:
         每次持鎖更新狀態前都比對 ``generation``，若已被停止則自行收尾。
         """
         port = _find_free_port()
+        executable = shutil.which(self._llama_server_cmd) or self._llama_server_cmd
         cmd = [
-            self._llama_server_cmd,
+            executable,
             "-m", self._model_path,
             "--port", str(port),
             "--jinja",
