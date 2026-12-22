@@ -86,6 +86,7 @@ def test_pyproject_preserves_existing_extras() -> None:
         "fastapi>=0.110",
         "httpx>=0.27",
         "python-multipart>=0.0.9",
+        "pyyaml>=6.0",
     ]
 
 
