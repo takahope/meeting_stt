@@ -139,6 +139,8 @@ def test_workflow_invocations_match_actual_script_parameters() -> None:
     win_args = win_cmd_lines[0].split("build_installer.ps1", 1)[1]
     win_flags = re.findall(r"-([A-Z][A-Za-z0-9]+)", win_args)
     assert {"Version", "CudaIndexUrl", "OutDir"}.issubset(set(win_flags))
+    assert "pwsh -NoProfile -ExecutionPolicy Bypass -File" not in win_cmd_lines[0]
+    assert "& packaging/windows/build_installer.ps1" in win_cmd_lines[0]
     for flag in win_flags:
         assert f"${flag}" in win_script, f"build_installer.ps1 未定義參數 -{flag}"
 

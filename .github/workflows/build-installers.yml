@@ -121,7 +121,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           CUDA_INDEX_URL: ${{ steps.meta.outputs.cuda_index_url }}
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build_installer.ps1 -Version "$env:VERSION" -CudaIndexUrl "$env:CUDA_INDEX_URL" -OutDir dist/windows
+          & packaging/windows/build_installer.ps1 -Version "$env:VERSION" -CudaIndexUrl "$env:CUDA_INDEX_URL" -OutDir dist/windows
 
       - name: 上傳 Windows 單一安裝檔產物
         uses: actions/upload-artifact@v4
@@ -151,7 +151,7 @@ jobs:
           if [[ "$EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           elif [[ -n "${INPUT_VERSION//[[:space:]]/}" ]]; then
-            VERSION="$INPUT_VERSION"
+            VERSION="$(printf '%s' "$INPUT_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           else
             VERSION="0.1.0"
           fi

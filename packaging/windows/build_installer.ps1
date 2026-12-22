@@ -2,7 +2,7 @@
 # 用途：
 #   1. 編譯前端靜態資源（web/dist）
 #   2. 下載並選填驗證版本鎖定之獨立 Python 3.12、uv 與 ffmpeg/ffprobe
-#   3. 組裝乾淨的主程式原始碼目錄（排除 .git、.venv、錄音檔、金鑰與輸出物）
+#   3. 組裝乾淨的主程式原始碼目錄（排除 .git、.venv、錄音、金鑰與輸出物）
 #   4. 以隨附 uv 預先安裝純 Python 基礎雲端啟動依賴（win-cloud, desktop，不含 PyTorch/CUDA）
 #   5. 呼叫 Inno Setup 編譯器（iscc.exe）產出 Per-User 單一安裝檔
 #
@@ -107,6 +107,9 @@ function Copy-FilteredDirectory {
         "*.srt",
         "*.tmp",
         "*.docx",
+        ".DS_Store",
+        ".env",
+        ".env.*",
         "secrets.toml",
         "*_transcript.md",
         "*_summary.md",
@@ -248,7 +251,9 @@ if (-not $SkipBinaryDownload) {
     if (Test-Path $pyExtractDir) { Remove-Item -Path $pyExtractDir -Recurse -Force }
     New-Item -ItemType Directory -Path $pyExtractDir -Force | Out-Null
     Write-Host "    解壓縮 Python 獨立執行環境..."
-    & tar -xzf $pyArchive -C $pyExtractDir
+    $systemTar = Join-Path $env:SystemRoot "System32\tar.exe"
+    $tarExe = if (Test-Path $systemTar) { $systemTar } else { "tar" }
+    & $tarExe -xzf $pyArchive -C $pyExtractDir
     Assert-LastExitCode "解壓縮 python-build-standalone"
 
     if (Test-Path $StagePythonDir) { Remove-Item -Path $StagePythonDir -Recurse -Force }
@@ -308,7 +313,7 @@ if (Test-Path $StageAppDir) { Remove-Item -Path $StageAppDir -Recurse -Force }
 if (Test-Path $StageWebDir) { Remove-Item -Path $StageWebDir -Recurse -Force }
 New-Item -ItemType Directory -Path $StageAppDir -Force | Out-Null
 
-# 僅複製白名單項目，避免把 .git、.venv、錄音檔或金鑰打包進安裝檔
+# 僅複製白名單項目，避免把 .git、.venv、錄音或金鑰打包進安裝檔
 Copy-FilteredDirectory -SourceDir (Join-Path $RepoRoot "pipeline") -DestDir (Join-Path $StageAppDir "pipeline")
 foreach ($topFile in @("meeting_pipeline.py", "pyproject.toml", "README.md")) {
     $srcPath = Join-Path $RepoRoot $topFile
@@ -316,6 +321,26 @@ foreach ($topFile in @("meeting_pipeline.py", "pyproject.toml", "README.md")) {
         Copy-Item -Path $srcPath -Destination (Join-Path $StageAppDir $topFile) -Force
     }
 }
+
+# 僅更新暫存區 app\pyproject.toml 的 [project] version（絕不更動版本庫內受追蹤的 pyproject.toml）
+$StagePyproject = Join-Path $StageAppDir "pyproject.toml"
+if (Test-Path $StagePyproject) {
+    $pep440Pattern = '^\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?(\+[A-Za-z0-9]+(\.[A-Za-z0-9]+)*)?$'
+    if ($Version -match $pep440Pattern) {
+        $pyprojText = [System.IO.File]::ReadAllText($StagePyproject, [System.Text.Encoding]::UTF8)
+        $updatedText = [regex]::Replace(
+            $pyprojText,
+            '(?ms)(^\[project\][^\[]*?^version\s*=\s*")[^"]+(")',
+            ('${1}' + $Version + '${2}'),
+            1
+        )
+        [System.IO.File]::WriteAllText($StagePyproject, $updatedText, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "    已同步暫存區 pyproject.toml 版本號：$Version"
+    } else {
+        Write-Host "    提醒：版本號 $Version 非標準 PEP 440 格式，保留暫存區 pyproject.toml 原版本號。" -ForegroundColor Yellow
+    }
+}
+
 Copy-Item -Path $WebDist -Destination $StageWebDir -Recurse -Force
 
 # 步驟 4：預先安裝純 Python 基礎雲端啟動依賴（win-cloud, desktop；嚴格排除 PyTorch/CUDA）

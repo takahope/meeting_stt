@@ -62,7 +62,7 @@
     --ffprobe-bin "$(command -v ffprobe)"
   ```
 
-  建置完成後產物位於 `dist/macos/MeetingSTT-0.1.0-arm64.dmg`。若僅欲快速驗證打包結構，可加上 `--smoke --skip-web-build --keep-app`。
+  建置完成後產物位於 `dist/macos/MeetingSTT-0.1.0-arm64.dmg`。若僅欲快速驗證打包結構，可加上 `--smoke --skip-web-build --keep-app`。正式發行時建議額外傳入 `--python-sha256`、`--uv-sha256` 與 `--ffmpeg-sha256` 鎖定外部二進位檔雜湊值；腳本亦會自動偵測並打包動態連結之 `ffmpeg`／`ffprobe` 相依 `.dylib`，並於封裝前執行 ad-hoc 簽署（`codesign --force --deep --sign -`）。
 
 ---
 
@@ -137,8 +137,12 @@
 
 **覆蓋升級行為保證**：
 
-- 只要 Python 主次版本未變（例如同為 `3.12`），啟動／安裝時僅會透過隨附 `uv` **快速同步核心程式碼與純 Python 基礎依賴**。
+- 只要 Python 主次版本未變（例如同為 `3.12`），啟動／安裝時會依 `runtime_meta.json` 判斷：
+  - 若版本相同，直接略過依賴安裝以確保離線快速啟動。
+  - 若偵測到新版號，僅會透過隨附 `uv`（`--reinstall-package meeting-pipeline`）**快速同步核心程式碼與純 Python 基礎依賴**。
 - 既有的 **4–5 GB GPU 套件環境（`runtime/.venv`）與所有模型快取皆會完整保留**，無需重新下載。
+- 啟動器透過 `--base-python-path` 指定建立 `.venv` 用的基礎 Python，後端服務預設一律優先使用 `runtime/.venv`（僅於明確傳入 `--python-path` 時覆寫）。
+- 若 Windows 安裝精靈的運行期同步步驟發生異常，精靈會明確跳出警告視窗並指引使用者檢視 `%LOCALAPPDATA%\MeetingSTT\runtime\logs\sync.log`。
 - 僅在 `runtime` 尚未建立、`runtime_meta.json` 遺失／毀損或 Python 主次版本變更時，才會重建 `.venv`。
 
 ---

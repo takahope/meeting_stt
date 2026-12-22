@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = REPO_ROOT / "packaging" / "macos" / "build_dmg.sh"
 
 _SECRET_PATTERN = re.compile(
-    r"(AIza[0-9A-Za-z_\-]{20,}|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z]{20,})"
+    r"(AIza[0-9A-Za-z_\-]{20,}|hf_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,})"
 )
 
 
@@ -51,8 +51,18 @@ def test_build_script_enforces_strict_mode_and_three_layer_separation() -> None:
     assert "hdiutil create" in content
     assert "ln -s /Applications" in content
     assert "PYTHONPATH=" in content
+    assert "export PYTHONPATH=" not in content
     assert "PYTHONUTF8=1" in content
+    assert 'PATH="$BIN_DIR:${PATH:-}"' in content
     assert "trap cleanup EXIT" in content
+    assert "bundle_portable_binary" in content
+    assert "codesign --force --deep --sign -" in content
+    assert 'DEFAULT_PYTHON_STANDALONE_VERSION="3.12.8"' in content
+    assert 'DEFAULT_PYTHON_STANDALONE_TAG="20250106"' in content
+    assert 'DEFAULT_UV_VERSION="0.5.14"' in content
+    for sha_flag in ("--python-sha256", "--uv-sha256", "--ffmpeg-sha256"):
+        assert sha_flag in content, f"build_dmg.sh 缺少雜湊驗證參數 {sha_flag}"
+    assert "sync_staged_pyproject_version" in content
 
 
 def test_build_script_launcher_flags_match_launcher_parser() -> None:
@@ -68,12 +78,14 @@ def test_build_script_launcher_flags_match_launcher_parser() -> None:
         "--bin-dir",
         "--runtime-dir",
         "--app-version",
-        "--python-path",
+        "--base-python-path",
         "--uv-path",
     )
     for flag in expected_flags:
         assert flag in known_flags, f"launcher.py 解析器缺少參數 {flag}"
         assert flag in content, f"build_dmg.sh 啟動入口缺少參數 {flag}"
+    assert "LAUNCHER_ARGS+=(--base-python-path" in content
+    assert "LAUNCHER_ARGS+=(--python-path" not in content
 
 
 def test_build_script_contains_no_personal_paths_or_secrets() -> None:
@@ -150,6 +162,20 @@ def test_macos_smoke_build_produces_valid_app_and_dmg(tmp_path: Path) -> None:
     assert not (resources_dir / "app" / ".git").exists()
     assert not (resources_dir / "app" / "node_modules").exists()
     assert not (resources_dir / "app" / "web" / "node_modules").exists()
+
+    # 3b. 驗證 ad-hoc 簽署有效（於安裝有 codesign 的 macOS 執行）
+    import shutil
+
+    if shutil.which("codesign"):
+        verify_sign = subprocess.run(
+            ["codesign", "-v", "--deep", "--strict", str(app_bundle)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert verify_sign.returncode == 0, (
+            f"codesign 驗證失敗：{verify_sign.stderr or verify_sign.stdout}"
+        )
 
     # 4. 驗證 .dmg 存在、非空，且可唯讀掛載並檢驗內容後乾淨卸載
     dmg_path = out_dir / f"MeetingSTT-{smoke_version}-arm64.dmg"

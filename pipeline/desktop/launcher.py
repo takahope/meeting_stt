@@ -32,12 +32,14 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import webbrowser
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -222,12 +224,82 @@ def read_lock_file(lock_path: Path) -> LockInfo | None:
 
 
 def write_lock_file(lock_path: Path, info: LockInfo) -> None:
-    """以原子替換方式（``.tmp`` + ``os.replace``）寫入 ``launcher.lock``。"""
+    """以原子替換方式（同目錄暫存檔 + ``os.replace``）寫入 ``launcher.lock``。"""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = lock_path.with_suffix(lock_path.suffix + ".tmp")
     payload = json.dumps(info.to_dict(), ensure_ascii=False, indent=2) + "\n"
-    tmp_path.write_text(payload, encoding="utf-8")
-    os.replace(tmp_path, lock_path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=lock_path.parent,
+            prefix=f".{lock_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(payload)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, lock_path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+@contextmanager
+def _startup_file_lock(lock_path: Path) -> Iterator[None]:
+    """跨行程啟動互斥鎖（``startup.lock``），避免雙擊同時通過鎖檢查而啟動兩套後端。"""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+", encoding="utf-8")
+    locked_kind: str | None = None
+    try:
+        if sys.platform == "win32":
+            try:
+                import msvcrt  # noqa: PLC0415
+
+                fh.seek(0)
+                if fh.tell() == 0 and lock_path.stat().st_size == 0:
+                    fh.write(" ")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                locked_kind = "msvcrt"
+            except (ImportError, OSError):
+                locked_kind = None
+        else:
+            try:
+                import fcntl  # noqa: PLC0415
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked_kind = "fcntl"
+            except (ImportError, OSError):
+                locked_kind = None
+        yield
+    finally:
+        if locked_kind == "msvcrt":
+            try:
+                import msvcrt  # noqa: PLC0415
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        elif locked_kind == "fcntl":
+            try:
+                import fcntl  # noqa: PLC0415
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            fh.close()
+        except OSError:
+            pass
 
 
 def remove_lock_file_if_owned(lock_path: Path, *, pid: int, port: int) -> bool:
@@ -250,12 +322,24 @@ def default_is_pid_alive(pid: int) -> bool:
         return False
     if sys.platform == "win32":
         try:
+            from ctypes import wintypes  # noqa: PLC0415
+
             kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
             handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             if not handle:
                 return False
             try:
-                exit_code = ctypes.c_ulong(0)
+                exit_code = wintypes.DWORD(0)
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                     return False
                 return exit_code.value == _STILL_ACTIVE_WIN32
@@ -387,10 +471,15 @@ def default_open_logs(target: Path) -> bool:
         if sys.platform == "win32":
             os.startfile(str(target))  # type: ignore[attr-defined]
             return True
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(target)], stdin=subprocess.DEVNULL)
-            return True
-        subprocess.Popen(["xdg-open", str(target)], stdin=subprocess.DEVNULL)
+        opener_cmd = ["open", str(target)] if sys.platform == "darwin" else ["xdg-open", str(target)]
+        proc = subprocess.Popen(
+            opener_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        threading.Thread(target=proc.wait, daemon=True).start()
         return True
     except Exception:
         return False
@@ -400,9 +489,19 @@ def default_confirm_quit(message: str) -> bool:
     """顯示作業系統原生確認對話框（預設選取「取消」以防誤觸中斷任務）。"""
     if sys.platform == "win32":
         try:
+            from ctypes import wintypes  # noqa: PLC0415
+
             user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32.MessageBoxW.argtypes = [
+                wintypes.HWND,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.UINT,
+            ]
+            user32.MessageBoxW.restype = ctypes.c_int
+
             flags = _MB_YESNO | _MB_ICONWARNING | _MB_DEFBUTTON2
-            choice = user32.MessageBoxW(0, message, _CONFIRM_DIALOG_TITLE, flags)
+            choice = user32.MessageBoxW(None, message, _CONFIRM_DIALOG_TITLE, flags)
             return choice == _IDYES
         except Exception:
             return False
@@ -633,6 +732,8 @@ class DesktopLauncher:
         self._server_log_stream: IO[str] | None = None
         self._logger: logging.Logger | None = None
         self._logger_handler: logging.Handler | None = None
+        self._quit_lock = threading.Lock()
+        self._log_lock = threading.Lock()
 
     @property
     def server_log_path(self) -> Path:
@@ -680,31 +781,33 @@ class DesktopLauncher:
         return sys.executable
 
     def _ensure_logger(self) -> logging.Logger:
-        if self._logger is None:
-            self._logger, self._logger_handler = _setup_launcher_logger(
-                self.paths.logs_dir,
-                max_bytes=self.log_max_bytes,
-                backup_count=self.log_backup_count,
-            )
-        return self._logger
+        with self._log_lock:
+            if self._logger is None:
+                self._logger, self._logger_handler = _setup_launcher_logger(
+                    self.paths.logs_dir,
+                    max_bytes=self.log_max_bytes,
+                    backup_count=self.log_backup_count,
+                )
+            return self._logger
 
     def _close_log_resources(self) -> None:
-        if self._server_log_stream is not None:
-            try:
-                self._server_log_stream.flush()
-                self._server_log_stream.close()
-            except OSError:
-                pass
-            self._server_log_stream = None
-        if self._logger is not None and self._logger_handler is not None:
-            try:
-                self._logger_handler.flush()
-                self._logger.removeHandler(self._logger_handler)
-                self._logger_handler.close()
-            except OSError:
-                pass
-            self._logger = None
-            self._logger_handler = None
+        with self._log_lock:
+            if self._server_log_stream is not None:
+                try:
+                    self._server_log_stream.flush()
+                    self._server_log_stream.close()
+                except OSError:
+                    pass
+                self._server_log_stream = None
+            if self._logger is not None and self._logger_handler is not None:
+                try:
+                    self._logger_handler.flush()
+                    self._logger.removeHandler(self._logger_handler)
+                    self._logger_handler.close()
+                except OSError:
+                    pass
+                self._logger = None
+                self._logger_handler = None
 
     def _build_backend_command(self, port: int) -> list[str]:
         cmd = [
@@ -722,10 +825,27 @@ class DesktopLauncher:
         return cmd
 
     def _build_backend_env(self) -> dict[str, str]:
-        return build_subprocess_env(
+        env = build_subprocess_env(
             base_env=self._base_env,
             bin_dir=self._effective_bin_dir(),
         )
+        # 避免外層啟動器用來載入 launcher 的 PYTHONPATH（例如指向 app_dir）
+        # 遮蔽 runtime/.venv 內已安裝的套件版本與相依套件。
+        using_venv = self.python_executable is None and venv_python_path(self.paths.venv_dir).is_file()
+        if using_venv:
+            env.pop("PYTHONPATH", None)
+        elif self.app_dir is not None and env.get("PYTHONPATH"):
+            app_dir_norm = os.path.normpath(str(self.app_dir.resolve()))
+            remaining = [
+                entry
+                for entry in env["PYTHONPATH"].split(os.pathsep)
+                if entry and os.path.normpath(str(Path(entry).resolve())) != app_dir_norm
+            ]
+            if remaining:
+                env["PYTHONPATH"] = os.pathsep.join(remaining)
+            else:
+                env.pop("PYTHONPATH", None)
+        return env
 
     def _safe_health_check(self, port: int) -> bool:
         try:
@@ -792,91 +912,101 @@ class DesktopLauncher:
         self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
         logger = self._ensure_logger()
 
-        recovered_stale_lock = False
-        had_lock_file = self.paths.lock_path.exists()
-        existing_lock = read_lock_file(self.paths.lock_path)
+        startup_lock_path = self.paths.runtime_dir / "startup.lock"
+        with _startup_file_lock(startup_lock_path):
+            recovered_stale_lock = False
+            had_lock_file = self.paths.lock_path.exists()
+            existing_lock = read_lock_file(self.paths.lock_path)
 
-        if existing_lock is not None:
-            pid_alive = self._safe_pid_alive(existing_lock.pid)
-            healthy = pid_alive and self._safe_health_check(existing_lock.port)
-            if pid_alive and healthy:
-                url = _format_base_url(self.host, existing_lock.port)
-                self._active_pid = existing_lock.pid
-                self._active_port = existing_lock.port
-                self._active_url = url
-                self._owns_process = False
-                self._proc = None
-                logger.info(
-                    "偵測到執行中實例（pid=%s, port=%s），直接開啟工作台 %s",
+            if existing_lock is not None:
+                pid_alive = self._safe_pid_alive(existing_lock.pid)
+                healthy = pid_alive and self._safe_health_check(existing_lock.port)
+                if pid_alive and healthy:
+                    url = _format_base_url(self.host, existing_lock.port)
+                    self._active_pid = existing_lock.pid
+                    self._active_port = existing_lock.port
+                    self._active_url = url
+                    self._owns_process = False
+                    self._proc = None
+                    logger.info(
+                        "偵測到執行中實例（pid=%s, port=%s），直接開啟工作台 %s",
+                        existing_lock.pid,
+                        existing_lock.port,
+                        url,
+                    )
+                    self._close_log_resources()
+                    if self.open_browser_on_start:
+                        self._open_browser(url)
+                    return StartResult(
+                        mode="attached",
+                        port=existing_lock.port,
+                        url=url,
+                        pid=existing_lock.pid,
+                        recovered_stale_lock=False,
+                    )
+
+                recovered_stale_lock = True
+                logger.warning(
+                    "偵測到過期鎖檔（pid=%s, port=%s, alive=%s, healthy=%s），自動回收並重新啟動",
                     existing_lock.pid,
                     existing_lock.port,
-                    url,
+                    pid_alive,
+                    healthy,
                 )
-                if self.open_browser_on_start:
-                    self._open_browser(url)
-                return StartResult(
-                    mode="attached",
-                    port=existing_lock.port,
-                    url=url,
-                    pid=existing_lock.pid,
-                    recovered_stale_lock=False,
+                self.paths.lock_path.unlink(missing_ok=True)
+            elif had_lock_file:
+                recovered_stale_lock = True
+                logger.warning("偵測到毀損的鎖檔 %s，自動回收並重新啟動", self.paths.lock_path)
+                self.paths.lock_path.unlink(missing_ok=True)
+
+            port = self._port_finder(self.port_start, self.port_end)
+            cmd = self._build_backend_command(port)
+            env = self._build_backend_env()
+            url = _format_base_url(self.host, port)
+
+            _rotate_file_if_needed(
+                self.server_log_path,
+                max_bytes=self.log_max_bytes,
+                backup_count=self.log_backup_count,
+            )
+            log_stream = self.server_log_path.open("a", encoding="utf-8", errors="replace")
+            self._server_log_stream = log_stream
+
+            proc: ManagedProcess | None = None
+            lock_written = False
+            try:
+                log_stream.write(
+                    f"\n=== 啟動背景審閱服務 ({_utc_now_iso()}) | port={port} | cmd={' '.join(cmd)} ===\n"
                 )
+                log_stream.flush()
+                logger.info("啟動背景審閱服務：port=%s cmd=%s", port, cmd)
+                proc = self._process_factory(cmd, env, log_stream)
+                self._wait_for_ready(proc, port)
+                lock_info = LockInfo(
+                    pid=int(proc.pid),
+                    port=port,
+                    started_at=_utc_now_iso(),
+                )
+                write_lock_file(self.paths.lock_path, lock_info)
+                lock_written = True
+            except Exception:
+                if proc is not None and proc.poll() is None:
+                    self._terminate_proc_silently(proc)
+                if lock_written and proc is not None:
+                    remove_lock_file_if_owned(
+                        self.paths.lock_path,
+                        pid=int(proc.pid),
+                        port=port,
+                    )
+                self._close_log_resources()
+                raise
 
-            recovered_stale_lock = True
-            logger.warning(
-                "偵測到過期鎖檔（pid=%s, port=%s, alive=%s, healthy=%s），自動回收並重新啟動",
-                existing_lock.pid,
-                existing_lock.port,
-                pid_alive,
-                healthy,
-            )
-            self.paths.lock_path.unlink(missing_ok=True)
-        elif had_lock_file:
-            recovered_stale_lock = True
-            logger.warning("偵測到毀損的鎖檔 %s，自動回收並重新啟動", self.paths.lock_path)
-            self.paths.lock_path.unlink(missing_ok=True)
-
-        port = self._port_finder(self.port_start, self.port_end)
-        cmd = self._build_backend_command(port)
-        env = self._build_backend_env()
-        url = _format_base_url(self.host, port)
-
-        _rotate_file_if_needed(
-            self.server_log_path,
-            max_bytes=self.log_max_bytes,
-            backup_count=self.log_backup_count,
-        )
-        log_stream = self.server_log_path.open("a", encoding="utf-8", errors="replace")
-        self._server_log_stream = log_stream
-        log_stream.write(
-            f"\n=== 啟動背景審閱服務 ({_utc_now_iso()}) | port={port} | cmd={' '.join(cmd)} ===\n"
-        )
-        log_stream.flush()
-
-        logger.info("啟動背景審閱服務：port=%s cmd=%s", port, cmd)
-        proc: ManagedProcess | None = None
-        try:
-            proc = self._process_factory(cmd, env, log_stream)
-            self._wait_for_ready(proc, port)
-            lock_info = LockInfo(
-                pid=int(proc.pid),
-                port=port,
-                started_at=_utc_now_iso(),
-            )
-            write_lock_file(self.paths.lock_path, lock_info)
-        except Exception:
-            if proc is not None and proc.poll() is None:
-                self._terminate_proc_silently(proc)
-            self.paths.lock_path.unlink(missing_ok=True)
-            self._close_log_resources()
-            raise
-
-        self._proc = proc
-        self._active_pid = int(proc.pid)
-        self._active_port = port
-        self._active_url = url
-        self._owns_process = True
-        logger.info("背景審閱服務就緒：pid=%s url=%s", self._active_pid, url)
+            self._proc = proc
+            self._active_pid = int(proc.pid)
+            self._active_port = port
+            self._active_url = url
+            self._owns_process = True
+            logger.info("背景審閱服務就緒：pid=%s url=%s", self._active_pid, url)
 
         if self.open_browser_on_start:
             self._open_browser(url)
@@ -914,6 +1044,12 @@ class DesktopLauncher:
             return result
 
         logger = self._ensure_logger()
+        backend_running = self._active_pid is not None
+        if backend_running:
+            logger.warning(
+                "背景審閱服務目前執行中（pid=%s）；建議安裝完成後關閉並重新啟動，以避免套件檔案被鎖定。",
+                self._active_pid,
+            )
         logger.info("開始安裝／修復本機 GPU 套件：app_dir=%s", self.app_dir)
         result = self._runtime_manager.install_gpu(
             self.app_dir,
@@ -921,11 +1057,14 @@ class DesktopLauncher:
             cuda_index_url=self.cuda_index_url,
             bin_dir=self._effective_bin_dir(),
         )
+        message = result.message
+        if backend_running and "重新啟動" not in message:
+            message = f"{message}（提醒：背景服務執行中，請關閉並重新啟動以套用更新。）"
         if result.ok:
-            logger.info("本機 GPU 套件安裝成功：%s", result.message)
+            logger.info("本機 GPU 套件安裝成功：%s", message)
         else:
-            logger.warning("本機 GPU 套件安裝失敗：%s", result.message)
-        self._notify("本機 GPU 套件安裝", result.message)
+            logger.warning("本機 GPU 套件安裝失敗：%s", message)
+        self._notify("本機 GPU 套件安裝", message)
         return result
 
     def check_queue_busy(self) -> QueueBusyStatus:
@@ -937,52 +1076,57 @@ class DesktopLauncher:
 
     def request_quit(self) -> QuitResult:
         """執行安全退出：忙線先彈原生確認視窗，閒置或確認後優雅終止後端並清除鎖檔。"""
-        if self._active_port is None or self._active_pid is None:
-            self._close_log_resources()
-            return QuitResult(closed=True, reason="未有執行中的背景服務")
+        if not self._quit_lock.acquire(blocking=False):
+            return QuitResult(closed=False, reason="正在處理結束流程，請稍候")
+        try:
+            if self._active_port is None or self._active_pid is None:
+                self._close_log_resources()
+                return QuitResult(closed=True, reason="未有執行中的背景服務")
 
-        logger = self._ensure_logger()
-        busy_status = self.check_queue_busy()
-        if busy_status.busy:
-            message = (
-                f"目前尚有背景任務正在處理中（{busy_status.reason}）。\n"
-                "現在結束將中斷未完成的轉錄、融合校正或總結作業。\n\n"
-                "確定仍要結束應用程式嗎？"
-            )
-            confirmed = bool(self._confirm_quit(message))
-            if not confirmed:
-                logger.info("使用者取消結束（%s）", busy_status.reason)
-                return QuitResult(
-                    closed=False,
-                    cancelled_by_user=True,
-                    reason="使用者取消結束",
+            logger = self._ensure_logger()
+            busy_status = self.check_queue_busy()
+            if busy_status.busy:
+                message = (
+                    f"目前尚有背景任務正在處理中（{busy_status.reason}）。\n"
+                    "現在結束將中斷未完成的轉錄、融合校正或總結作業。\n\n"
+                    "確定仍要結束應用程式嗎？"
+                )
+                confirmed = bool(self._confirm_quit(message))
+                if not confirmed:
+                    logger.info("使用者取消結束（%s）", busy_status.reason)
+                    return QuitResult(
+                        closed=False,
+                        cancelled_by_user=True,
+                        reason="使用者取消結束",
+                    )
+
+            forced_kill = False
+            if self._owns_process and self._proc is not None:
+                logger.info("正在關閉背景審閱服務：pid=%s port=%s", self._active_pid, self._active_port)
+                forced_kill = self._terminate_proc_silently(self._proc)
+                remove_lock_file_if_owned(
+                    self.paths.lock_path,
+                    pid=self._active_pid,
+                    port=self._active_port,
+                )
+                logger.info(
+                    "背景審閱服務已關閉（forced_kill=%s）",
+                    forced_kill,
                 )
 
-        forced_kill = False
-        if self._owns_process and self._proc is not None:
-            logger.info("正在關閉背景審閱服務：pid=%s port=%s", self._active_pid, self._active_port)
-            forced_kill = self._terminate_proc_silently(self._proc)
-            remove_lock_file_if_owned(
-                self.paths.lock_path,
-                pid=self._active_pid,
-                port=self._active_port,
+            self._proc = None
+            self._active_pid = None
+            self._active_port = None
+            self._active_url = None
+            self._owns_process = False
+            self._close_log_resources()
+            return QuitResult(
+                closed=True,
+                forced_kill=forced_kill,
+                reason="已安全關閉背景服務",
             )
-            logger.info(
-                "背景審閱服務已關閉（forced_kill=%s）",
-                forced_kill,
-            )
-
-        self._proc = None
-        self._active_pid = None
-        self._active_port = None
-        self._active_url = None
-        self._owns_process = False
-        self._close_log_resources()
-        return QuitResult(
-            closed=True,
-            forced_kill=forced_kill,
-            reason="已安全關閉背景服務",
-        )
+        finally:
+            self._quit_lock.release()
 
     def stop(self) -> QuitResult:
         """``request_quit()`` 的別名，提供一致的控制器生命週期介面。"""
@@ -1021,25 +1165,26 @@ def _run_foreground_wait(launcher: DesktopLauncher, *, poll_interval: float = 0.
                 signal.signal(sig, _handle_signal)
 
     try:
-        while not stop_event.is_set():
-            proc = launcher.process
-            if proc is not None and proc.poll() is not None:
-                launcher.request_quit()
-                return 0
-            stop_event.wait(poll_interval)
-            if stop_event.is_set():
+        while True:
+            try:
+                while not stop_event.is_set():
+                    proc = launcher.process
+                    if proc is not None and proc.poll() is not None:
+                        launcher.request_quit()
+                        return 0
+                    stop_event.wait(poll_interval)
                 result = launcher.request_quit()
                 if result.closed:
                     return 0
                 stop_event.clear()
-    except KeyboardInterrupt:
-        result = launcher.request_quit()
-        if not result.closed:
-            return _run_foreground_wait(launcher, poll_interval=poll_interval)
+            except KeyboardInterrupt:
+                result = launcher.request_quit()
+                if result.closed:
+                    return 0
+                stop_event.clear()
     finally:
         for sig, prev in previous_handlers.items():
             signal.signal(sig, prev)
-    return 0
 
 
 def run_tray_or_wait(
@@ -1073,8 +1218,8 @@ def run_tray_or_wait(
         )
         return _run_foreground_wait(launcher)
 
-    gpu_lock = threading.Lock()
-    gpu_busy = {"running": False}
+    tray_state_lock = threading.Lock()
+    tray_state = {"gpu_running": False, "quit_running": False}
     icon_holder: dict[str, Any] = {}
 
     def _tray_notify(title: str, message: str) -> None:
@@ -1096,26 +1241,52 @@ def run_tray_or_wait(
         launcher.open_logs()
 
     def _on_install_gpu(_icon: Any, _item: Any) -> None:
-        with gpu_lock:
-            if gpu_busy["running"]:
+        with tray_state_lock:
+            if tray_state["quit_running"]:
+                _tray_notify("本機 GPU 套件安裝", "應用程式正在結束中，無法啟動 GPU 套件安裝。")
+                return
+            if tray_state["gpu_running"]:
                 _tray_notify("本機 GPU 套件安裝", "已有 GPU 套件安裝作業正在執行中，請稍候。")
                 return
-            gpu_busy["running"] = True
+            tray_state["gpu_running"] = True
 
         def _worker() -> None:
             try:
-                _tray_notify("本機 GPU 套件安裝", "正在背景安裝／修復本機 GPU 套件，請稍候…")
+                reminder = (
+                    "（提醒：背景服務執行中，建議安裝完成後重新啟動以套用更新。）"
+                    if launcher.active_pid is not None
+                    else ""
+                )
+                _tray_notify(
+                    "本機 GPU 套件安裝",
+                    f"正在背景安裝／修復本機 GPU 套件，請稍候…{reminder}",
+                )
                 launcher.install_gpu()
             finally:
-                with gpu_lock:
-                    gpu_busy["running"] = False
+                with tray_state_lock:
+                    tray_state["gpu_running"] = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_quit(icon: Any, _item: Any) -> None:
-        result = launcher.request_quit()
-        if result.closed:
-            icon.stop()
+        with tray_state_lock:
+            if tray_state["quit_running"]:
+                return
+            if tray_state["gpu_running"]:
+                _tray_notify("結束應用程式", "本機 GPU 套件正在安裝中，請等待完成後再結束。")
+                return
+            tray_state["quit_running"] = True
+
+        def _quit_worker() -> None:
+            try:
+                result = launcher.request_quit()
+                if result.closed:
+                    icon.stop()
+            finally:
+                with tray_state_lock:
+                    tray_state["quit_running"] = False
+
+        threading.Thread(target=_quit_worker, daemon=True).start()
 
     menu = pystray.Menu(
         pystray.MenuItem(TRAY_MENU_LABELS["open"], _on_open, default=True),
@@ -1150,7 +1321,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bin-dir", type=Path, default=None, help="隨附工具 bin/ 目錄路徑（前置加入 PATH）")
     parser.add_argument("--app-dir", type=Path, default=None, help="主程式原始碼目錄路徑（供同步與 GPU 安裝使用）")
     parser.add_argument("--app-version", default=None, help="主程式版本字串（搭配 --app-dir 同步時使用）")
-    parser.add_argument("--python-path", type=Path, default=None, help="指定後端服務使用的 Python 執行檔路徑")
+    parser.add_argument(
+        "--base-python-path",
+        type=Path,
+        default=None,
+        help="指定建立運行期 .venv 所用的基礎 Python 執行檔路徑（不會覆寫後端執行檔）",
+    )
+    parser.add_argument(
+        "--python-path",
+        type=Path,
+        default=None,
+        help="明確覆寫後端服務使用的 Python 執行檔路徑（預設優先使用 runtime/.venv）",
+    )
     parser.add_argument("--uv-path", type=Path, default=None, help="指定 uv 執行檔路徑")
     parser.add_argument(
         "--port-start",
@@ -1167,6 +1349,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-browser", action="store_true", help="啟動後不自動開啟系統預設瀏覽器")
     parser.add_argument("--headless", action="store_true", help="不啟動系統匣，改於前景等待訊號關閉")
     parser.add_argument("--skip-sync", action="store_true", help="即使指定 --app-dir 亦略過啟動前運行期同步")
+    parser.add_argument("--force-sync", action="store_true", help="強制重新執行啟動前運行期依賴同步")
     parser.add_argument(
         "--cuda-index-url",
         default=DEFAULT_CUDA_INDEX_URL,
@@ -1186,14 +1369,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         else resolve_runtime_paths()
     )
 
+    # 先檢查既有單一實例鎖：若後端仍健康存活，直接附掛開啟瀏覽器，
+    # 不執行 runtime.sync()，也不建立啟動器日誌控制代碼，避免重複雙擊衝突。
+    existing_lock = read_lock_file(paths.lock_path)
+    if (
+        existing_lock is not None
+        and default_is_pid_alive(existing_lock.pid)
+        and default_health_check(existing_lock.port, host=DEFAULT_HOST)
+    ):
+        url = _format_base_url(DEFAULT_HOST, existing_lock.port)
+        if not args.no_browser:
+            default_open_browser(url)
+        print(f"已偵測到執行中的工作台：{url}", file=sys.stderr, flush=True)
+        return 0
+
     if args.app_dir is not None and not args.skip_sync:
-        manager = RuntimeManager(paths, bin_dir=args.bin_dir)
+        manager = RuntimeManager(paths, bin_dir=args.bin_dir, stream_output=True)
         try:
             sync_result = manager.sync(
                 args.app_dir,
                 app_version=args.app_version or "0.1.0",
                 uv_path=args.uv_path,
-                python_path=args.python_path,
+                python_path=args.base_python_path,
+                force_sync=bool(args.force_sync),
                 bin_dir=args.bin_dir,
             )
             print(sync_result.message, file=sys.stderr, flush=True)

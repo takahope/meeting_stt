@@ -238,15 +238,19 @@ def test_sync_upgrade_same_python_preserves_venv_and_gpu_mode(tmp_path: Path) ->
 
     assert result.ok is True
     assert result.rebuilt is False
+    assert result.skipped is False
     assert gpu_marker.exists()
     assert gpu_marker.read_text(encoding="utf-8") == "4.5GB-cuda"
 
-    # 不得呼叫 uv venv，只快速同步主程式與核心依賴
+    # 不得呼叫 uv venv，只快速同步主程式與核心依賴，且升級時附加 --reinstall-package meeting-pipeline
     assert len(runner.calls) == 1
     install_cmd, _ = runner.calls[0]
     assert install_cmd[0:3] == ("/opt/uv", "pip", "install")
     assert "venv" not in install_cmd
     assert "--reinstall" not in install_cmd
+    assert "--reinstall-package" in install_cmd
+    idx = install_cmd.index("--reinstall-package")
+    assert install_cmd[idx + 1] == "meeting-pipeline"
 
     meta = read_runtime_meta(paths.meta_path)
     assert meta is not None
@@ -753,7 +757,181 @@ def test_sync_force_rebuild_and_default_python_probe(tmp_path: Path) -> None:
     )
 
     assert result.rebuilt is True
+    assert result.skipped is False
     assert not marker.exists()
     assert result.meta.gpu_mode == "cloud"
     assert result.meta.python_major_minor == f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def test_sync_same_version_and_python_skips_uv_pip_install(tmp_path: Path) -> None:
+    paths = _make_paths(tmp_path, platform="win32")
+    paths.venv_dir.mkdir(parents=True)
+    paths.meta_path.write_text(
+        json.dumps(
+            {
+                "app_version": "0.2.1",
+                "python_major_minor": "3.12",
+                "gpu_mode": "cuda",
+                "cuda_index_url": "https://download.pytorch.org/whl/cu124",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    runner = FakeRunner()
+    manager = RuntimeManager(
+        paths,
+        runner=runner,
+        platform="win32",
+        machine="amd64",
+        which_fn=_make_which({"uv": "C:/uv.exe"}),
+        python_version_fn=lambda _py: "3.12",
+    )
+
+    skipped = manager.sync(app_dir, app_version="0.2.1", python_path="C:/py312.exe")
+    assert skipped.ok is True
+    assert skipped.rebuilt is False
+    assert skipped.skipped is True
+    assert runner.calls == []
+    assert skipped.meta.gpu_mode == "cuda"
+
+    forced = manager.sync(app_dir, app_version="0.2.1", python_path="C:/py312.exe", force_sync=True)
+    assert forced.ok is True
+    assert forced.rebuilt is False
+    assert forced.skipped is False
+    assert len(runner.calls) == 1
+    assert "--reinstall-package" not in runner.calls[0][0]
+
+
+def test_install_gpu_missing_or_corrupted_meta_probes_venv_python(tmp_path: Path) -> None:
+    paths = _make_paths(tmp_path, platform="darwin")
+    paths.venv_dir.mkdir(parents=True)
+    paths.meta_path.write_text("{broken-json", encoding="utf-8")
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    probed: list[str] = []
+
+    def _probe(py_path: str) -> str:
+        probed.append(py_path)
+        return "3.12"
+
+    runner = FakeRunner()
+    manager = RuntimeManager(
+        paths,
+        runner=runner,
+        platform="darwin",
+        machine="arm64",
+        which_fn=_make_which({"uv": "/opt/uv"}),
+        python_version_fn=_probe,
+    )
+
+    result = manager.install_gpu(app_dir)
+    assert result.ok is True
+    assert result.mode == "mlx"
+    assert probed == [str(venv_python_path(paths.venv_dir, platform="darwin"))]
+    meta = read_runtime_meta(paths.meta_path)
+    assert meta is not None
+    assert meta.python_major_minor == "3.12"
+    assert meta.gpu_mode == "mlx"
+
+
+def test_install_gpu_missing_meta_and_probe_failure_aborts_without_corrupting(tmp_path: Path) -> None:
+    paths = _make_paths(tmp_path, platform="win32")
+    paths.venv_dir.mkdir(parents=True)
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    runner = FakeRunner()
+
+    def _failing_probe(_py_path: str) -> str:
+        raise RuntimeManagerError("無法啟動 .venv python")
+
+    manager = RuntimeManager(
+        paths,
+        runner=runner,
+        platform="win32",
+        machine="amd64",
+        which_fn=_make_which({"uv": "C:/uv.exe", "nvidia-smi": "C:/nvidia-smi.exe"}),
+        python_version_fn=_failing_probe,
+    )
+
+    result = manager.install_gpu(app_dir)
+    assert result.ok is False
+    assert result.mode == "cuda"
+    assert "runtime_meta.json" in result.message
+    assert result.commands == ()
+    assert not paths.meta_path.exists()
+    # 不可呼叫 uv pip install
+    assert all(call[0][0] != "C:/uv.exe" for call in runner.calls)
+
+
+@pytest.mark.parametrize("bad_url", ["file:///tmp/evil", "ftp://example.com/whl", "https://"])
+def test_install_gpu_rejects_invalid_cuda_index_url_scheme(tmp_path: Path, bad_url: str) -> None:
+    paths = _make_paths(tmp_path, platform="win32")
+    paths.venv_dir.mkdir(parents=True)
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    manager = RuntimeManager(
+        paths,
+        runner=FakeRunner(),
+        platform="win32",
+        machine="amd64",
+        which_fn=_make_which({"uv": "C:/uv.exe", "nvidia-smi": "C:/nvidia-smi.exe"}),
+    )
+
+    result = manager.install_gpu(app_dir, cuda_index_url=bad_url)
+    assert result.ok is False
+    assert "cuda_index_url" in result.message
+
+
+def test_default_subprocess_runner_streams_and_writes_log(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    from pipeline.desktop.runtime import _default_subprocess_runner
+
+    log_path = tmp_path / "logs" / "gpu_install.log"
+    res = _default_subprocess_runner(
+        [sys.executable, "-c", "print('stream-line-1'); print('stream-line-2')"],
+        dict(os.environ),
+        stream_output=True,
+        log_path=log_path,
+    )
+    assert res.returncode == 0
+    assert "stream-line-1" in res.stdout
+    assert "stream-line-2" in res.stdout
+    captured = capsys.readouterr()
+    assert "stream-line-1" in captured.err
+    assert log_path.is_file()
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "stream-line-1" in log_text
+    assert "stream-line-2" in log_text
+
+
+def test_write_runtime_meta_cleans_temp_file_on_replace_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pipeline.desktop.runtime import write_runtime_meta
+
+    meta_path = tmp_path / "runtime_meta.json"
+    meta = RuntimeMeta(
+        app_version="0.1.0",
+        python_major_minor="3.12",
+        gpu_mode="cloud",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+    def _fail_replace(_src, _dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("pipeline.desktop.runtime.os.replace", _fail_replace)
+    with pytest.raises(OSError, match="disk full"):
+        write_runtime_meta(meta_path, meta)
+
+    assert not meta_path.exists()
+    assert list(tmp_path.glob("*.tmp")) == []
 
