@@ -39,7 +39,8 @@ def get_gpu_profile() -> GpuProfile:
     邏輯：
     - Ampere 架構（compute capability >= 8.0）：bfloat16；否則 float16。
     - Breeze 固定使用 float16（實測結果）。
-    - 依顯存容量分三段設定批次大小：
+    - 依顯存容量分四段設定批次大小：
+      - ≤ 10.0 GiB：cohere=1, breeze=2, qwen=2
       - ≤ 16.5 GiB：cohere=2, breeze=4, qwen=4
       - ≤ 28.0 GiB：cohere=6, breeze=8, qwen=8
       - > 28.0 GiB：cohere=12, breeze=16, qwen=12
@@ -66,7 +67,9 @@ def get_gpu_profile() -> GpuProfile:
     vram_gb = props.total_memory / (1024 ** 3)
     dtype = torch.bfloat16 if props.major >= 8 else torch.float16
 
-    if vram_gb <= 16.5:
+    if vram_gb <= 10.0:
+        cohere_bs, breeze_bs, qwen_bs = 1, 2, 2
+    elif vram_gb <= 16.5:
         cohere_bs, breeze_bs, qwen_bs = 2, 4, 4
     elif vram_gb <= 28.0:
         cohere_bs, breeze_bs, qwen_bs = 6, 8, 8

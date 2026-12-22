@@ -357,6 +357,22 @@ def create_app(
             kwargs.pop("cancel_token", None)
         return fn(**kwargs)
 
+    def _release_llama_for_cuda_transcription(
+        engines: "list[str]",
+        diarization: str,
+    ) -> None:
+        """CUDA 執行本機轉錄或說話者辨識前，卸載常駐 llama-server 以釋放單卡顯存。"""
+        if llama_manager is None:
+            return
+        has_local_task = any(not name.startswith("asr:") for name in engines) or diarization != "none"
+        if not has_local_task:
+            return
+        from pipeline import platform_info  # noqa: PLC0415
+
+        if platform_info.get_platform_snapshot().accelerator != "cuda":
+            return
+        llama_manager.shutdown_all()
+
     def _make_voiceprint_on_diarized(
         *,
         job_id: str,
@@ -2343,6 +2359,7 @@ def create_app(
             )
 
             def _rerun_pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
+                _release_llama_for_cuda_transcription(_rerun_engines, _rerun_diarization)
                 _rerun_import_request.raw_asr_path = _invoke_transcribe(
                     _effective_transcribe(),
                     audio_path=_rerun_audio,
@@ -3344,6 +3361,7 @@ def create_app(
 
         def _pre_transcribe(progress: "Callable[..., None] | None" = None) -> None:
             """錄音 → raw_asr.json（與 CLI meeting transcribe 共用 transcribe_recording）。"""
+            _release_llama_for_cuda_transcription(effective_engines, effective_diarization)
             import_request.raw_asr_path = _invoke_transcribe(
                 _effective_transcribe(),
                 audio_path=audio_dest,
