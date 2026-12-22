@@ -4,8 +4,13 @@
 
 **Blocked by:** 01 (統一跨平台能力偵測、系統狀態契約與純雲端無 GPU 轉錄放行), 02 (CUDA 單卡顯存排程、低顯存檔位與多引擎序列保護), 03 (CUDA 說話者辨識可取消子程序與 Windows 音訊波形載入相容), 04 (原生 Windows 網路傳輸、子程序編碼、執行檔解析、SQLite 路徑與舊入口保護)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] 專案套件設定新增 `cuda` 選用依賴群組（含 `transformers`、`accelerate`、`soundfile`、`pyannote.audio`、`onnxruntime`、`kaldi-native-fbank`、`huggingface_hub`、`psutil`，並於註解說明 PyTorch CUDA wheel 依本機 CUDA 版本另由官方索引安裝）與 `win-cloud` 選用依賴群組（含 Web 服務、雲端 ASR、DOCX 匯出與 `psutil`），既有 `mac`／`colab`／`serve`／`dev` 群組不受影響。
-- [ ] 新增繁體中文 Windows／WSL2 安裝與驗收指南文件，完整涵蓋三條路線（原生 Windows 11/10 NVIDIA GPU、WSL2 Ubuntu NVIDIA GPU、無 GPU 純雲端）、Python 3.12 與 FFmpeg 安裝、`llama-server.exe`（CUDA 版）與模型設定、`secrets.toml` 家目錄權限與環境變數安全建議、以及兩條端對端實機驗收清單。
-- [ ] 確認專案可正常解析套件中繼資料且全量後端與前端測試維持 100% 通過。
+- [x] 專案套件設定新增 `cuda` 選用依賴群組（含 `transformers`、`accelerate`、`soundfile`、`pyannote.audio`、`onnxruntime`、`kaldi-native-fbank`、`huggingface_hub`、`psutil`，並於註解說明 PyTorch CUDA wheel 依本機 CUDA 版本另由官方索引安裝）與 `win-cloud` 選用依賴群組（含 Web 服務、雲端 ASR、DOCX 匯出與 `psutil`），既有 `mac`／`colab`／`serve`／`dev` 群組不受影響。
+- [x] 新增繁體中文 Windows／WSL2 安裝與驗收指南文件，完整涵蓋三條路線（原生 Windows 11/10 NVIDIA GPU、WSL2 Ubuntu NVIDIA GPU、無 GPU 純雲端）、Python 3.12 與 FFmpeg 安裝、`llama-server.exe`（CUDA 版）與模型設定、`secrets.toml` 家目錄權限與環境變數安全建議、以及兩條端對端實機驗收清單。
+- [x] 確認專案可正常解析套件中繼資料且全量後端與前端測試維持 100% 通過。
+
+## Comments
+
+- 已實作並合併至 `integration/windows-cuda-support`：commit `8f23a8b`（merge `523b064`）。
+- 雙軸 Code Review 補強（`cuda` extra 的 `pyannote.audio` 對齊為 `>=4.2.0`、文件釐清 `nemotron3` 無需 `HF_TOKEN`）已於 commit `480c11e`（merge `fa4112e`）修復。
