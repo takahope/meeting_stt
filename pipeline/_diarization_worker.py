@@ -1,11 +1,11 @@
-"""子程序工作程序：在獨立程序中執行 Mac 本機說話者辨識並將結果寫入 JSON。
+"""子程序工作程序：在獨立程序中執行本機說話者辨識（Mac／CUDA）並將結果寫入 JSON。
 
-用法（由 ``pipeline.diarization_backends._run_mac_diarization_subprocess`` 呼叫）：
+用法（由 ``pipeline.diarization_backends._run_diarization_subprocess`` 呼叫）：
     python pipeline/_diarization_worker.py <task_json_path>
 
 task.json 只含非敏感輸入（絕不寫入任何金鑰或權杖；``HF_TOKEN`` 經環境變數傳遞）：
 {
-  "backend": "nemotron3" | "pyannote-community-1",
+  "backend": "nemotron3" | "pyannote-community-1" | "nemotron3-cuda" | "pyannote-community-1-cuda",
   "wav_path": "/path/to/16k.wav",
   "num_speakers": null | 2,
   "out_path": "/tmp/xxx/result.json"
@@ -33,16 +33,34 @@ def _main(task_json_path: str) -> int:
     out_path = Path(task_data["out_path"])
 
     from pipeline.diarization_backends import (  # noqa: PLC0415
+        _Nemotron3CudaBackend,
+        _PyannoteCommunity1CudaBackend,
+        _is_mac,
         _nemotron3_mac_diarize,
         _pyannote_community1_mac_diarize,
     )
 
     try:
         if backend_name == "nemotron3":
-            turns = _nemotron3_mac_diarize(wav_path, num_speakers=num_speakers)
+            if _is_mac():
+                turns = _nemotron3_mac_diarize(wav_path, num_speakers=num_speakers)
+            else:
+                turns = _Nemotron3CudaBackend().diarize(wav_path, num_speakers=num_speakers)
             embeddings: dict[str, list[float]] = {}
+        elif backend_name == "nemotron3-cuda":
+            turns = _Nemotron3CudaBackend().diarize(wav_path, num_speakers=num_speakers)
+            embeddings = {}
         elif backend_name == "pyannote-community-1":
-            turns, embeddings = _pyannote_community1_mac_diarize(
+            if _is_mac():
+                turns, embeddings = _pyannote_community1_mac_diarize(
+                    wav_path, num_speakers=num_speakers
+                )
+            else:
+                turns, embeddings = _PyannoteCommunity1CudaBackend().diarize_with_embeddings(
+                    wav_path, num_speakers=num_speakers
+                )
+        elif backend_name == "pyannote-community-1-cuda":
+            turns, embeddings = _PyannoteCommunity1CudaBackend().diarize_with_embeddings(
                 wav_path, num_speakers=num_speakers
             )
         else:

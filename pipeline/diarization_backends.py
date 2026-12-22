@@ -90,10 +90,10 @@ class _Nemotron3Backend:
         num_speakers: int | None = None,
         cancel_token: CancelToken | None = None,
     ) -> list[SpeakerTurn]:
-        """執行 Nemotron-3 說話者辨識（Mac 帶取消權杖時走子程序；非 Mac：委派至 CUDA 實作）。"""
+        """執行 Nemotron-3 說話者辨識（帶取消權杖時走子程序；否則依平台執行 MPS 或 CUDA 實作）。"""
         if _is_mac():
             if cancel_token is not None:
-                turns, _ = _run_mac_diarization_subprocess(
+                turns, _ = _run_diarization_subprocess(
                     self.name,
                     wav_path,
                     num_speakers=num_speakers,
@@ -101,8 +101,15 @@ class _Nemotron3Backend:
                 )
                 return turns
             return _nemotron3_mac_diarize(wav_path, num_speakers)
-        else:
-            return _Nemotron3CudaBackend().diarize(wav_path, num_speakers)
+        if cancel_token is not None:
+            turns, _ = _run_diarization_subprocess(
+                "nemotron3-cuda",
+                wav_path,
+                num_speakers=num_speakers,
+                cancel_token=cancel_token,
+            )
+            return turns
+        return _Nemotron3CudaBackend().diarize(wav_path, num_speakers)
 
     def diarize_with_embeddings(
         self,
@@ -225,17 +232,23 @@ class _PyannoteCommunity1Backend:
         """執行 pyannote 4.x 說話者辨識並同時回傳依標籤對應的 L2 正規化原生向量。"""
         if _is_mac():
             if cancel_token is not None:
-                return _run_mac_diarization_subprocess(
+                return _run_diarization_subprocess(
                     self.name,
                     wav_path,
                     num_speakers=num_speakers,
                     cancel_token=cancel_token,
                 )
             return _pyannote_community1_mac_diarize(wav_path, num_speakers)
-        else:
-            return _PyannoteCommunity1CudaBackend().diarize_with_embeddings(
-                wav_path, num_speakers=num_speakers
+        if cancel_token is not None:
+            return _run_diarization_subprocess(
+                "pyannote-community-1-cuda",
+                wav_path,
+                num_speakers=num_speakers,
+                cancel_token=cancel_token,
             )
+        return _PyannoteCommunity1CudaBackend().diarize_with_embeddings(
+            wav_path, num_speakers=num_speakers
+        )
 
 
 def _ensure_torchaudio_compat() -> None:
@@ -295,6 +308,26 @@ def _extract_diarization_output(
     return turns, embeddings_by_label
 
 
+def _load_pyannote_audio_input(wav_path: Path) -> Any:
+    """優先以 ``soundfile`` 讀取 WAV 並轉為 pyannote 波形張量字典，避免 Windows 缺少解碼外掛。
+
+    回傳 ``{"waveform": tensor, "sample_rate": sr}``，其中 ``tensor`` 為
+    ``float32``、形狀 ``(channels, samples)``（單聲道為 ``(1, samples)``）的連續張量；
+    若讀取或轉張量失敗則退回直接傳遞 ``str(wav_path)``。
+    """
+    try:
+        import numpy as np  # noqa: PLC0415
+        import soundfile as sf  # noqa: PLC0415
+        import torch  # noqa: PLC0415
+
+        data, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+        # soundfile 回傳 (samples, channels)，pyannote 期望 (channels, samples)。
+        waveform_np = np.ascontiguousarray(data.T, dtype=np.float32)
+        return {"waveform": torch.from_numpy(waveform_np), "sample_rate": int(sr)}
+    except Exception:  # noqa: BLE001
+        return str(wav_path)
+
+
 def _pyannote_community1_mac_diarize(
     wav_path: Path,
     num_speakers: int | None = None,
@@ -321,7 +354,8 @@ def _pyannote_community1_mac_diarize(
         if num_speakers is not None:
             diarization_kwargs["num_speakers"] = num_speakers
 
-        diarization = pipeline_inst(str(wav_path), **diarization_kwargs)
+        audio_input = _load_pyannote_audio_input(wav_path)
+        diarization = pipeline_inst(audio_input, **diarization_kwargs)
         return _extract_diarization_output(diarization)
 
     finally:
@@ -511,7 +545,8 @@ class _PyannoteCommunity1CudaBackend:
             if num_speakers is not None:
                 diarization_kwargs["num_speakers"] = num_speakers
 
-            diarization = pipeline_inst(str(wav_path), **diarization_kwargs)
+            audio_input = _load_pyannote_audio_input(wav_path)
+            diarization = pipeline_inst(audio_input, **diarization_kwargs)
             return _extract_diarization_output(diarization)
 
         finally:
@@ -556,14 +591,14 @@ def list_backends() -> list[str]:
     return list(_REGISTRY)
 
 
-def _run_mac_diarization_subprocess(
+def _run_diarization_subprocess(
     backend_name: str,
     wav_path: Path,
     *,
     num_speakers: int | None = None,
     cancel_token: CancelToken | None = None,
 ) -> tuple[list[SpeakerTurn], dict[str, list[float]]]:
-    """於獨立子程序執行 Mac 本機說話者辨識，僅以暫存 JSON 傳遞非敏感輸入與結果。"""
+    """於獨立子程序執行本機說話者辨識（Mac／CUDA），僅以暫存 JSON 傳遞非敏感輸入與結果。"""
     if cancel_token is not None:
         cancel_token.raise_if_cancelled()
 
@@ -638,6 +673,10 @@ def _run_mac_diarization_subprocess(
 
         stderr_tail = err_log.read_text(encoding="utf-8", errors="replace")[-200:] if err_log.is_file() else ""
         raise RuntimeError(f"說話者辨識子程序未產生結果（exit {proc.returncode}）：{stderr_tail}")
+
+
+# 保留舊名稱別名以維持既有呼叫端與測試相容。
+_run_mac_diarization_subprocess = _run_diarization_subprocess
 
 
 def run_diarization_with_embeddings(
