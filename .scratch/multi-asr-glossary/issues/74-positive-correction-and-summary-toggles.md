@@ -2,7 +2,7 @@
 
 **Labels:** `ready-for-agent`
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Blocked by:** —
 
@@ -98,3 +98,10 @@
 - 「校正開啟」僅代表流程允許呼叫校正 Provider；若沒有有效 Provider，仍依目前規則略過 LLM。執行期例外及降級也不在本次改變範圍。
 - Web 空設定下不自動產生 Summary 的現行行為必須保留。ADR 0001 所記錄的 CLI 雲端 Summary 預設與後續 Web 隱私預設差異，不因本次介面調整而重新決策。
 - 先前已確認調整範圍為三個實際操作介面、保留現有預設，以及採用「校正」與「總結」兩個正向短標籤。
+
+## 實作與審查結果
+
+- 實作 commit：`3bcbc29`（`feat(web): 正向化校正與總結開關`）；依 TDD 先讓新增案例在舊實作失敗，再完成實作。
+- Spec review：無缺漏、部分實作、scope creep 或錯誤語意。
+- Standards review：英文章節標題遵循使用者指定的 to-spec 固定模板；「校正／總結」是使用者明確確認的短標籤。六處正向／反向映射由整合測試分別保護，不為簡單轉換新增非必要 adapter。使用者已確認維持上述決策。
+- 整合驗證：完整前端測試 13 個測試檔、177 項通過；TypeScript 檢查與 Vite production build 通過。
