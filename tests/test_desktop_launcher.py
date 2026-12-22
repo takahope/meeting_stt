@@ -571,13 +571,18 @@ def test_tray_menu_labels_and_quit_flow(tmp_path: Path) -> None:
     opened_urls: list[str] = []
     opened_logs: list[Path] = []
     confirm_answers = iter([False, True])
+    confirm_calls: list[str] = []
+
+    def _confirm(msg: str) -> bool:
+        confirm_calls.append(msg)
+        return next(confirm_answers)
 
     launcher = DesktopLauncher(
         paths,
         process_factory=lambda *_a: proc,
         health_check=lambda _p: True,
         status_check=lambda _p: {"queue": {"running_job_id": "job-tray", "cancelling": 0}},
-        confirm_quit=lambda _m: next(confirm_answers),
+        confirm_quit=_confirm,
         open_browser=lambda u: (opened_urls.append(u) or True),
         open_logs=lambda p: (opened_logs.append(p) or True),
         port_finder=lambda _s, _e: 8765,
@@ -627,10 +632,18 @@ def test_tray_menu_labels_and_quit_flow(tmp_path: Path) -> None:
             ]
             items[0].action(self, items[0])  # 開啟工作台
             items[1].action(self, items[1])  # 查看日誌
-            items[3].action(self, items[3])  # 第一次結束（取消）
+            items[3].action(self, items[3])  # 第一次結束（取消；非同步背景執行緒）
+            # 等待背景退出執行緒完成第一次處理
+            deadline = __import__("time").monotonic() + 2.0
+            while len(confirm_calls) < 1 and __import__("time").monotonic() < deadline:
+                __import__("time").sleep(0.01)
+            __import__("time").sleep(0.05)
             assert self.stopped is False
             assert proc.terminated is False
             items[3].action(self, items[3])  # 第二次結束（確認）
+            deadline = __import__("time").monotonic() + 2.0
+            while not self.stopped and __import__("time").monotonic() < deadline:
+                __import__("time").sleep(0.01)
             assert self.stopped is True
 
     class FakePystray:
@@ -886,3 +899,156 @@ def test_meeting_cli_help_lists_desktop_subcommand() -> None:
     )
     assert completed.returncode == 0
     assert "desktop" in completed.stdout
+
+
+def test_main_base_python_path_keeps_backend_on_venv_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pipeline.desktop import launcher as launcher_mod
+    from pipeline.desktop.runtime import RuntimeMeta, SyncResult, venv_python_path
+
+    runtime_dir = tmp_path / "runtime"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    base_py = tmp_path / "bundled" / "python3"
+    base_py.parent.mkdir(parents=True)
+    base_py.write_text("", encoding="utf-8")
+
+    paths = _paths_from_runtime_dir(runtime_dir)
+    venv_py = venv_python_path(paths.venv_dir)
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("", encoding="utf-8")
+
+    sync_python_args: list[Path | str | None] = []
+    captured_backend_cmd: list[str] = []
+    captured_backend_env: dict[str, str] = {}
+
+    class _FakeRuntimeManager:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def sync(self, _app_dir: Any, **kwargs: Any) -> SyncResult:
+            sync_python_args.append(kwargs.get("python_path"))
+            meta = RuntimeMeta(
+                app_version="0.2.0",
+                python_major_minor="3.12",
+                gpu_mode="cloud",
+                updated_at="2026-01-01T00:00:00+00:00",
+            )
+            return SyncResult(
+                ok=True,
+                rebuilt=False,
+                skipped=True,
+                meta=meta,
+                venv_python=venv_py,
+                commands=(),
+                message="ok",
+            )
+
+    monkeypatch.setattr(launcher_mod, "RuntimeManager", _FakeRuntimeManager)
+    monkeypatch.setattr(launcher_mod, "run_tray_or_wait", lambda *_a, **_kw: 0)
+    monkeypatch.setenv("PYTHONPATH", str(app_dir))
+
+    def _fake_start(self: DesktopLauncher) -> StartResult:
+        cmd = self._build_backend_command(8765)
+        captured_backend_cmd.extend(cmd)
+        captured_backend_env.update(self._build_backend_env())
+        return StartResult(
+            mode="started",
+            port=8765,
+            url="http://127.0.0.1:8765/",
+            pid=9999,
+        )
+
+    monkeypatch.setattr(DesktopLauncher, "start", _fake_start)
+
+    rc = launcher_mod.main(
+        [
+            "--app-dir",
+            str(app_dir),
+            "--runtime-dir",
+            str(runtime_dir),
+            "--app-version",
+            "0.2.0",
+            "--base-python-path",
+            str(base_py),
+            "--no-browser",
+            "--headless",
+        ]
+    )
+    assert rc == 0
+    assert sync_python_args == [base_py]
+    assert captured_backend_cmd[0] == str(venv_py)
+    assert captured_backend_cmd[0] != str(base_py)
+    assert "PYTHONPATH" not in captured_backend_env
+
+
+def test_main_healthy_lock_attaches_without_calling_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pipeline.desktop import launcher as launcher_mod
+
+    paths = _make_paths(tmp_path)
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    write_lock_file(paths.lock_path, LockInfo(pid=7777, port=8770, started_at="2026-12-22T18:00:00Z"))
+
+    sync_called = False
+    opened_urls: list[str] = []
+
+    class _FailIfSynced:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def sync(self, *_args: Any, **_kwargs: Any) -> Any:
+            nonlocal sync_called
+            sync_called = True
+            raise AssertionError("已有健康執行中實例時不得執行 sync()")
+
+    monkeypatch.setattr(launcher_mod, "RuntimeManager", _FailIfSynced)
+    monkeypatch.setattr(launcher_mod, "default_is_pid_alive", lambda pid: pid == 7777)
+    monkeypatch.setattr(launcher_mod, "default_health_check", lambda port, **_kw: port == 8770)
+    monkeypatch.setattr(launcher_mod, "default_open_browser", lambda url: (opened_urls.append(url) or True))
+
+    rc = launcher_mod.main(
+        [
+            "--app-dir",
+            str(app_dir),
+            "--runtime-dir",
+            str(paths.runtime_dir),
+            "--app-version",
+            "0.2.0",
+        ]
+    )
+    assert rc == 0
+    assert sync_called is False
+    assert opened_urls == ["http://127.0.0.1:8770/"]
+    assert not paths.logs_dir.exists()
+
+
+def test_failed_start_before_lock_write_does_not_unlink_other_lock(tmp_path: Path) -> None:
+    paths = _make_paths(tmp_path)
+    paths.runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    def _spawn_then_race(_cmd: Sequence[str], _env: dict[str, str], _log: IO[str] | None) -> FakeProc:
+        # 模擬另一實例在啟動途中寫入新鎖檔
+        write_lock_file(paths.lock_path, LockInfo(pid=9999, port=8799, started_at="2026-12-22T18:00:00Z"))
+        return FakeProc(pid=1111, exit_code_immediately=1)
+
+    launcher = DesktopLauncher(
+        paths,
+        process_factory=_spawn_then_race,
+        health_check=lambda _p: False,
+        open_browser=lambda _u: True,
+        port_finder=lambda _s, _e: 8765,
+    )
+    with pytest.raises(LauncherError, match="意外結束"):
+        launcher.start()
+
+    # 不可誤刪其他實例的鎖檔
+    surviving = read_lock_file(paths.lock_path)
+    assert surviving is not None
+    assert surviving.pid == 9999
+    assert surviving.port == 8799

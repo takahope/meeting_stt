@@ -184,20 +184,29 @@ def test_iss_shortcuts_and_run_flags_match_desktop_clis() -> None:
         used_flags = _extract_long_flags(params)
         unknown = used_flags - launcher_flags
         assert not unknown, f"捷徑使用未定義的 launcher CLI 參數：{unknown}"
+        assert "--base-python-path" in used_flags, "捷徑應使用 --base-python-path 以免覆寫後端 .venv"
+        assert "--python-path" not in used_flags, "捷徑不可使用 --python-path 覆寫後端執行檔"
 
     run_lines = _strip_ini_comments(sections["Run"])
-    sync_entries = [l for l in run_lines if "pipeline.desktop.runtime sync" in l]
     gpu_entries = [l for l in run_lines if "pipeline.desktop.runtime install-gpu" in l]
     launch_entries = [l for l in run_lines if "pipeline.desktop.launcher" in l]
+    code = _strip_pascal_comments(sections["Code"])
 
-    assert len(sync_entries) == 1, "應包含運行期 sync 步驟"
-    assert len(gpu_entries) == 1, "應包含可選 GPU 套件 install-gpu 步驟"
-    assert len(launch_entries) == 1, "應包含安裝完成後立即啟動桌面啟動器步驟"
-
-    sync_flags_used = _extract_long_flags(_extract_iss_param(sync_entries[0]))
+    # runtime sync 已改為於 [Code] CurStepChanged(ssPostInstall) 檢查結束碼並提示錯誤日誌
+    assert "CurStepChanged" in code
+    assert "ssPostInstall" in code
+    assert "pipeline.desktop.runtime sync" in code
+    assert "MsgBox" in code
+    assert "sync.log" in code
+    sync_code_match = re.search(r"-m pipeline\.desktop\.runtime sync[^']*", code)
+    assert sync_code_match is not None
+    sync_flags_used = _extract_long_flags(sync_code_match.group(0))
     assert not (sync_flags_used - sync_flags), f"sync 參數不符：{sync_flags_used - sync_flags}"
     assert "--app-dir" in sync_flags_used
     assert "--app-version" in sync_flags_used
+
+    assert len(gpu_entries) == 1, "應包含可選 GPU 套件 install-gpu 步驟"
+    assert len(launch_entries) == 1, "應包含安裝完成後立即啟動桌面啟動器步驟"
 
     gpu_entry = gpu_entries[0]
     gpu_params = _extract_iss_param(gpu_entry)
@@ -214,6 +223,9 @@ def test_iss_shortcuts_and_run_flags_match_desktop_clis() -> None:
     assert "pythonw.exe" in launch_entry or "{#MyAppExeName}" in launch_entry
     launch_flags_used = _extract_long_flags(_extract_iss_param(launch_entry))
     assert not (launch_flags_used - launcher_flags), f"launch 參數不符：{launch_flags_used - launcher_flags}"
+    assert "--base-python-path" in launch_flags_used
+    assert "--python-path" not in launch_flags_used
+    assert "--skip-sync" in launch_flags_used
     assert "postinstall" in launch_entry
     assert "nowait" in launch_entry
 
@@ -335,6 +347,12 @@ def test_build_installer_ps1_structure_and_invariants() -> None:
     for macro in ("/DMyAppVersion=", "/DStageDir=", "/DOutputDir=", "/DCudaIndexUrl="):
         assert macro in active, f"iscc 呼叫缺少巨集參數：{macro}"
 
+    # 檢查排除清單與原生 tar.exe 偏好及暫存區 pyproject.toml 版本同步
+    for excluded in ('".env"', '".env.*"', '".DS_Store"'):
+        assert excluded in active, f"build_installer.ps1 缺少排除項目：{excluded}"
+    assert r"System32\tar.exe" in active
+    assert "pyproject.toml" in active and "pep440Pattern" in active
+
     # 檢查原生命令結束碼
     assert "$LASTEXITCODE" in active
 
@@ -344,9 +362,10 @@ def test_build_installer_ps1_syntax_with_pwsh_if_available() -> None:
     if pwsh is None:
         pytest.skip("本機未安裝 pwsh，略過 PowerShell 語法解析檢查")
 
+    escaped_ps1_path = str(PS1_PATH).replace("'", "''")
     script = (
         "$errors = $null; "
-        f"[System.Management.Automation.Language.Parser]::ParseFile('{PS1_PATH}', [ref]$null, [ref]$errors) | Out-Null; "
+        f"[System.Management.Automation.Language.Parser]::ParseFile('{escaped_ps1_path}', [ref]$null, [ref]$errors) | Out-Null; "
         "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }"
     )
     completed = subprocess.run(

@@ -17,13 +17,18 @@ SMOKE_MODE=0
 SKIP_WEB_BUILD=0
 KEEP_APP=0
 
-# 預設釘選之 Apple Silicon (arm64) 工具鏈版本（可透過 CLI 參數覆寫）
-DEFAULT_PYTHON_STANDALONE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20240713/cpython-3.12.4%2B20240713-aarch64-apple-darwin-install_only.tar.gz"
-DEFAULT_UV_VERSION="0.13.5"
+# 預設釘選之 Apple Silicon (arm64) 工具鏈版本（與 Windows build_installer.ps1 對齊；可透過 CLI 參數覆寫）
+DEFAULT_PYTHON_STANDALONE_VERSION="3.12.8"
+DEFAULT_PYTHON_STANDALONE_TAG="20250106"
+DEFAULT_PYTHON_STANDALONE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${DEFAULT_PYTHON_STANDALONE_TAG}/cpython-${DEFAULT_PYTHON_STANDALONE_VERSION}%2B${DEFAULT_PYTHON_STANDALONE_TAG}-aarch64-apple-darwin-install_only.tar.gz"
+DEFAULT_UV_VERSION="0.5.14"
 
 PYTHON_STANDALONE_URL="$DEFAULT_PYTHON_STANDALONE_URL"
+PYTHON_SHA256=""
 UV_VERSION="$DEFAULT_UV_VERSION"
+UV_SHA256=""
 FFMPEG_BIN=""
+FFMPEG_SHA256=""
 FFPROBE_BIN=""
 UV_BIN=""
 
@@ -64,8 +69,11 @@ usage() {
                                  搭配 --smoke 且 web/dist 不存在時建立最小有效 index.html）
   --keep-app                     除了 .dmg 外，同步保留 MeetingSTT.app 至輸出目錄以便檢驗
   --python-standalone-url <URL>  指定 python-build-standalone（aarch64-apple-darwin）下載網址
-  --uv-version <VER>             指定下載之 uv 版本號（預設：0.13.5）
+  --python-sha256 <HASH>         驗證 python-build-standalone 壓縮檔 SHA-256
+  --uv-version <VER>             指定下載之 uv 版本號（預設：0.5.14）
+  --uv-sha256 <HASH>             驗證 uv 壓縮檔 SHA-256
   --ffmpeg-bin <PATH>            指定要隨附的 ffmpeg 執行檔路徑
+  --ffmpeg-sha256 <HASH>         驗證 ffmpeg 執行檔 SHA-256
   --ffprobe-bin <PATH>           指定要隨附的 ffprobe 執行檔路徑
   --uv-bin <PATH>                指定要隨附的 uv 執行檔路徑
   -h, --help                     顯示本說明訊息
@@ -119,12 +127,75 @@ install_executable() {
   chmod 755 "$dst"
 }
 
+assert_file_sha256() {
+  local file_path="$1"
+  local expected_sha256="$2"
+  local label="$3"
+
+  command -v shasum >/dev/null 2>&1 || die "找不到 shasum，無法驗證 $label 之 SHA-256 校驗碼。"
+  local actual=""
+  actual="$(shasum -a 256 "$file_path" | awk '{print tolower($1)}')"
+  log_info "$label SHA-256: $actual"
+
+  if [[ -n "${expected_sha256//[[:space:]]/}" ]]; then
+    local expected=""
+    expected="$(printf '%s' "$expected_sha256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    if [[ "$actual" != "$expected" ]]; then
+      rm -f "$file_path"
+      die "$label SHA-256 校驗失敗！預期 $expected，實際 $actual。"
+    fi
+    log_info "$label SHA-256 校驗通過。"
+  else
+    log_warn "未指定 $label 之 SHA-256 預期值，建議正式發行時傳入校驗碼以鎖定產物。"
+  fi
+}
+
 download_file() {
   local url="$1"
   local dst="$2"
+  local expected_sha256="${3:-}"
+  local label="${4:-下載檔案}"
   command -v curl >/dev/null 2>&1 || die "找不到 curl，無法下載外部相依工具。"
   log_info "正在下載：$url"
   curl -fSL --retry 3 --retry-delay 2 -o "$dst" "$url"
+  assert_file_sha256 "$dst" "$expected_sha256" "$label"
+}
+
+sync_staged_pyproject_version() {
+  local pyproject_path="$1"
+  local target_version="$2"
+  [[ -f "$pyproject_path" ]] || return 0
+  command -v python3 >/dev/null 2>&1 || {
+    log_warn "找不到 python3，略過同步暫存區 pyproject.toml 版本號。"
+    return 0
+  }
+  python3 - "$pyproject_path" "$target_version" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+version = sys.argv[2]
+pep440 = re.compile(
+    r"^\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?(\+[A-Za-z0-9]+(\.[A-Za-z0-9]+)*)?$"
+)
+if not pep440.match(version):
+    print(f"[WARN] 版本號 {version} 非標準 PEP 440 格式，保留暫存區 pyproject.toml 原版本號。", file=sys.stderr)
+    raise SystemExit(0)
+
+text = path.read_text(encoding="utf-8")
+updated, count = re.subn(
+    r'(?ms)(^\[project\][^\[]*?^version\s*=\s*")[^"]+(")',
+    rf"\g<1>{version}\g<2>",
+    text,
+    count=1,
+)
+if count == 1:
+    path.write_text(updated, encoding="utf-8")
+    print(f"[INFO] 已同步暫存區 pyproject.toml 版本號：{version}")
+else:
+    print("[WARN] 未於暫存區 pyproject.toml 找到 [project] version 欄位，未變更。", file=sys.stderr)
+PYEOF
 }
 
 while [[ $# -gt 0 ]]; do
@@ -161,14 +232,29 @@ while [[ $# -gt 0 ]]; do
       PYTHON_STANDALONE_URL="$2"
       shift 2
       ;;
+    --python-sha256)
+      require_value "$1" "$#"
+      PYTHON_SHA256="$2"
+      shift 2
+      ;;
     --uv-version)
       require_value "$1" "$#"
       UV_VERSION="$2"
       shift 2
       ;;
+    --uv-sha256)
+      require_value "$1" "$#"
+      UV_SHA256="$2"
+      shift 2
+      ;;
     --ffmpeg-bin)
       require_value "$1" "$#"
       FFMPEG_BIN="$2"
+      shift 2
+      ;;
+    --ffmpeg-sha256)
+      require_value "$1" "$#"
+      FFMPEG_SHA256="$2"
       shift 2
       ;;
     --ffprobe-bin)
@@ -225,6 +311,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 APP_RES_DIR="$RESOURCES_DIR/app"
 WEB_DIST_RES_DIR="$RESOURCES_DIR/web_dist"
 BIN_RES_DIR="$RESOURCES_DIR/bin"
+LIB_RES_DIR="$RESOURCES_DIR/lib"
 PYTHON_RES_DIR="$RESOURCES_DIR/python"
 DMG_ROOT="$WORK_DIR/dmg_root"
 DMG_PATH="$OUT_DIR/${APP_NAME}-${VERSION}-arm64.dmg"
@@ -280,6 +367,7 @@ rsync -a \
   --exclude '.scratch/' \
   --exclude 'out/' \
   --exclude 'output/' \
+  --exclude 'eval_runs/' \
   --exclude 'secrets.toml' \
   --exclude '.env' \
   --exclude '.env.*' \
@@ -287,6 +375,13 @@ rsync -a \
   --exclude '*.mp3' \
   --exclude '*.mp4' \
   --exclude '*.wav' \
+  --exclude '*.srt' \
+  --exclude '*.docx' \
+  --exclude '*_transcript.md' \
+  --exclude '*_summary.md' \
+  --exclude '*_summary_*.md' \
+  --exclude '*_raw_asr.json' \
+  --exclude '*_eval*.json' \
   --exclude '*.tmp' \
   "$REPO_ROOT/pipeline" "$APP_RES_DIR/"
 
@@ -295,35 +390,169 @@ rsync -a \
   "$REPO_ROOT/pyproject.toml" \
   "$APP_RES_DIR/"
 
+# 僅更新暫存區 pyproject.toml 版本號，不更動受版控的原始檔
+sync_staged_pyproject_version "$APP_RES_DIR/pyproject.toml" "$VERSION"
+
 printf '%s\n' "$VERSION" > "$RESOURCES_DIR/VERSION"
 
 # 3. 準備隨附二進位工具（ffmpeg / ffprobe / uv）與獨立 Python 3.12
+extract_non_system_deps() {
+  local mach_o="$1"
+  otool -L "$mach_o" | tail -n +2 | awk '{print $1}' | grep -E '^(/opt/homebrew/|/usr/local/)' || true
+}
+
+bundle_portable_binary() {
+  local label="$1"
+  local src_path="$2"
+  local dst_path="$3"
+
+  install_executable "$src_path" "$dst_path"
+
+  if ! command -v otool >/dev/null 2>&1 || ! command -v install_name_tool >/dev/null 2>&1; then
+    log_warn "找不到 otool 或 install_name_tool，略過 $label 動態函式庫可攜性重寫。"
+    return 0
+  fi
+
+  local initial_deps=""
+  initial_deps="$(extract_non_system_deps "$dst_path")"
+  if [[ -z "$initial_deps" ]]; then
+    log_info "$label 無 /opt/homebrew 或 /usr/local 動態相依，已可直接隨附。"
+    return 0
+  fi
+
+  log_info "偵測到 $label 連結至 Homebrew／/usr/local 動態函式庫，開始遞迴複製並重寫 install name..."
+  mkdir -p "$LIB_RES_DIR"
+
+  python3 - "$dst_path" "$LIB_RES_DIR" <<'PYEOF'
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+main_bin = Path(sys.argv[1])
+lib_dir = Path(sys.argv[2])
+prefix_re = re.compile(r"^(/opt/homebrew/|/usr/local/)")
+
+def list_non_system_deps(target: Path) -> list[str]:
+    out = subprocess.check_output(["otool", "-L", str(target)], text=True, errors="replace")
+    deps: list[str] = []
+    for line in out.splitlines()[1:]:
+        dep = line.strip().split(" (", 1)[0].strip()
+        if dep and prefix_re.match(dep):
+            deps.append(dep)
+    return deps
+
+def ensure_writable(path: Path) -> None:
+    mode = path.stat().st_mode
+    if not (mode & stat.S_IWUSR):
+        path.chmod(mode | stat.S_IWUSR)
+
+copied_by_name: dict[str, Path] = {}
+queue: list[tuple[Path, bool]] = [(main_bin, True)]
+processed: set[Path] = set()
+
+while queue:
+    current, is_main = queue.pop(0)
+    resolved_current = current.resolve()
+    if resolved_current in processed:
+        continue
+    processed.add(resolved_current)
+
+    deps = list_non_system_deps(current)
+    changes: list[tuple[str, str]] = []
+    for dep in deps:
+        dep_path = Path(dep)
+        if not dep_path.exists():
+            print(f"[ERROR] 找不到動態函式庫相依檔案：{dep}（被 {current} 引用）", file=sys.stderr)
+            raise SystemExit(1)
+        real_dep = dep_path.resolve()
+        # 統一使用被引用名稱作為檔名，避免同庫別名重複複製
+        lib_name = dep_path.name
+        dst_lib = lib_dir / lib_name
+        if lib_name not in copied_by_name:
+            if not dst_lib.exists():
+                shutil.copy2(real_dep, dst_lib)
+                ensure_writable(dst_lib)
+                subprocess.check_call(["install_name_tool", "-id", f"@loader_path/{lib_name}", str(dst_lib)])
+            copied_by_name[lib_name] = dst_lib
+            queue.append((dst_lib, False))
+        new_ref = f"@loader_path/../lib/{lib_name}" if is_main else f"@loader_path/{lib_name}"
+        changes.append((dep, new_ref))
+
+    if changes:
+        ensure_writable(current)
+        cmd = ["install_name_tool"]
+        for old_ref, new_ref in changes:
+            cmd.extend(["-change", old_ref, new_ref])
+        cmd.append(str(current))
+        subprocess.check_call(cmd)
+
+# 嚴格複驗：主執行檔與所有隨附 dylib 皆不得殘留 /opt/homebrew/ 或 /usr/local/ 參照
+targets_to_verify = [main_bin, *sorted(lib_dir.glob("*.dylib"))]
+leaks: list[str] = []
+for target in targets_to_verify:
+    remaining = list_non_system_deps(target)
+    if remaining:
+        leaks.append(f"{target.name}: {', '.join(remaining)}")
+
+if leaks:
+    print("[ERROR] 動態函式庫可攜性複驗失敗，仍殘留非系統路徑參照：", file=sys.stderr)
+    for leak in leaks:
+        print(f"  - {leak}", file=sys.stderr)
+    raise SystemExit(1)
+
+print(f"[INFO] 已完成 {main_bin.name} 可攜性重寫（共隨附 {len(copied_by_name)} 個動態函式庫，複驗通過）。")
+PYEOF
+
+  if command -v codesign >/dev/null 2>&1; then
+    for dylib_file in "$LIB_RES_DIR"/*.dylib; do
+      if [[ -f "$dylib_file" ]]; then
+        codesign --force --sign - "$dylib_file" >/dev/null
+      fi
+    done
+    codesign --force --sign - "$dst_path" >/dev/null
+  fi
+}
+
 bundle_optional_binary() {
   local label="$1"
   local explicit_path="$2"
   local dest_name="$3"
+  local portable="${4:-0}"
+  local expected_sha256="${5:-}"
+  local src_path=""
 
   if [[ -n "$explicit_path" ]]; then
     [[ -x "$explicit_path" ]] || die "指定的 $label 執行檔不存在或無法執行：$explicit_path"
     log_info "隨附指定 $label：$explicit_path"
-    install_executable "$explicit_path" "$BIN_RES_DIR/$dest_name"
-    return 0
-  fi
-
-  if [[ "$SMOKE_MODE" -eq 1 ]]; then
+    src_path="$explicit_path"
+  elif [[ "$SMOKE_MODE" -eq 1 ]]; then
     log_info "煙霧驗證模式：略過自動下載／複製 $label。"
     return 0
+  else
+    local host_path=""
+    host_path="$(command -v "$dest_name" 2>/dev/null || true)"
+    if [[ -n "$host_path" ]]; then
+      log_info "隨附系統 $label：$host_path"
+      src_path="$host_path"
+    else
+      return 1
+    fi
   fi
 
-  local host_path=""
-  host_path="$(command -v "$dest_name" 2>/dev/null || true)"
-  if [[ -n "$host_path" ]]; then
-    log_info "隨附系統 $label：$host_path"
-    install_executable "$host_path" "$BIN_RES_DIR/$dest_name"
-    return 0
+  if [[ -n "${expected_sha256//[[:space:]]/}" ]]; then
+    assert_file_sha256 "$src_path" "$expected_sha256" "$label"
   fi
 
-  return 1
+  if [[ "$portable" -eq 1 ]]; then
+    bundle_portable_binary "$label" "$src_path" "$BIN_RES_DIR/$dest_name"
+  else
+    install_executable "$src_path" "$BIN_RES_DIR/$dest_name"
+  fi
+  return 0
 }
 
 if [[ "$SMOKE_MODE" -eq 1 ]]; then
@@ -353,18 +582,18 @@ else
     UV_EXTRACT_DIR="$WORK_DIR/uv_extract"
     UV_URL="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-aarch64-apple-darwin.tar.gz"
     mkdir -p "$UV_EXTRACT_DIR"
-    download_file "$UV_URL" "$UV_ARCHIVE"
+    download_file "$UV_URL" "$UV_ARCHIVE" "$UV_SHA256" "uv"
     tar -xzf "$UV_ARCHIVE" -C "$UV_EXTRACT_DIR"
     EXTRACTED_UV="$(find "$UV_EXTRACT_DIR" -type f -name uv | head -n 1 || true)"
     [[ -n "$EXTRACTED_UV" ]] || die "解壓 uv 壓縮檔後找不到 uv 執行檔。"
     install_executable "$EXTRACTED_UV" "$BIN_RES_DIR/uv"
   fi
 
-  # ffmpeg / ffprobe
-  if ! bundle_optional_binary "ffmpeg" "$FFMPEG_BIN" "ffmpeg"; then
+  # ffmpeg / ffprobe（自動偵測並打包 Homebrew/usr/local 動態函式庫以確保可攜性）
+  if ! bundle_optional_binary "ffmpeg" "$FFMPEG_BIN" "ffmpeg" 1 "$FFMPEG_SHA256"; then
     die "找不到 ffmpeg。請透過 --ffmpeg-bin <PATH> 指定，或先執行：brew install ffmpeg"
   fi
-  if ! bundle_optional_binary "ffprobe" "$FFPROBE_BIN" "ffprobe"; then
+  if ! bundle_optional_binary "ffprobe" "$FFPROBE_BIN" "ffprobe" 1; then
     die "找不到 ffprobe。請透過 --ffprobe-bin <PATH> 指定，或先執行：brew install ffmpeg"
   fi
 
@@ -372,7 +601,7 @@ else
   PY_ARCHIVE="$WORK_DIR/python-standalone-aarch64-apple-darwin.tar.gz"
   PY_EXTRACT_DIR="$WORK_DIR/python_extract"
   mkdir -p "$PY_EXTRACT_DIR"
-  download_file "$PYTHON_STANDALONE_URL" "$PY_ARCHIVE"
+  download_file "$PYTHON_STANDALONE_URL" "$PY_ARCHIVE" "$PYTHON_SHA256" "python-build-standalone"
   tar -xzf "$PY_ARCHIVE" -C "$PY_EXTRACT_DIR"
   [[ -d "$PY_EXTRACT_DIR/python" ]] || die "解壓 python-build-standalone 後找不到 python/ 目錄。"
   rm -rf "$PYTHON_RES_DIR"
@@ -450,16 +679,9 @@ if [[ -f "$VERSION_FILE" ]]; then
 fi
 
 if [[ -d "$BIN_DIR" ]]; then
-  export PATH="$BIN_DIR:$PATH"
+  export PATH="$BIN_DIR:${PATH:-}"
 fi
 export PYTHONUTF8=1
-
-# runtime/.venv 尚未建立前，確保可由隨附 app 目錄匯入 pipeline.desktop.launcher
-if [[ -n "${PYTHONPATH:-}" ]]; then
-  export PYTHONPATH="$APP_DIR:$PYTHONPATH"
-else
-  export PYTHONPATH="$APP_DIR"
-fi
 
 PYTHON_BIN=""
 if [[ -x "$BUNDLED_PYTHON" ]]; then
@@ -485,14 +707,20 @@ LAUNCHER_ARGS=(
 )
 
 if [[ -x "$BUNDLED_PYTHON" ]]; then
-  LAUNCHER_ARGS+=(--python-path "$BUNDLED_PYTHON")
+  LAUNCHER_ARGS+=(--base-python-path "$BUNDLED_PYTHON")
 fi
 
 if [[ -x "$BUNDLED_UV" ]]; then
   LAUNCHER_ARGS+=(--uv-path "$BUNDLED_UV")
 fi
 
-exec "$PYTHON_BIN" "${LAUNCHER_ARGS[@]}" ${1+"$@"}
+# 僅於啟動 launcher 行程時內聯注入 PYTHONPATH="$APP_DIR"，避免全域污染後端 .venv 匯入解析
+LAUNCHER_PYTHONPATH="$APP_DIR"
+if [[ -n "${PYTHONPATH:-}" ]]; then
+  LAUNCHER_PYTHONPATH="$APP_DIR:$PYTHONPATH"
+fi
+
+exec env PYTHONPATH="$LAUNCHER_PYTHONPATH" "$PYTHON_BIN" "${LAUNCHER_ARGS[@]}" ${1+"$@"}
 EOF
 chmod 755 "$MACOS_DIR/$APP_NAME"
 
@@ -501,6 +729,14 @@ if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
 fi
 bash -n "$MACOS_DIR/$APP_NAME"
+
+# 進行 ad-hoc 程式碼簽署，避免 Apple Silicon 將未簽署套件誤判為「已損毀」
+if command -v codesign >/dev/null 2>&1; then
+  log_info "執行 ad-hoc 程式碼簽署（codesign --force --deep --sign -）..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+else
+  log_warn "找不到 codesign，略過 ad-hoc 簽署。"
+fi
 
 # 6. 組裝 DMG 暫存根目錄並以 hdiutil 封裝
 log_info "組裝 .dmg 映像檔內容（含 /Applications 替身）..."

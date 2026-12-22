@@ -73,19 +73,16 @@ Source: "{#StageDir}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recurses
 Source: "{#StageDir}\web_dist\*"; DestDir: "{app}\web_dist"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-; 使用 pythonw.exe 啟動，避免出現黑色主控台視窗
-Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\python\{#MyAppExeName}"; Parameters: "-m pipeline.desktop.launcher --app-dir ""{app}\app"" --static-dir ""{app}\web_dist"" --bin-dir ""{app}\bin"" --python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --app-version ""{#MyAppVersion}"" --cuda-index-url ""{#CudaIndexUrl}"""; WorkingDir: "{app}"; Comment: "啟動{#MyAppName}（本機 127.0.0.1 服務與系統匣常駐）"
-Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\python\{#MyAppExeName}"; Parameters: "-m pipeline.desktop.launcher --app-dir ""{app}\app"" --static-dir ""{app}\web_dist"" --bin-dir ""{app}\bin"" --python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --app-version ""{#MyAppVersion}"" --cuda-index-url ""{#CudaIndexUrl}"""; WorkingDir: "{app}"; Tasks: desktopicon; Comment: "啟動{#MyAppName}（本機 127.0.0.1 服務與系統匣常駐）"
+; 使用 pythonw.exe 啟動，避免出現黑色主控台視窗；--base-python-path 僅供 runtime sync 建立 .venv，後端優先使用 .venv
+Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\python\{#MyAppExeName}"; Parameters: "-m pipeline.desktop.launcher --app-dir ""{app}\app"" --static-dir ""{app}\web_dist"" --bin-dir ""{app}\bin"" --base-python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --app-version ""{#MyAppVersion}"" --cuda-index-url ""{#CudaIndexUrl}"""; WorkingDir: "{app}"; Comment: "啟動{#MyAppName}（本機 127.0.0.1 服務與系統匣常駐）"
+Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\python\{#MyAppExeName}"; Parameters: "-m pipeline.desktop.launcher --app-dir ""{app}\app"" --static-dir ""{app}\web_dist"" --bin-dir ""{app}\bin"" --base-python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --app-version ""{#MyAppVersion}"" --cuda-index-url ""{#CudaIndexUrl}"""; WorkingDir: "{app}"; Tasks: desktopicon; Comment: "啟動{#MyAppName}（本機 127.0.0.1 服務與系統匣常駐）"
 
 [Run]
-; 1. 初始化或快速同步分離式 runtime 環境（同 Python 主次版本覆蓋升級時保留既有 GPU 套件）
-Filename: "{app}\python\python.exe"; Parameters: "-m pipeline.desktop.runtime sync --app-dir ""{app}\app"" --app-version ""{#MyAppVersion}"" --python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --bin-dir ""{app}\bin"""; StatusMsg: "正在初始化／同步本機運行期環境..."; Flags: runhidden waituntilterminated
-
-; 2. 最後一步提供可選 GPU 推論套件安裝（預設勾選狀態由 CurPageChanged 依 nvidia-smi 偵測自動設定）
+; 1. 最後一步提供可選 GPU 推論套件安裝（預設勾選狀態由 CurPageChanged 依 nvidia-smi 偵測自動設定；不隱藏視窗以便顯示即時下載進度）
 Filename: "{app}\python\python.exe"; Parameters: "-m pipeline.desktop.runtime install-gpu --app-dir ""{app}\app"" --uv-path ""{app}\bin\uv.exe"" --bin-dir ""{app}\bin"" --cuda-index-url ""{#CudaIndexUrl}"""; Description: "立即安裝本機 GPU（NVIDIA CUDA）推論套件"; Flags: postinstall skipifsilent waituntilterminated unchecked
 
-; 3. 完成後立即啟動桌面啟動器（無黑窗）
-Filename: "{app}\python\{#MyAppExeName}"; Parameters: "-m pipeline.desktop.launcher --app-dir ""{app}\app"" --static-dir ""{app}\web_dist"" --bin-dir ""{app}\bin"" --python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --app-version ""{#MyAppVersion}"" --cuda-index-url ""{#CudaIndexUrl}"""; Description: "立即啟動{#MyAppName}"; Flags: nowait postinstall skipifsilent
+; 2. 完成後立即啟動桌面啟動器（無黑窗；因 ssPostInstall 已執行過 runtime sync，故加上 --skip-sync）
+Filename: "{app}\python\{#MyAppExeName}"; Parameters: "-m pipeline.desktop.launcher --app-dir ""{app}\app"" --static-dir ""{app}\web_dist"" --bin-dir ""{app}\bin"" --base-python-path ""{app}\python\python.exe"" --uv-path ""{app}\bin\uv.exe"" --app-version ""{#MyAppVersion}"" --cuda-index-url ""{#CudaIndexUrl}"" --skip-sync"; Description: "立即啟動{#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var
@@ -117,6 +114,40 @@ begin
 
   GpuChecked := True;
   Result := GpuDetected;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  PythonExe: String;
+  SyncParams: String;
+  SyncLogPath: String;
+  ResultCode: Integer;
+  Ok: Boolean;
+begin
+  // 安裝完成後初始化／同步分離式 runtime 環境，並明確檢查結束碼以提醒使用者檢視日誌
+  if CurStep = ssPostInstall then
+  begin
+    PythonExe := ExpandConstant('{app}\python\python.exe');
+    SyncParams := ExpandConstant(
+      '-m pipeline.desktop.runtime sync --app-dir "{app}\app" --app-version "{#MyAppVersion}" --python-path "{app}\python\python.exe" --uv-path "{app}\bin\uv.exe" --bin-dir "{app}\bin"'
+    );
+    SyncLogPath := ExpandConstant('{localappdata}\MeetingSTT\runtime\logs\sync.log');
+    WizardForm.StatusLabel.Caption := '正在初始化／同步本機運行期環境...';
+    Ok := Exec(PythonExe, SyncParams, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if (not Ok) or (ResultCode <> 0) then
+    begin
+      if not WizardSilent then
+      begin
+        MsgBox(
+          '本機運行期環境同步未完成（結束碼：' + IntToStr(ResultCode) + '）。' + #13#10 + #13#10 +
+          '安裝檔主程式已完成複製，但啟動前可能需要重新同步。請檢視以下日誌檔以了解詳細原因：' + #13#10 +
+          SyncLogPath,
+          mbError,
+          MB_OK
+        );
+      end;
+    end;
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

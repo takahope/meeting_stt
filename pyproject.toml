@@ -78,7 +78,7 @@ desktop = ["pystray>=0.19", "Pillow>=10.0"]
 # 審閱 API 服務端（uvicorn 在 Mac 不屬於 dev 必備，獨立為 serve extra）
 serve = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
 # fastapi/httpx/python-multipart 讓 colab_api 測試與 review_api 測試在本機也會執行（不再略過）
-dev = ["pytest>=8", "fastapi>=0.110", "httpx>=0.27", "python-multipart>=0.0.9"]
+dev = ["pytest>=8", "fastapi>=0.110", "httpx>=0.27", "python-multipart>=0.0.9", "pyyaml>=6.0"]
 
 [project.scripts]
 meeting = "pipeline.cli:main"

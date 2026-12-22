@@ -18,8 +18,11 @@ import os
 import platform as stdlib_platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -95,6 +98,7 @@ class SyncResult:
     venv_python: Path
     commands: tuple[tuple[str, ...], ...]
     message: str
+    skipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -203,28 +207,127 @@ def _format_error_snippet(result: CommandResult) -> str:
     return detail
 
 
+def _validate_cuda_index_url(cuda_index_url: str) -> tuple[bool, str]:
+    """驗證 CUDA wheel 索引網址為非空且採 ``http://`` 或 ``https://`` 協定。"""
+    cleaned = (cuda_index_url or "").strip()
+    if not cleaned:
+        return False, "CUDA 索引網址（cuda_index_url）不可為空白。"
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, f"無效的 CUDA 索引網址（cuda_index_url 僅允許 http:// 或 https://）：{cleaned!r}"
+    return True, cleaned
+
+
+def _remove_venv_dir(venv_dir: Path) -> None:
+    """安全移除既有 ``.venv``（處理符號連結與唯讀檔案權限重試）。"""
+    if venv_dir.is_symlink() or venv_dir.is_file():
+        venv_dir.unlink(missing_ok=True)
+        return
+    if not venv_dir.exists():
+        return
+
+    def _retry_readonly(func: Callable[[str], object], target: str, exc: BaseException) -> None:
+        if isinstance(exc, PermissionError):
+            try:
+                os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            func(target)
+            return
+        raise exc
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(venv_dir, onexc=_retry_readonly)
+    else:
+        def _onerror(func: Callable[[str], object], target: str, exc_info: tuple[object, BaseException, object]) -> None:
+            _retry_readonly(func, target, exc_info[1])
+
+        shutil.rmtree(venv_dir, onerror=_onerror)
+
+
 def _default_subprocess_runner(
     cmd: Sequence[str],
     env: dict[str, str],
     *,
     timeout: float | None = None,
+    stream_output: bool = False,
+    log_path: Path | None = None,
 ) -> CommandResult:
-    """預設子程序執行器。"""
-    completed = subprocess.run(
-        list(cmd),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
-    return CommandResult(
-        returncode=completed.returncode,
-        stdout=completed.stdout,
-        stderr=completed.stderr,
-    )
+    """預設子程序執行器（支援即時串流輸出與寫入日誌檔）。"""
+    if not stream_output:
+        completed = subprocess.run(
+            list(cmd),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return CommandResult(
+            returncode=completed.returncode,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+        )
+
+    log_file = None
+    tail_chunks: list[str] = []
+    tail_len = 0
+    max_tail_chars = 65536
+    try:
+        if log_path is not None:
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_file = log_path.open("a", encoding="utf-8", errors="replace")
+                log_file.write(f"\n=== 執行命令 ({_utc_now_iso()}): {' '.join(cmd)} ===\n")
+                log_file.flush()
+            except OSError:
+                log_file = None
+
+        proc = subprocess.Popen(
+            list(cmd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            try:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+            except OSError:
+                pass
+            if log_file is not None:
+                try:
+                    log_file.write(line)
+                    log_file.flush()
+                except OSError:
+                    pass
+            tail_chunks.append(line)
+            tail_len += len(line)
+            while tail_len > max_tail_chars and len(tail_chunks) > 1:
+                removed = tail_chunks.pop(0)
+                tail_len -= len(removed)
+
+        returncode = proc.wait(timeout=timeout)
+        combined = "".join(tail_chunks)
+        return CommandResult(
+            returncode=returncode,
+            stdout=combined if returncode == 0 else "",
+            stderr="" if returncode == 0 else combined,
+        )
+    finally:
+        if log_file is not None:
+            try:
+                log_file.close()
+            except OSError:
+                pass
 
 
 def _default_python_version_fn(python_path: str) -> str:
@@ -293,10 +396,29 @@ def read_runtime_meta(meta_path: Path) -> RuntimeMeta | None:
 def write_runtime_meta(meta_path: Path, meta: RuntimeMeta) -> None:
     """以原子替換方式寫入 ``runtime_meta.json``，避免中斷造成半截檔案。"""
     meta_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = meta_path.with_suffix(meta_path.suffix + ".tmp")
     payload = json.dumps(meta.to_dict(), ensure_ascii=False, indent=2) + "\n"
-    tmp_path.write_text(payload, encoding="utf-8")
-    os.replace(tmp_path, meta_path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=meta_path.parent,
+            prefix=f".{meta_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(payload)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, meta_path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def _format_app_spec(app_dir: Path, extras: Sequence[str]) -> str:
@@ -320,6 +442,7 @@ class RuntimeManager:
         which_fn: WhichFn | None = None,
         python_version_fn: PythonVersionFn | None = None,
         bin_dir: Path | str | None = None,
+        stream_output: bool = False,
     ) -> None:
         self._platform = sys.platform if platform is None else platform
         self._machine = (stdlib_platform.machine() if machine is None else machine).lower()
@@ -331,6 +454,7 @@ class RuntimeManager:
             _default_python_version_fn if python_version_fn is None else python_version_fn
         )
         self._bin_dir = bin_dir
+        self._stream_output = stream_output
 
     def _build_env(self, bin_dir: Path | str | None = None) -> dict[str, str]:
         """組裝子程序環境變數（強制 UTF-8，並前置注入隨附 ``bin/``）。"""
@@ -357,10 +481,19 @@ class RuntimeManager:
         env: dict[str, str],
         *,
         error_prefix: str,
+        log_path: Path | None = None,
     ) -> CommandResult:
         """執行命令並在非零結束碼或例外時拋出 ``RuntimeManagerError``。"""
         try:
-            result = self._runner(cmd, env)
+            if self._custom_runner or not self._stream_output:
+                result = self._runner(cmd, env)
+            else:
+                result = _default_subprocess_runner(
+                    cmd,
+                    env,
+                    stream_output=True,
+                    log_path=log_path,
+                )
         except Exception as exc:
             raise RuntimeManagerError(f"{error_prefix}：{exc}") from exc
         if result.returncode != 0:
@@ -376,14 +509,18 @@ class RuntimeManager:
         python_path: str | Path | None = None,
         base_extras: Sequence[str] = DEFAULT_BASE_EXTRAS,
         force_rebuild: bool = False,
+        force_sync: bool = False,
         bin_dir: Path | str | None = None,
     ) -> SyncResult:
         """初始化或快速同步分離式運行期環境。
 
         - 若 ``.venv`` 不存在、``runtime_meta.json`` 遺失／毀損、Python 主次版本異動或
           指定 ``force_rebuild=True``，會清除並重建 ``.venv``（``gpu_mode`` 重設為 ``cloud``）。
-        - 若 Python 主次版本未變且 ``.venv`` 已存在，完整保留既有 ``.venv``（不動已安裝的
-          PyTorch CUDA／MLX 套件），僅同步主程式與基礎雲端依賴並更新 ``app_version``。
+        - 若 Python 主次版本未變、``.venv`` 已存在且 ``app_version`` 相同（且未指定
+          ``force_sync=True``），直接跳過 ``uv pip install``（``skipped=True``）。
+        - 若 Python 主次版本未變但 ``app_version`` 已升級（或指定 ``force_sync=True``），
+          保留既有 ``.venv``（不動已安裝的 PyTorch CUDA／MLX 套件），僅同步主程式與基礎
+          雲端依賴（升級時附加 ``--reinstall-package meeting-pipeline``）並更新 ``app_version``。
         """
         app_path = Path(app_dir)
         uv_bin = self._resolve_uv(uv_path)
@@ -398,20 +535,51 @@ class RuntimeManager:
             existing_meta is not None and existing_meta.python_major_minor == target_major_minor
         )
         should_rebuild = force_rebuild or (not venv_exists) or (not python_matches)
+        venv_py = venv_python_path(self.paths.venv_dir, platform=self._platform)
+
+        if (
+            not should_rebuild
+            and not force_sync
+            and existing_meta is not None
+            and existing_meta.app_version == app_version
+        ):
+            return SyncResult(
+                ok=True,
+                rebuilt=False,
+                skipped=True,
+                meta=existing_meta,
+                venv_python=venv_py,
+                commands=(),
+                message=(
+                    f"運行期環境版本一致，已略過同步"
+                    f"（版本 {app_version}，Python {target_major_minor}，模式 {existing_meta.gpu_mode}）。"
+                ),
+            )
 
         env = self._build_env(bin_dir)
         executed: list[tuple[str, ...]] = []
-        venv_py = venv_python_path(self.paths.venv_dir, platform=self._platform)
+        sync_log_path = self.paths.logs_dir / "sync.log"
 
         self.paths.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
 
+        is_version_upgrade = (
+            not should_rebuild
+            and existing_meta is not None
+            and existing_meta.app_version != app_version
+        )
+
         if should_rebuild:
-            if self.paths.venv_dir.exists():
-                shutil.rmtree(self.paths.venv_dir)
+            if self.paths.venv_dir.exists() or self.paths.venv_dir.is_symlink():
+                _remove_venv_dir(self.paths.venv_dir)
             venv_cmd = (uv_bin, "venv", "--python", target_python, str(self.paths.venv_dir))
             executed.append(venv_cmd)
-            self._run_checked(venv_cmd, env, error_prefix="建立運行期虛擬環境失敗")
+            self._run_checked(
+                venv_cmd,
+                env,
+                error_prefix="建立運行期虛擬環境失敗",
+                log_path=sync_log_path,
+            )
             gpu_mode = "cloud"
             cuda_index_url: str | None = None
         else:
@@ -420,9 +588,18 @@ class RuntimeManager:
             cuda_index_url = existing_meta.cuda_index_url
 
         spec = _format_app_spec(app_path, base_extras)
-        install_cmd = (uv_bin, "pip", "install", "--python", str(venv_py), spec)
+        install_cmd_parts = [uv_bin, "pip", "install", "--python", str(venv_py)]
+        if is_version_upgrade:
+            install_cmd_parts.extend(["--reinstall-package", "meeting-pipeline"])
+        install_cmd_parts.append(spec)
+        install_cmd = tuple(install_cmd_parts)
         executed.append(install_cmd)
-        self._run_checked(install_cmd, env, error_prefix="同步主程式與基礎雲端依賴失敗")
+        self._run_checked(
+            install_cmd,
+            env,
+            error_prefix="同步主程式與基礎雲端依賴失敗",
+            log_path=sync_log_path,
+        )
 
         new_meta = RuntimeMeta(
             app_version=app_version,
@@ -437,6 +614,7 @@ class RuntimeManager:
         return SyncResult(
             ok=True,
             rebuilt=should_rebuild,
+            skipped=False,
             meta=new_meta,
             venv_python=venv_py,
             commands=tuple(executed),
@@ -525,6 +703,46 @@ class RuntimeManager:
             commands=(),
         )
 
+    def _resolve_gpu_meta_fields(
+        self,
+        *,
+        existing_meta: RuntimeMeta | None,
+        venv_py: Path,
+        mode: str,
+    ) -> tuple[str, str] | GpuInstallResult:
+        """取得要寫入 ``runtime_meta.json`` 的 ``(app_version, python_major_minor)``。
+
+        當 ``runtime_meta.json`` 遺失或毀損時，主動探測 ``.venv`` 實際 Python 主次版本，
+        絕不寫入空白 ``python_major_minor``（避免下次 ``sync()`` 誤刪 4–5 GB GPU 套件）。
+        """
+        if existing_meta is not None and _PY_MAJOR_MINOR_RE.match(existing_meta.python_major_minor):
+            return existing_meta.app_version, existing_meta.python_major_minor
+
+        try:
+            probed_version = self._python_version_fn(str(venv_py))
+        except RuntimeManagerError as exc:
+            return GpuInstallResult(
+                ok=False,
+                mode=mode,
+                message=(
+                    f"runtime_meta.json 遺失或毀損，且無法探測 .venv Python 版本：{exc}。"
+                    "請先執行 runtime sync 修復運行期中繼資料後再安裝 GPU 套件。"
+                ),
+                commands=(),
+            )
+        if not _PY_MAJOR_MINOR_RE.match(probed_version):
+            return GpuInstallResult(
+                ok=False,
+                mode=mode,
+                message=(
+                    f"runtime_meta.json 遺失或毀損，且探測到的 .venv Python 版本格式無效：{probed_version!r}。"
+                    "請先執行 runtime sync 修復運行期中繼資料後再安裝 GPU 套件。"
+                ),
+                commands=(),
+            )
+        app_version = existing_meta.app_version if existing_meta is not None else "unknown"
+        return app_version, probed_version
+
     def _install_mlx(
         self,
         *,
@@ -547,16 +765,31 @@ class RuntimeManager:
                 commands=(),
             )
 
+        meta_fields = self._resolve_gpu_meta_fields(
+            existing_meta=existing_meta,
+            venv_py=venv_py,
+            mode="mlx",
+        )
+        if isinstance(meta_fields, GpuInstallResult):
+            return meta_fields
+        app_version, python_major_minor = meta_fields
+
+        gpu_log_path = self.paths.logs_dir / "gpu_install.log"
         cmd = (uv_bin, "pip", "install", "--python", str(venv_py), f"{app_path}[mac]")
         executed = (cmd,)
         try:
-            self._run_checked(cmd, env, error_prefix="安裝 macOS Apple Silicon MLX 套件失敗")
+            self._run_checked(
+                cmd,
+                env,
+                error_prefix="安裝 macOS Apple Silicon MLX 套件失敗",
+                log_path=gpu_log_path,
+            )
         except RuntimeManagerError as exc:
             return GpuInstallResult(ok=False, mode="mlx", message=str(exc), commands=executed)
 
         updated_meta = RuntimeMeta(
-            app_version=existing_meta.app_version if existing_meta else "unknown",
-            python_major_minor=existing_meta.python_major_minor if existing_meta else "",
+            app_version=app_version,
+            python_major_minor=python_major_minor,
             gpu_mode="mlx",
             cuda_index_url=None,
             updated_at=_utc_now_iso(),
@@ -582,14 +815,15 @@ class RuntimeManager:
         existing_meta: RuntimeMeta | None,
     ) -> GpuInstallResult:
         """於 Windows／Linux 安裝 PyTorch CUDA wheel 與 ``[cuda]`` 選用依賴。"""
-        cleaned_index = (cuda_index_url or "").strip()
-        if not cleaned_index:
+        valid_url, index_or_error = _validate_cuda_index_url(cuda_index_url)
+        if not valid_url:
             return GpuInstallResult(
                 ok=False,
                 mode="cuda",
-                message="CUDA 索引網址（cuda_index_url）不可為空白。",
+                message=index_or_error,
                 commands=(),
             )
+        cleaned_index = index_or_error
 
         if not self.detect_nvidia_gpu(bin_dir=bin_dir):
             return GpuInstallResult(
@@ -602,6 +836,16 @@ class RuntimeManager:
                 commands=(),
             )
 
+        meta_fields = self._resolve_gpu_meta_fields(
+            existing_meta=existing_meta,
+            venv_py=venv_py,
+            mode="cuda",
+        )
+        if isinstance(meta_fields, GpuInstallResult):
+            return meta_fields
+        app_version, python_major_minor = meta_fields
+
+        gpu_log_path = self.paths.logs_dir / "gpu_install.log"
         torch_cmd = (
             uv_bin,
             "pip",
@@ -622,7 +866,12 @@ class RuntimeManager:
         ):
             executed.append(cmd)
             try:
-                self._run_checked(cmd, env, error_prefix=err_prefix)
+                self._run_checked(
+                    cmd,
+                    env,
+                    error_prefix=err_prefix,
+                    log_path=gpu_log_path,
+                )
             except RuntimeManagerError as exc:
                 return GpuInstallResult(
                     ok=False,
@@ -632,8 +881,8 @@ class RuntimeManager:
                 )
 
         updated_meta = RuntimeMeta(
-            app_version=existing_meta.app_version if existing_meta else "unknown",
-            python_major_minor=existing_meta.python_major_minor if existing_meta else "",
+            app_version=app_version,
+            python_major_minor=python_major_minor,
             gpu_mode="cuda",
             cuda_index_url=cleaned_index,
             updated_at=_utc_now_iso(),
@@ -684,6 +933,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="強制清除並重建運行期虛擬環境",
     )
+    sync_parser.add_argument(
+        "--force-sync",
+        action="store_true",
+        help="即使版本與 runtime_meta.json 相同仍強制重新執行依賴同步",
+    )
 
     gpu_parser = subparsers.add_parser(
         "install-gpu",
@@ -712,7 +966,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.runtime_dir
         else resolve_runtime_paths()
     )
-    manager = RuntimeManager(paths, bin_dir=args.bin_dir)
+    manager = RuntimeManager(paths, bin_dir=args.bin_dir, stream_output=True)
 
     if args.command == "sync":
         try:
@@ -723,6 +977,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 python_path=args.python_path,
                 base_extras=_parse_extras_csv(args.extras),
                 force_rebuild=bool(args.force_rebuild),
+                force_sync=bool(args.force_sync),
                 bin_dir=args.bin_dir,
             )
         except RuntimeManagerError as exc:
