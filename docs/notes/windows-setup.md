@@ -2,6 +2,10 @@
 
 本指南說明如何在 **Windows 11 / 10**（原生環境或 WSL2 Ubuntu）部署本專案的 `meeting` CLI 與 `meeting serve` 網頁工作台，涵蓋三條安裝路線、設定檔與金鑰安全建議，以及端對端實機驗收清單。
 
+> **一般非工程師同仁請先看桌面單一安裝檔指南**
+>
+> 若您只需在辦公電腦上雙擊安裝、免終端機與免系統管理員（UAC）密碼快速啟用工作台，請直接參閱 [桌面單一安裝檔使用與發行放行指南（Windows／macOS）](desktop-installer-guide.md)（含未簽章安裝檔首次放行、系統匣操作、按需 GPU 套件安裝、覆蓋升級與資料保護說明）。
+
 > **重要提醒：舊版入口腳本僅限 macOS**
 >
 > `meeting_pipeline.py` 僅供 macOS Apple Silicon（MLX）使用。在 Windows 與 Linux／WSL2 環境中直接執行會立即提示錯誤並回傳非零結束碼；請統一使用 **`meeting`** CLI（如 `meeting transcribe`、`meeting import-raw`、`meeting summarize`）與 **`meeting serve`** 網頁工作台。

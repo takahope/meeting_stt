@@ -1,0 +1,183 @@
+# 桌面單一安裝檔使用與發行放行指南（Windows／macOS）
+
+本指南適用於使用**單一安裝檔（`MeetingSTT-Setup-<version>.exe`／`MeetingSTT-<version>-arm64.dmg`）**部署「會議語音轉錄工作台」的機構內部同仁與專案維護者，涵蓋安裝檔取得與建置、未簽章內部安裝檔首次放行、系統匣操作、按需安裝本機 GPU 套件、覆蓋升級與資料保護。
+
+> **給開發者與 WSL2 使用者**
+>
+> 若您需要從原始碼手動部署、使用 WSL2 Ubuntu、或在伺服器環境進行端對端 CUDA 驗收，請參閱 [Windows（原生與 WSL2）及 NVIDIA CUDA 安裝與驗收指南](windows-setup.md)。
+
+---
+
+## 一、適用對象與三層分離架構
+
+桌面單一安裝檔專為**非工程師同仁**設計：無需手動安裝 Python、虛擬環境或 FFmpeg，也無需本機系統管理員（UAC）密碼。安裝後即提供**基礎雲端版本**（輕量安裝檔，開箱即可使用雲端 ASR `Engine`、雲端 LLM `Provider`、詞庫維護與 DOCX 匯出）；需要本機離線推論的使用者，再按需安裝本機 GPU 推論套件。
+
+為避免主程式升級影響數 GB 的推論套件或使用者會議資料，桌面版採用**三層分離目錄架構**：
+
+| 層級 | Windows 路徑 | macOS 路徑 | 職責與升級／解除安裝行為 |
+|---|---|---|---|
+| **主程式目錄** | `%LOCALAPPDATA%\Programs\MeetingSTT` | `/Applications/MeetingSTT.app` | 啟動器、預編譯靜態前端、隨附獨立 Python 3.12、`uv`、`ffmpeg`、`ffprobe` 與核心程式碼；升級時直接覆蓋，解除安裝時移除。 |
+| **運行期虛擬環境（`runtime`）** | `%LOCALAPPDATA%\MeetingSTT\runtime` | `~/Library/Application Support/MeetingSTT/runtime` | 隔離 `.venv`、執行日誌（`logs/`）、單一實例鎖與已安裝 GPU 套件狀態；**同 Python 主次版本覆蓋升級時完整保留**。 |
+| **使用者資料目錄** | `%USERPROFILE%\.config\meeting-stt`<br>`%USERPROFILE%\.local\share\meeting-stt` | `~/.config/meeting-stt`<br>`~/.local/share/meeting-stt` | `config.toml`、`secrets.toml`、詞庫資料庫、聲紋庫與所有 `Recording`、`Transcript`、`Summary` 產物；**升級與解除安裝皆絕不刪除**。 |
+
+---
+
+## 二、取得與建置安裝檔
+
+### 方式一：從 GitHub Actions Artifacts 下載（推薦）
+
+專案提供雙平台自動化建置工作流程 [`.github/workflows/build-installers.yml`](../../.github/workflows/build-installers.yml)，支援兩種觸發方式：
+
+1. **推送版本標籤**：推送 `v*` 標籤（例如 `v0.1.0`）後自動觸發建置，產出版本號會自動去除前綴 `v`。
+2. **手動觸發（`workflow_dispatch`）**：於 GitHub 儲存庫的 **Actions → 建置雙平台桌面安裝檔 → Run workflow**，可自訂：
+   - `version`：安裝檔版本號（預設 `0.1.0`）。
+   - `cuda_index_url`：Windows 按需安裝 GPU 套件之預設 PyTorch CUDA wheel 索引網址（預設 `https://download.pytorch.org/whl/cu124`）。
+
+工作流程會**先執行測試閘門（`test`）**（於 `ubuntu-latest` 執行後端 `pytest` 與前端 `npm ci && npm test && npm run build`），通過後才並行建置並上傳以下產物（保留 30 天）：
+
+- Windows：`MeetingSTT-Setup-<version>.exe`
+- macOS（Apple Silicon）：`MeetingSTT-<version>-arm64.dmg`
+
+### 方式二：本機手動建置
+
+- **Windows（PowerShell 7，需已安裝 Node.js 20 與 Inno Setup 6）**：
+
+  ```powershell
+  pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build_installer.ps1 `
+    -Version "0.1.0" `
+    -CudaIndexUrl "https://download.pytorch.org/whl/cu124" `
+    -OutDir "dist/windows"
+  ```
+
+  建置完成後產物位於 `dist/windows/MeetingSTT-Setup-0.1.0.exe`。正式發行時建議額外傳入 `-PythonStandaloneSha256`、`-UvSha256` 與 `-FfmpegSha256` 鎖定外部二進位檔雜湊值。
+
+- **macOS Apple Silicon（需已安裝 Node.js 20 與 FFmpeg）**：
+
+  ```bash
+  brew install ffmpeg
+  bash packaging/macos/build_dmg.sh \
+    --version "0.1.0" \
+    --out-dir "dist/macos" \
+    --ffmpeg-bin "$(command -v ffmpeg)" \
+    --ffprobe-bin "$(command -v ffprobe)"
+  ```
+
+  建置完成後產物位於 `dist/macos/MeetingSTT-0.1.0-arm64.dmg`。若僅欲快速驗證打包結構，可加上 `--smoke --skip-web-build --keep-app`。
+
+---
+
+## 三、首次安裝與未簽章內部安裝檔放行指引
+
+> **內部發行聲明**
+>
+> 本安裝檔目前採**機構內部發行**，**不含商業程式碼簽章**（Windows EV Code Signing／Apple Developer Notarization），亦**不含遠端自動更新伺服器**。首次安裝或啟動時出現作業系統安全性提示屬正常現象，請向團隊維護者確認檔案來自內部 GitHub Actions 產物後，再依下方步驟放行。
+
+### Windows（Per-User 免 UAC 安裝）
+
+1. 雙擊下載的 `MeetingSTT-Setup-<version>.exe`。本安裝檔預設安裝於 `%LOCALAPPDATA%\Programs\MeetingSTT`，**不會跳出管理員（UAC）密碼視窗**。
+2. 若畫面出現 **Microsoft SmartScreen**「Windows 已保護您的電腦」提示：
+   - 點擊文字連結 **「其他資訊」**。
+   - 再點擊右下角按鈕 **「仍要執行」**。
+3. 依精靈指示完成安裝（可勾選建立桌面捷徑）。
+4. 精靈最後一步會自動執行 `nvidia-smi` 偵測：
+   - 若偵測到 NVIDIA GPU，會自動預勾 **「立即安裝本機 GPU（NVIDIA CUDA）推論套件」**（可視網路與需求取消勾選，日後再由系統匣補裝）。
+   - 若無 NVIDIA GPU，預設不勾選，直接完成即可使用雲端模式。
+5. 勾選「立即啟動會議語音轉錄工作台」或雙擊捷徑，瀏覽器會自動開啟工作台畫面。
+
+### macOS Apple Silicon（`.dmg` 安裝）
+
+1. 雙擊 `MeetingSTT-<version>-arm64.dmg` 掛載映像檔。
+2. 將 **MeetingSTT.app** 拖曳至視窗內的 **Applications（應用程式）** 資料夾，完成後退出映像檔。
+3. 首次開啟時，若出現 **Gatekeeper**「無法打開，因為無法驗證開發者」提示：
+   - **方式 A（推薦）**：於 Finder「應用程式」資料夾中對 **MeetingSTT.app** 按**右鍵（或 Control＋點擊）→「打開」**，再於對話框點擊 **「打開」**。
+   - **方式 B（macOS 15+ 若右鍵仍被攔截）**：前往 **「系統設定」→「隱私權與安全性」**，捲動至下方「安全性」區塊，點擊 MeetingSTT 旁的 **「強制打開」** 並輸入本機密碼確認。
+4. 通過首次放行後，應用程式會於右上角選單列出現圖示（不佔用 Dock 與終端機視窗），並自動開啟預設瀏覽器進入工作台。
+
+---
+
+## 四、日常操作與系統匣選單
+
+啟動器背景執行時，不會彈出黑色命令提示字元／終端機視窗，而是常駐於 Windows 系統匣或 macOS 選單列，提供以下**四項功能**：
+
+1. **開啟工作台**：以系統預設瀏覽器重新開啟目前運行中的工作台網址。
+2. **查看日誌**：開啟運行期日誌目錄／檔案（`logs/launcher.log` 與 `logs/server.log`），方便快速排查問題或回報錯誤。
+3. **安裝／修復本機 GPU 套件**：透過隨附 `uv` 執行按需本機 GPU 套件安裝或修復（詳見下一節）。
+4. **結束**：安全關閉背景審閱服務與常駐子程序。
+
+### 單一實例與背景保護機制
+
+- **自動選埠**：啟動器僅綁定本機迴路 `127.0.0.1`，預設優先使用 `8765`；若已被其他程式佔用，會自動依序改用 `8766–8799` 並以正確網址開啟瀏覽器。
+- **單一實例鎖與過期回收**：重複雙擊捷徑時，啟動器會檢查 `launcher.lock` 中的行程狀態與 `/health` 端點；若後端健康存活，只會喚起瀏覽器分頁而不重複啟動第二套服務。若前次因電腦當機殘留過期鎖檔，會自動判定並安全回收重建。
+- **忙線退出確認**：點擊「結束」前會查詢 `/api/v1/system/status` 的佇列狀態；若仍有 `Recording` 轉錄、融合校正、`Summary` 執行中或停止中任務，會跳出作業系統原生確認視窗。取消則繼續執行，確認後才優雅終止後端並自動卸載常駐 `llama-server`、清理鎖檔。若目前閒置，則直接靜默關閉。
+
+---
+
+## 五、按需安裝本機 GPU 套件
+
+基礎安裝檔不含數 GB 的本機推論框架，使用者可視硬體隨時啟用：
+
+- **Windows（NVIDIA CUDA）**：
+  - 可於安裝精靈最後一步直接勾選安裝（精靈依 `nvidia-smi` 偵測結果自動建議預設勾選狀態）。
+  - 亦可在日後點擊系統匣 **「安裝／修復本機 GPU 套件」** 補裝或修復。安裝程序會透過隨附 `uv` 下載對應 CUDA 索引（預設 `cu124`）的 PyTorch CUDA wheel 與專案 `cuda` 選用依賴。
+- **macOS（Apple Silicon MLX）**：
+  - 點擊選單列 **「安裝／修復本機 GPU 套件」**，由隨附 `uv` 自動安裝專案 `mac` 選用依賴（MLX 本機 `Engine` 與說話者辨識）。
+- **外部推論服務與模型權重**：
+  - 本機大型語言模型推論伺服器（如 CUDA 版 `llama-server`）與所有語音／LLM 模型權重皆維持**按需下載或由既有設定路徑管理**，不會預先封裝進基礎安裝檔。相關設定步驟請參閱 [windows-setup.md](windows-setup.md) 第四節。
+
+安裝完成後，依提示重新啟動背景服務，即可在工作台的 **「系統狀態」** 頁面確認 `Windows · CUDA` 或 `macOS · Apple Silicon` 已就緒。
+
+---
+
+## 六、覆蓋升級（保留 GPU 套件與資料）
+
+升級新版本時，無須先解除安裝舊版：
+
+- **Windows**：直接下載新版 `MeetingSTT-Setup-<version>.exe` 執行覆蓋安裝（固定 `AppId` 確保正確識別為同產品升級）。
+- **macOS**：開啟新版 `.dmg`，將 `MeetingSTT.app` 拖曳至「應用程式」並選擇 **「取代」**。
+
+**覆蓋升級行為保證**：
+
+- 只要 Python 主次版本未變（例如同為 `3.12`），啟動／安裝時僅會透過隨附 `uv` **快速同步核心程式碼與純 Python 基礎依賴**。
+- 既有的 **4–5 GB GPU 套件環境（`runtime/.venv`）與所有模型快取皆會完整保留**，無需重新下載。
+- 僅在 `runtime` 尚未建立、`runtime_meta.json` 遺失／毀損或 Python 主次版本變更時，才會重建 `.venv`。
+
+---
+
+## 七、解除安裝與資料保護
+
+- **Windows**：透過「設定 → 應用程式 → 會議語音轉錄工作台 → 解除安裝」移除主程式目錄（`%LOCALAPPDATA%\Programs\MeetingSTT`）。
+  - 解除安裝精靈最後會**選填詢問**是否一併清除 `%LOCALAPPDATA%\MeetingSTT\runtime`（約 4–5 GB 的 `.venv` 與 GPU 套件）；預設按鈕為「否」，避免誤刪。
+  - **絕不刪除**任何使用者資料目錄（`%USERPROFILE%\.config\meeting-stt`、`%USERPROFILE%\.local\share\meeting-stt`）、`secrets.toml`、詞庫資料庫、聲紋庫與所有會議 `Transcript`／`Summary` 產物。
+- **macOS**：將 `/Applications/MeetingSTT.app` 移至垃圾桶即可移除主程式；若需手動釋放套件空間，可自行刪除 `~/Library/Application Support/MeetingSTT/runtime`，同樣不會影響 `~/.config/meeting-stt` 與 `~/.local/share/meeting-stt` 下的任何資料與金鑰。
+
+---
+
+## 八、隱私與資安說明
+
+- **僅限本機存取**：桌面啟動器預設強制僅監聽本機迴路 `127.0.0.1`，不對區域網路或外網暴露服務埠。
+- **隱私開關沿用 ADR-0002**：完全沿用既有 `privacy = "local-only"`／`"allow-cloud"` 設定與可插拔 `Provider` 機制；使用者可明確控管是否允許呼叫雲端 ASR 或雲端 LLM `Provider`。
+- **金鑰隔離保存**：所有 API 金鑰僅存放於使用者家目錄的獨立 `~/.config/meeting-stt/secrets.toml`（或由環境變數提供），絕不打包進安裝檔、主程式目錄或 CI 產物。
+- **機密不入版控**：`Recording` 與產出的 `Transcript`／`Summary` 皆保留在使用者本機資料目錄。
+
+---
+
+## 九、常見問題排查
+
+1. **啟動後瀏覽器未開啟或畫面顯示異常**
+   - 點擊系統匣 **「查看日誌」**（或手動開啟 `runtime/logs/launcher.log` 與 `runtime/logs/server.log`），檢查最後的錯誤訊息。
+   - 確認先前是否殘留異常行程佔用資源；重新結束後再雙擊捷徑即可回收過期鎖檔。
+2. **預設連接埠 `8765` 被其他程式佔用**
+   - 啟動器會自動順延嘗試 `8766–8799`，無需手動關閉其他軟體。若欲直接開啟工作台網址，請透過系統匣點擊 **「開啟工作台」**。
+   - 若 `8765–8799` 全部被佔用，請於日誌確認並釋放其中一個本機埠。
+3. **Windows 安裝精靈未自動勾選「安裝本機 GPU 套件」（`nvidia-smi` 未偵測）**
+   - 代表目前系統 `PATH` 找不到 `nvidia-smi` 或尚未安裝 NVIDIA 顯示卡驅動程式。
+   - 請先安裝／更新 NVIDIA 官方驅動，於 PowerShell 執行 `nvidia-smi` 確認正常顯示顯卡資訊後，再從系統匣點擊 **「安裝／修復本機 GPU 套件」** 補裝。
+4. **純雲端模式下需要安裝 PyTorch 或 CUDA 嗎？**
+   - **不需要**。請在工作台設定中將轉錄 `Engine` 設為雲端設定檔（`asr:*`）、說話者辨識設為 `none`，基礎安裝檔即可直接運作。
+
+---
+
+## 十、相關文件
+
+- [Windows（原生與 WSL2）及 NVIDIA CUDA 安裝與驗收指南](windows-setup.md)（進階手動部署、WSL2、`llama-server` 與端對端驗收清單）
+- [單一執行安裝應用程式規格](../../.scratch/single-installer-app/spec.md)
