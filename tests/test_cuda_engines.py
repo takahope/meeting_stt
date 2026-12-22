@@ -307,3 +307,68 @@ def test_nemotron_cuda_other_errors_propagate(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="out of memory"):
         get_backend("nemotron3-cuda").diarize(wav)
     assert calls["forward"] == 1
+
+
+@pytest.mark.parametrize(
+    ("vram_gb", "major", "expected_bs", "expected_dtype_name"),
+    [
+        (8.0, 8, (1, 2, 2), "bfloat16"),
+        (10.0, 7, (1, 2, 2), "float16"),
+        (12.0, 8, (2, 4, 4), "bfloat16"),
+        (16.5, 8, (2, 4, 4), "bfloat16"),
+        (24.0, 8, (6, 8, 8), "bfloat16"),
+        (28.0, 8, (6, 8, 8), "bfloat16"),
+        (32.0, 9, (12, 16, 12), "bfloat16"),
+    ],
+)
+def test_get_gpu_profile_vram_tiers(monkeypatch, vram_gb, major, expected_bs, expected_dtype_name):
+    """GPU 規格偵測依 VRAM 容量套用四段批次大小（含 <= 10.0 GiB 低顯存檔位）。"""
+    import sys
+    import types
+
+    from pipeline.engines.cuda._gpu_profile import get_gpu_profile
+
+    fake_torch = types.SimpleNamespace(
+        float32="float32",
+        float16="float16",
+        bfloat16="bfloat16",
+        cuda=types.SimpleNamespace(
+            is_available=lambda: True,
+            get_device_properties=lambda idx: SimpleNamespace(
+                total_memory=int(vram_gb * (1024 ** 3)),
+                major=major,
+                name=f"FakeGPU-{vram_gb}G",
+            ),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    profile = get_gpu_profile()
+    assert (profile.cohere_bs, profile.breeze_bs, profile.qwen_bs) == expected_bs
+    assert profile.dtype == expected_dtype_name
+    assert profile.breeze_dtype == "float16"
+    assert profile.vram_gb == pytest.approx(vram_gb)
+    assert profile.name == f"FakeGPU-{vram_gb}G"
+
+
+def test_get_gpu_profile_cpu_fallback(monkeypatch):
+    """CUDA 不可用時維持 CPU 退化檔位（float32、batch=1）。"""
+    import sys
+    import types
+
+    from pipeline.engines.cuda._gpu_profile import get_gpu_profile
+
+    fake_torch = types.SimpleNamespace(
+        float32="float32",
+        float16="float16",
+        bfloat16="bfloat16",
+        cuda=types.SimpleNamespace(is_available=lambda: False),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    profile = get_gpu_profile()
+    assert (profile.cohere_bs, profile.breeze_bs, profile.qwen_bs) == (1, 1, 1)
+    assert profile.dtype == "float32"
+    assert profile.breeze_dtype == "float32"
+    assert profile.vram_gb == 0.0
+    assert profile.name == "CPU"

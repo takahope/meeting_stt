@@ -32,6 +32,34 @@ if TYPE_CHECKING:
 from pipeline.cancellation import accepts_cancel_token
 
 
+def _resolve_engine_concurrency(
+    engine_names: list[str],
+    engine_concurrency: int,
+    *,
+    log: "Callable[[str], None] | None" = None,
+) -> int:
+    """於 CUDA 平台且包含 2 個以上本機引擎時，自動將併發度收斂為 1 以避免單卡 VRAM 不足。"""
+    if engine_concurrency <= 1:
+        return engine_concurrency
+    from pipeline import platform_info  # noqa: PLC0415
+
+    snap = platform_info.get_platform_snapshot()
+    if snap.accelerator != "cuda":
+        return engine_concurrency
+    local_count = sum(1 for name in engine_names if not name.startswith("asr:"))
+    if local_count < 2:
+        return engine_concurrency
+    msg = (
+        f"[transcription] 偵測到 CUDA 環境且包含 {local_count} 個本機引擎，"
+        f"自動將併發度由 {engine_concurrency} 收斂為 1（依序執行以避免單卡 VRAM 不足）"
+    )
+    if log is not None:
+        log(msg)
+    else:
+        print(msg, file=sys.stderr)
+    return 1
+
+
 def run_transcription(
     audio_path: Path | str,
     engine_list: "list[AsrEngine]",
@@ -41,7 +69,7 @@ def run_transcription(
     output_dir: Path | str | None = None,
     asr_prompts_path: Path | str | None = None,
     engine_concurrency: int = 1,
-    runtime_label: str = "mlx (mac)",
+    runtime_label: str | None = None,
     progress: "Callable[[str, int | None, int | None], None] | None" = None,
     engine_languages: Mapping[str, str] | None = None,
     on_diarized: "Callable[[Path, list[SpeakerTurn], dict[str, list[float]]], None] | None" = None,
@@ -58,7 +86,7 @@ def run_transcription(
         output_dir:          raw_asr.json 輸出目錄；None 時與音訊同目錄。
         asr_prompts_path:    asr_prompts.json 路徑（選填）。
         engine_concurrency:  並行子程序數（> 1 → 並行；= 1 → 依序）。
-        runtime_label:       寫入 raw_asr.json engines.runtime 的平台描述。
+        runtime_label:       寫入 raw_asr.json engines.runtime 的平台描述；None 時依平台能力自動產生。
         progress:            選填進度回呼 ``(stage, done, total)``；None 時不回報。
 
     Returns:
@@ -204,8 +232,12 @@ def run_transcription(
                 )
                 for seg, wav_slice_path in slices
             ]
+            effective_concurrency = _resolve_engine_concurrency(
+                [eng.name for eng in engine_list],
+                engine_concurrency,
+            )
             ensemble_kwargs: dict[str, Any] = {
-                "engine_concurrency": engine_concurrency,
+                "engine_concurrency": effective_concurrency,
                 "timings": engine_times,
                 "engine_languages": engine_languages,
                 "whole_audio_path": wav_path,
@@ -249,13 +281,18 @@ def run_transcription(
             )
         )
 
+    from pipeline import platform_info  # noqa: PLC0415
+
+    resolved_runtime_label = (
+        runtime_label if runtime_label is not None else platform_info.runtime_label()
+    )
     engines_info: dict[str, RawEngineInfo] = {}
     for eng in engine_list:
         profile = getattr(eng, "profile", None)
         engines_info[eng.name] = RawEngineInfo(
             spec=eng.name,
             model=getattr(eng, "_model_id", eng.name),
-            runtime=runtime_label,
+            runtime=resolved_runtime_label,
             locality=(
                 profile.effective_locality
                 if profile is not None
@@ -367,6 +404,7 @@ def transcribe_recording(
     依名稱建立 Mac 引擎與說話者辨識後端；未指定 ``asr_prompts_path`` 時由詞庫編譯
     ASR 提示詞，用完即刪除暫存檔。名稱錯誤時拋出 ``KeyError`` / ``ValueError``。
     """
+    from pipeline import platform_info  # noqa: PLC0415
     from pipeline.diarization_backends import get_backend  # noqa: PLC0415
     from pipeline.engines import get_engine  # noqa: PLC0415
 
@@ -391,6 +429,11 @@ def transcribe_recording(
     try:
         if cancel_token is not None:
             cancel_token.raise_if_cancelled()
+        effective_concurrency = _resolve_engine_concurrency(
+            engines,
+            engine_concurrency,
+            log=log,
+        )
         run_kwargs: dict[str, Any] = {
             "audio_path": audio_path,
             "engine_list": engine_list,
@@ -399,8 +442,8 @@ def transcribe_recording(
             "num_speakers": num_speakers,
             "output_dir": output_dir,
             "asr_prompts_path": asr_prompts_path,
-            "engine_concurrency": engine_concurrency,
-            "runtime_label": "mlx (mac)",
+            "engine_concurrency": effective_concurrency,
+            "runtime_label": platform_info.runtime_label(),
             "progress": progress,
             "engine_languages": engine_languages,
             "on_diarized": on_diarized,
