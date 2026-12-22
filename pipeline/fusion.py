@@ -72,6 +72,9 @@ _SNIPPET_HALF_WIDTH: int = 15
 #: 批次內容中 engine_drafts 的段落標題格式（段落 ID 渲染用）。
 _SEGMENT_HEADER_TMPL = "[段落 segment_id={sid}]:"
 
+#: 視為暫時性失敗（可計入連續失敗自動熔斷）的 HTTP 狀態碼。
+_TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+
 #: JSON SCHEMA：送給支援 json_schema 的 Provider（如 openai-compat）。
 FUSION_SCHEMA: dict[str, Any] = {
     "name": "fusion_response",
@@ -128,6 +131,8 @@ class FusionConfig:
     top_k: int = 25
     timing_engine: str = "cohere"
     ensemble_order: list[str] = field(default_factory=lambda: ["cohere", "breeze", "qwen3"])
+    max_consecutive_failures: int = 3
+    """連續幾批發生暫時性連線或逾時失敗後自動熔斷剩餘段落；``<= 0`` 代表停用。"""
 
 
 @dataclass(frozen=True)
@@ -290,6 +295,7 @@ def fuse_raw_asr(
     # 會自然留給下一批，不會遺失。
     pos = 0
     n = len(active_segs)
+    consecutive_transient_failures = 0
     _report_progress(0, n)
     while pos < n:
         if cancel_token is not None:
@@ -298,7 +304,13 @@ def fuse_raw_asr(
         main_segs = active_segs[pos:end]
         ctx_before = active_segs[pos - 1] if pos > 0 else None
         ctx_after = active_segs[end] if end < n else None
-        batch_results, batch_stats, processed, circuit_break_reason = _process_batch(
+        (
+            batch_results,
+            batch_stats,
+            processed,
+            circuit_break_reason,
+            transient_failure_reason,
+        ) = _process_batch(
             main_segs=main_segs,
             ctx_before=ctx_before,
             ctx_after=ctx_after,
@@ -344,6 +356,39 @@ def fuse_raw_asr(
                 pos = n
                 _report_progress(pos, n)
             break
+
+        if transient_failure_reason is not None:
+            consecutive_transient_failures += 1
+            if (
+                config.max_consecutive_failures > 0
+                and consecutive_transient_failures >= config.max_consecutive_failures
+                and pos < n
+            ):
+                circuit_broken = True
+                circuit_warning = (
+                    f"警告：融合校正連續 {consecutive_transient_failures} 批發生雲端連線或逾時失敗"
+                    f"（最後錯誤：{transient_failure_reason}），已自動熔斷並將剩餘段落降級為規則替換"
+                )
+                _logger.warning(circuit_warning)
+                fusion_warnings.append(circuit_warning)
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
+                remaining = active_segs[pos:]
+                remaining_fallback = _build_fallback_results(
+                    remaining,
+                    glossary_repo,
+                    domain_tag,
+                    language,
+                    config,
+                    f"連續失敗熔斷降級：{transient_failure_reason}",
+                )
+                all_results.extend(remaining_fallback)
+                stats.fallbacks += 1
+                pos = n
+                _report_progress(pos, n)
+                break
+        elif batch_stats.fallbacks == 0:
+            consecutive_transient_failures = 0
 
     # ── Step 3：持久化 ─────────────────────────────────────────────────
     if cancel_token is not None:
@@ -445,7 +490,7 @@ def _process_batch(
     cancel_token: "CancelToken | None" = None,
     on_attempt: "Callable[[AttemptProgress], None] | None" = None,
     retry_policy: RetryPolicy | None = None,
-) -> tuple[list[SegmentFusionResult], BatchStats, int, str | None]:
+) -> tuple[list[SegmentFusionResult], BatchStats, int, str | None, str | None]:
     """處理單一批次：檢索候選詞、渲染 prompt、呼叫 LLM、驗證、必要時退回。
 
     批次大小若超出 Provider 的 ``max_prompt_bytes``（扣除安全邊際），
@@ -522,6 +567,7 @@ def _process_batch(
     llm_response: dict[int, dict[str, Any]] | None = None
     failure_reason: str = ""
     circuit_break_reason: str | None = None
+    transient_failure_reason: str | None = None
 
     for attempt in range(2):
         if cancel_token is not None:
@@ -560,6 +606,11 @@ def _process_batch(
             failure_reason = f"Provider 呼叫失敗：{exc}"
             if getattr(exc, "circuit_break", False):
                 circuit_break_reason = str(exc)
+            elif (
+                getattr(exc, "retryable", False)
+                or getattr(exc, "http_status", None) in _TRANSIENT_HTTP_STATUSES
+            ):
+                transient_failure_reason = str(exc)
             # 網路／伺服器錯誤已由 Provider 重試層處理（或屬不可重試錯誤），
             # 融合層不重複重試，避免雙層重試疊加
             break
@@ -580,7 +631,7 @@ def _process_batch(
         results = _build_llm_results(
             llm_response, effective_main, candidates, batch_warnings
         )
-        return results, stats, len(effective_main), None
+        return results, stats, len(effective_main), None, None
 
     # ── 退回路徑 ──────────────────────────────────────────────────────
     stats.fallbacks += 1
@@ -589,7 +640,13 @@ def _process_batch(
     fallback_results = _build_fallback_results(
         effective_main, glossary_repo, domain_tag, language, config, failure_reason
     )
-    return fallback_results, stats, len(effective_main), circuit_break_reason
+    return (
+        fallback_results,
+        stats,
+        len(effective_main),
+        circuit_break_reason,
+        transient_failure_reason,
+    )
 
 
 def _get_candidates(

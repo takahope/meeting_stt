@@ -1373,4 +1373,319 @@ class TestImportRawCliRetryAndSigint:
         assert rows[0]["llm_fusion_applied"] == 1
 
 
+class TestFusionConsecutiveFailureCircuitBreaker:
+    """融合校正連續批次暫時性失敗自動熔斷測試。"""
+
+    def test_three_consecutive_503_batches_circuit_breaks_remaining(
+        self,
+        glossary_repo: GlossaryRepo,
+        job_repo: JobRepo,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """連續 3 批暫時性失敗（503）後立即熔斷，第 4、5 批不再呼叫雲端並全數規則替換。"""
+        from pipeline.fusion import FusionConfig, fuse_raw_asr
+
+        fast_policy = RetryPolicy(timeout_sec=2.0, max_attempts=2, backoff_sec=(0.01,))
+        monkeypatch.setattr("pipeline.fusion.CORRECTION_RETRY_POLICY", fast_policy, raising=False)
+
+        calls = 0
+
+        class Always503Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal calls
+                calls += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = _start_test_server(Always503Handler)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(
+                f"http://127.0.0.1:{port}/v1",
+                model="test-model",
+                locality_override="cloud",
+            )
+            tid = glossary_repo.add_term("資安署", "資安", "zh", created_by="test")
+            glossary_repo.upsert_alias(tid, "治安署", "manual_seed", is_verified=1, created_by="test")
+            raw = _make_raw_asr(
+                [{"id": i, "cohere": f"第{i}段治安署", "breeze": f"第{i}段", "qwen3": f"第{i}段"} for i in range(1, 6)]
+            )
+            job_id = str(uuid.uuid4())
+            job_repo.create_job(job_id, "meeting.m4a", "資安")
+
+            with caplog.at_level("WARNING", logger="pipeline.fusion"):
+                result = fuse_raw_asr(
+                    raw,
+                    provider,
+                    glossary_repo,
+                    job_repo,
+                    job_id,
+                    "資安",
+                    "zh",
+                    config=FusionConfig(batch_size=1),
+                )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert calls == 6  # 3 批 × 2 次嘗試；第 4、5 批未再送出
+        assert result.circuit_broken is True
+        assert len(result.segment_results) == 5
+        assert all(sr.method == "fallback" for sr in result.segment_results)
+        assert [sr.corrected_text for sr in result.segment_results] == [f"第{i}段資安署" for i in range(1, 6)]
+        assert len(result.warnings) == 1
+        assert "連續 3 批" in result.warnings[0]
+        assert "熔斷" in result.warnings[0]
+
+    def test_middle_success_resets_consecutive_failure_counter(
+        self,
+        glossary_repo: GlossaryRepo,
+        job_repo: JobRepo,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """連續 2 批失敗後第 3 批成功，計數歸零；後續再失敗 2 批不觸發熔斷。"""
+        from pipeline.fusion import FusionConfig, fuse_raw_asr
+
+        fast_policy = RetryPolicy(timeout_sec=2.0, max_attempts=1, backoff_sec=())
+        monkeypatch.setattr("pipeline.fusion.CORRECTION_RETRY_POLICY", fast_policy, raising=False)
+
+        call_seq = 0
+
+        class FlakyHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal call_seq
+                call_seq += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                if call_seq == 3:
+                    resp_obj = {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "segments": [
+                                                {
+                                                    "segment_id": 3,
+                                                    "corrected_text": "第3段已校正",
+                                                    "applied_corrections": [],
+                                                }
+                                            ]
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    }
+                    body = json.dumps(resp_obj).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        srv = _start_test_server(FlakyHandler)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(
+                f"http://127.0.0.1:{port}/v1",
+                model="test-model",
+                locality_override="cloud",
+            )
+            raw = _make_raw_asr(
+                [{"id": i, "cohere": f"第{i}段", "breeze": f"第{i}段", "qwen3": f"第{i}段"} for i in range(1, 6)]
+            )
+            job_id = str(uuid.uuid4())
+            job_repo.create_job(job_id, "meeting.m4a", "資安")
+            result = fuse_raw_asr(
+                raw,
+                provider,
+                glossary_repo,
+                job_repo,
+                job_id,
+                "資安",
+                "zh",
+                config=FusionConfig(batch_size=1),
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert call_seq == 5
+        assert result.circuit_broken is False
+        assert len(result.warnings) == 0
+        assert result.segment_results[2].method == "llm"
+        assert result.segment_results[2].corrected_text == "第3段已校正"
+
+    def test_http_400_and_invalid_json_do_not_trigger_consecutive_breaker(
+        self,
+        glossary_repo: GlossaryRepo,
+        job_repo: JobRepo,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """HTTP 400 與 JSON 驗證失敗屬內容問題，連續 4 批不觸發暫時性失敗熔斷。"""
+        from pipeline.fusion import FusionConfig, fuse_raw_asr
+
+        fast_policy = RetryPolicy(timeout_sec=2.0, max_attempts=1, backoff_sec=())
+        monkeypatch.setattr("pipeline.fusion.CORRECTION_RETRY_POLICY", fast_policy, raising=False)
+
+        call_seq = 0
+
+        class ContentErrHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal call_seq
+                call_seq += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                if call_seq <= 2:
+                    body = json.dumps({"error": {"message": "bad prompt"}}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif call_seq <= 6:
+                    # 2 批 × (1 + 1 JSON 重試) = 4 次非法 JSON 回應
+                    resp_obj = {"choices": [{"message": {"content": "not json"}}]}
+                    body = json.dumps(resp_obj).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    resp_obj = {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "segments": [
+                                                {
+                                                    "segment_id": 5,
+                                                    "corrected_text": "第5段成功",
+                                                    "applied_corrections": [],
+                                                }
+                                            ]
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    }
+                    body = json.dumps(resp_obj).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        srv = _start_test_server(ContentErrHandler)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(
+                f"http://127.0.0.1:{port}/v1",
+                model="test-model",
+                locality_override="cloud",
+            )
+            raw = _make_raw_asr(
+                [{"id": i, "cohere": f"第{i}段", "breeze": f"第{i}段", "qwen3": f"第{i}段"} for i in range(1, 6)]
+            )
+            job_id = str(uuid.uuid4())
+            job_repo.create_job(job_id, "meeting.m4a", "資安")
+            result = fuse_raw_asr(
+                raw,
+                provider,
+                glossary_repo,
+                job_repo,
+                job_id,
+                "資安",
+                "zh",
+                config=FusionConfig(batch_size=1),
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert call_seq == 7
+        assert result.circuit_broken is False
+        assert result.segment_results[4].method == "llm"
+        assert result.segment_results[4].corrected_text == "第5段成功"
+
+    def test_max_consecutive_failures_zero_disables_breaker(
+        self,
+        glossary_repo: GlossaryRepo,
+        job_repo: JobRepo,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """max_consecutive_failures=0 時停用連續失敗熔斷，5 批皆完整執行。"""
+        from pipeline.fusion import FusionConfig, fuse_raw_asr
+
+        fast_policy = RetryPolicy(timeout_sec=2.0, max_attempts=2, backoff_sec=(0.01,))
+        monkeypatch.setattr("pipeline.fusion.CORRECTION_RETRY_POLICY", fast_policy, raising=False)
+
+        calls = 0
+
+        class Always503Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_POST(self):
+                nonlocal calls
+                calls += 1
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = _start_test_server(Always503Handler)
+        try:
+            port = srv.server_address[1]
+            provider = OpenAICompatProvider(
+                f"http://127.0.0.1:{port}/v1",
+                model="test-model",
+                locality_override="cloud",
+            )
+            raw = _make_raw_asr(
+                [{"id": i, "cohere": f"第{i}段", "breeze": f"第{i}段", "qwen3": f"第{i}段"} for i in range(1, 6)]
+            )
+            job_id = str(uuid.uuid4())
+            job_repo.create_job(job_id, "meeting.m4a", "資安")
+            result = fuse_raw_asr(
+                raw,
+                provider,
+                glossary_repo,
+                job_repo,
+                job_id,
+                "資安",
+                "zh",
+                config=FusionConfig(batch_size=1, max_consecutive_failures=0),
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        assert calls == 10  # 5 批 × 2 次嘗試
+        assert result.circuit_broken is False
+        assert len(result.warnings) == 0
+
+
 

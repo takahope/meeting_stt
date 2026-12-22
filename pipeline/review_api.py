@@ -4983,6 +4983,8 @@ def create_app(
         effective_locality: str = Field(..., description="實際生效的 locality：'local' | 'cloud'")
         api_key_set: bool
         api_key_masked: str | None = None
+        correction_reasoning_effort: str | None = None
+        summary_reasoning_effort: str | None = None
         # llama-server 專用欄位（ticket 40）
         model_path: str | None = None
         correction_thinking: bool | None = None
@@ -5025,6 +5027,8 @@ def create_app(
         api_key_env: str | None = None
         locality: str | None = None
         api_key: str | None = Field(None, description="省略=不變、空字串=刪除、值=更新")
+        correction_reasoning_effort: str | None = None
+        summary_reasoning_effort: str | None = None
         # llama-server 專用欄位（ticket 40）
         model_path: str | None = None
         correction_thinking: bool | None = None
@@ -5069,6 +5073,7 @@ def create_app(
         base_url: str | None = Field(None, description="草稿 base_url")
         model: str | None = Field(None, description="草稿模型名稱")
         api_key: str | None = Field(None, description="草稿 API 金鑰")
+        reasoning_effort: str | None = Field(None, description="草稿測試用思考模式強度（選填）")
 
     class TestConnectionResponse(BaseModel):
         """POST /api/v1/settings/llm/test 回應模型。"""
@@ -5267,6 +5272,8 @@ def create_app(
             effective_locality=effective_locality,
             api_key_set=api_key_set,
             api_key_masked=api_key_masked,
+            correction_reasoning_effort=prof.correction_reasoning_effort,
+            summary_reasoning_effort=prof.summary_reasoning_effort,
         )
 
     def _build_settings_response() -> SettingsLlmResponse:
@@ -6892,7 +6899,12 @@ def create_app(
         _auth: None = Depends(_check_auth),
     ) -> SettingsLlmResponse:
         """原子寫入 LLM 設定（保留未知鍵；providers 移除的一併刪除其 secret）。"""
-        from pipeline.config import ProviderProfile, _PROVIDER_NAME_RE, validate_llama_server_params  # noqa: PLC0415
+        from pipeline.config import (  # noqa: PLC0415
+            ProviderProfile,
+            _PROVIDER_NAME_RE,
+            validate_llama_server_params,
+            validate_reasoning_effort,
+        )
         from pipeline.llm.registry import parse_provider  # noqa: PLC0415
         from pipeline.llm.secrets import delete_api_key, write_api_key  # noqa: PLC0415
 
@@ -6958,12 +6970,27 @@ def create_app(
                         status_code=400,
                         detail=f"providers.{prov.name}.locality 無效：{locality_val!r}；應為 'local' 或 'cloud'",
                     )
+                try:
+                    corr_effort = validate_reasoning_effort(
+                        prov.correction_reasoning_effort,
+                        field_name="correction_reasoning_effort",
+                        prefix=f"providers.{prov.name}.",
+                    )
+                    sum_effort = validate_reasoning_effort(
+                        prov.summary_reasoning_effort,
+                        field_name="summary_reasoning_effort",
+                        prefix=f"providers.{prov.name}.",
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
                 new_profiles[prov.name] = ProviderProfile(
                     kind=prov.kind,
                     base_url=prov.base_url or "",
                     model=prov.model,
                     api_key_env=prov.api_key_env,
                     locality=locality_val,
+                    correction_reasoning_effort=corr_effort,
+                    summary_reasoning_effort=sum_effort,
                 )
 
         # 3. 驗證 llm/correction_llm/summary_llm 規格
@@ -7042,6 +7069,18 @@ def create_app(
                         prov_data["api_key_env"] = prov.api_key_env
                     if prov.locality:
                         prov_data["locality"] = prov.locality
+                    corr_effort_out = validate_reasoning_effort(
+                        prov.correction_reasoning_effort,
+                        field_name="correction_reasoning_effort",
+                    )
+                    sum_effort_out = validate_reasoning_effort(
+                        prov.summary_reasoning_effort,
+                        field_name="summary_reasoning_effort",
+                    )
+                    if corr_effort_out is not None:
+                        prov_data["correction_reasoning_effort"] = corr_effort_out
+                    if sum_effort_out is not None:
+                        prov_data["summary_reasoning_effort"] = sum_effort_out
                 new_providers_dict[prov.name] = prov_data
 
             # 刪除從列表移除的 provider 的 secrets
@@ -7100,7 +7139,19 @@ def create_app(
         import urllib.error  # noqa: PLC0415
         import urllib.request  # noqa: PLC0415
 
+        from pipeline.config import validate_reasoning_effort  # noqa: PLC0415
         from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
+
+        try:
+            draft_reasoning_effort = (
+                validate_reasoning_effort(body.reasoning_effort, field_name="reasoning_effort")
+                if body.reasoning_effort is not None
+                else None
+            )
+        except ValueError as exc:
+            return TestConnectionResponse(ok=False, error=str(exc))
+
+        saved_reasoning_effort: str | None = None
 
         # 決定 base_url、model、api_key
         if body.name is not None:
@@ -7157,6 +7208,7 @@ def create_app(
             if not test_api_key:
                 from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
                 test_api_key = read_api_key(body.name, secrets_path=secrets_path)
+            saved_reasoning_effort = prof.correction_reasoning_effort or prof.summary_reasoning_effort
         elif body.base_url is not None:
             test_base_url = body.base_url.rstrip("/")
             test_model = body.model or None
@@ -7199,11 +7251,19 @@ def create_app(
         use_model = test_model or (models_list[0] if models_list else "default")
 
         # Step 2: chat completion（max_tokens 極小）
-        payload = json.dumps({
+        test_reasoning_effort = (
+            draft_reasoning_effort
+            if body.reasoning_effort is not None
+            else saved_reasoning_effort
+        )
+        chat_payload: dict[str, Any] = {
             "model": use_model,
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 1,
-        }).encode("utf-8")
+        }
+        if test_reasoning_effort is not None:
+            chat_payload["reasoning_effort"] = test_reasoning_effort
+        payload = json.dumps(chat_payload).encode("utf-8")
         chat_headers = {**headers, "Content-Type": "application/json"}
         chat_url = test_base_url.rstrip("/") + "/chat/completions"
         try:

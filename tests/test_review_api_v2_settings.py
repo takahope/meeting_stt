@@ -858,3 +858,165 @@ def test_pipeline_and_voiceprint_settings_bidirectional_sync(tmp_path: Path) -> 
     assert p4.json()["voiceprint_enabled"] is None
     assert p4.json()["effective_voiceprint_enabled"] is True
     assert "enabled" not in tomllib.loads(cfg.read_text(encoding="utf-8")).get("voiceprint", {})
+
+
+def test_settings_llm_openai_compat_reasoning_effort_roundtrip_and_clear(tmp_path: Path) -> None:
+    """openai-compat 的 correction/summary_reasoning_effort 支援讀寫、清除、非法值 400；llama-server 維持 null。"""
+    client, cfg, _ = _make_client(tmp_path)
+
+    resp = client.put(
+        "/api/v1/settings/llm",
+        json={
+            "privacy": "allow-cloud",
+            "providers": [
+                {
+                    "name": "nchc",
+                    "kind": "openai-compat",
+                    "base_url": "https://api.example.com/v1",
+                    "model": "Kimi-K3.1-Pro",
+                    "correction_reasoning_effort": "none",
+                    "summary_reasoning_effort": "medium",
+                },
+                {
+                    "name": "qwen4",
+                    "kind": "llama-server",
+                    "model_path": "/models/qwen4.gguf",
+                },
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    provs = {p["name"]: p for p in resp.json()["providers"]}
+    assert provs["nchc"]["correction_reasoning_effort"] == "none"
+    assert provs["nchc"]["summary_reasoning_effort"] == "medium"
+    assert provs["qwen4"]["correction_reasoning_effort"] is None
+    assert provs["qwen4"]["summary_reasoning_effort"] is None
+
+    toml_data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert toml_data["providers"]["nchc"]["correction_reasoning_effort"] == "none"
+    assert toml_data["providers"]["nchc"]["summary_reasoning_effort"] == "medium"
+
+    # 空字串／null 清除舊鍵
+    resp2 = client.put(
+        "/api/v1/settings/llm",
+        json={
+            "privacy": "allow-cloud",
+            "providers": [
+                {
+                    "name": "nchc",
+                    "kind": "openai-compat",
+                    "base_url": "https://api.example.com/v1",
+                    "model": "Kimi-K3.1-Pro",
+                    "correction_reasoning_effort": "",
+                    "summary_reasoning_effort": None,
+                },
+            ],
+        },
+    )
+    assert resp2.status_code == 200, resp2.text
+    nchc2 = resp2.json()["providers"][0]
+    assert nchc2["correction_reasoning_effort"] is None
+    assert nchc2["summary_reasoning_effort"] is None
+    toml_data2 = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert "correction_reasoning_effort" not in toml_data2["providers"]["nchc"]
+    assert "summary_reasoning_effort" not in toml_data2["providers"]["nchc"]
+
+    # 非法值回 400
+    bad = client.put(
+        "/api/v1/settings/llm",
+        json={
+            "privacy": "allow-cloud",
+            "providers": [
+                {
+                    "name": "nchc",
+                    "kind": "openai-compat",
+                    "base_url": "https://api.example.com/v1",
+                    "correction_reasoning_effort": "ultra",
+                }
+            ],
+        },
+    )
+    assert bad.status_code == 400
+
+
+def test_post_settings_llm_test_passes_reasoning_effort_when_configured(tmp_path: Path) -> None:
+    """POST /api/v1/settings/llm/test 在已存或草稿設有 reasoning_effort 時會帶入請求；未設定時不帶。"""
+    captured_payloads: list[dict] = []
+
+    class _CaptureHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.endswith("/models"):
+                body = json.dumps({"data": [{"id": "kimi"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            captured_payloads.append(json.loads(raw.decode("utf-8")))
+            body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _CaptureHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        config_toml = f"""\
+[providers.with_effort]
+kind = "openai-compat"
+base_url = "http://127.0.0.1:{port}/v1"
+model = "kimi"
+correction_reasoning_effort = "none"
+
+[providers.no_effort]
+kind = "openai-compat"
+base_url = "http://127.0.0.1:{port}/v1"
+model = "kimi"
+"""
+        client, _, _ = _make_client(tmp_path, config_toml)
+
+        r1 = client.post("/api/v1/settings/llm/test", json={"name": "with_effort"})
+        assert r1.status_code == 200 and r1.json()["ok"] is True
+
+        r2 = client.post("/api/v1/settings/llm/test", json={"name": "no_effort"})
+        assert r2.status_code == 200 and r2.json()["ok"] is True
+
+        r3 = client.post(
+            "/api/v1/settings/llm/test",
+            json={
+                "base_url": f"http://127.0.0.1:{port}/v1",
+                "model": "kimi",
+                "reasoning_effort": "low",
+            },
+        )
+        assert r3.status_code == 200 and r3.json()["ok"] is True
+
+        r4 = client.post(
+            "/api/v1/settings/llm/test",
+            json={
+                "base_url": f"http://127.0.0.1:{port}/v1",
+                "model": "kimi",
+                "reasoning_effort": "invalid",
+            },
+        )
+        assert r4.status_code == 200 and r4.json()["ok"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert captured_payloads[0]["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in captured_payloads[1]
+    assert captured_payloads[2]["reasoning_effort"] == "low"

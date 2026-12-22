@@ -2382,6 +2382,8 @@ export interface components {
             base_url?: string | null;
             /** Context Size */
             context_size?: number | null;
+            /** Correction Reasoning Effort */
+            correction_reasoning_effort?: string | null;
             /** Correction Thinking */
             correction_thinking?: boolean | null;
             /**
@@ -2413,6 +2415,8 @@ export interface components {
             model_path?: string | null;
             /** Name */
             name: string;
+            /** Summary Reasoning Effort */
+            summary_reasoning_effort?: string | null;
             /** Summary Thinking */
             summary_thinking?: boolean | null;
             /** Temperature */
@@ -2575,6 +2579,8 @@ export interface components {
             base_url?: string | null;
             /** Context Size */
             context_size?: number | null;
+            /** Correction Reasoning Effort */
+            correction_reasoning_effort?: string | null;
             /** Correction Thinking */
             correction_thinking?: boolean | null;
             /** Extra Args */
@@ -2601,6 +2607,8 @@ export interface components {
             model_path?: string | null;
             /** Name */
             name: string;
+            /** Summary Reasoning Effort */
+            summary_reasoning_effort?: string | null;
             /** Summary Thinking */
             summary_thinking?: boolean | null;
             /** Temperature */
@@ -3064,6 +3072,11 @@ export interface components {
              * @description 已存的設定檔名稱
              */
             name?: string | null;
+            /**
+             * Reasoning Effort
+             * @description 草稿測試用思考模式強度（選填）
+             */
+            reasoning_effort?: string | null;
         };
         /**
          * TestConnectionResponse

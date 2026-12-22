@@ -324,3 +324,102 @@ class TestOpenAICompatProvider:
             transport=transport,
         ).complete(system="", user="x")
         assert captured[0]["headers"].get("Authorization") == "Bearer sk-secrets"
+
+
+class TestOpenAICompatReasoningEffortConfigAndRegistry:
+    """openai-compat reasoning_effort 設定解析、驗證與 parse_provider 注入測試。"""
+
+    @pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high"])
+    def test_validate_and_load_valid_reasoning_efforts(self, tmp_path: Path, effort: str) -> None:
+        from pipeline.config import load_config, validate_reasoning_effort
+
+        assert validate_reasoning_effort(f"  {effort.upper()}  ", field_name="correction_reasoning_effort") == effort
+        assert validate_reasoning_effort(None, field_name="correction_reasoning_effort") is None
+        assert validate_reasoning_effort("   ", field_name="correction_reasoning_effort") is None
+
+        cfg_path = tmp_path / "config.toml"
+        cfg_path.write_text(
+            f"""\
+[providers.nchc]
+kind = "openai-compat"
+base_url = "https://api.example.com/v1"
+model = "kimi"
+correction_reasoning_effort = "{effort}"
+summary_reasoning_effort = "high"
+""",
+            encoding="utf-8",
+        )
+        cfg = load_config(config_path=cfg_path)
+        prof = cfg.providers["nchc"]
+        assert prof.correction_reasoning_effort == effort
+        assert prof.summary_reasoning_effort == "high"
+
+    def test_omitted_reasoning_effort_defaults_to_none(self, tmp_path: Path) -> None:
+        from pipeline.config import load_config
+
+        cfg_path = tmp_path / "config.toml"
+        cfg_path.write_text(
+            """\
+[providers.plain]
+kind = "openai-compat"
+base_url = "https://api.example.com/v1"
+""",
+            encoding="utf-8",
+        )
+        cfg = load_config(config_path=cfg_path)
+        assert cfg.providers["plain"].correction_reasoning_effort is None
+        assert cfg.providers["plain"].summary_reasoning_effort is None
+
+    @pytest.mark.parametrize("bad_value", ["turbo", True, 123])
+    def test_invalid_reasoning_effort_raises_value_error(self, tmp_path: Path, bad_value: object) -> None:
+        from pipeline.config import load_config, validate_reasoning_effort
+
+        with pytest.raises(ValueError, match="reasoning_effort"):
+            validate_reasoning_effort(bad_value, field_name="correction_reasoning_effort")
+
+        cfg_path = tmp_path / "config.toml"
+        toml_val = json.dumps(bad_value)
+        cfg_path.write_text(
+            f"""\
+[providers.bad]
+kind = "openai-compat"
+base_url = "https://api.example.com/v1"
+correction_reasoning_effort = {toml_val}
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="correction_reasoning_effort"):
+            load_config(config_path=cfg_path)
+
+    def test_parse_provider_injects_reasoning_effort_by_purpose(self) -> None:
+        from pipeline.config import ProviderProfile
+        from pipeline.llm.registry import parse_provider
+
+        profiles = {
+            "nchc": ProviderProfile(
+                kind="openai-compat",
+                base_url="https://api.example.com/v1",
+                model="Kimi-K3.1-Pro",
+                locality="cloud",
+                correction_reasoning_effort="none",
+                summary_reasoning_effort=None,
+            )
+        }
+        captured: list[dict] = []
+
+        def fake_transport(*, url, headers, body, timeout, cancel_token=None):
+            captured.append(json.loads(body.decode("utf-8")))
+            return 200, {}, json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+
+        with patch("pipeline.llm.secrets.read_api_key", return_value=None):
+            corr_prov = parse_provider("profile:nchc", purpose="correction", profiles=profiles)
+            sum_prov = parse_provider("profile:nchc", purpose="summary", profiles=profiles)
+
+        corr_prov._transport = fake_transport
+        sum_prov._transport = fake_transport
+
+        corr_prov.complete(system="s", user="u")
+        sum_prov.complete(system="s", user="u")
+
+        assert captured[0]["reasoning_effort"] == "none"
+        assert "reasoning_effort" not in captured[1]

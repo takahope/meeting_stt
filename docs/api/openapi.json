@@ -3182,6 +3182,17 @@
             ],
             "title": "Context Size"
           },
+          "correction_reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Reasoning Effort"
+          },
           "correction_thinking": {
             "anyOf": [
               {
@@ -3280,6 +3291,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "summary_reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Reasoning Effort"
           },
           "summary_thinking": {
             "anyOf": [
@@ -3778,6 +3800,17 @@
             ],
             "title": "Context Size"
           },
+          "correction_reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Reasoning Effort"
+          },
           "correction_thinking": {
             "anyOf": [
               {
@@ -3871,6 +3904,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "summary_reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Reasoning Effort"
           },
           "summary_thinking": {
             "anyOf": [
@@ -5116,6 +5160,18 @@
             ],
             "description": "已存的設定檔名稱",
             "title": "Name"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿測試用思考模式強度（選填）",
+            "title": "Reasoning Effort"
           }
         },
         "title": "TestConnectionRequest",

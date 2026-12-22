@@ -173,6 +173,12 @@ class ProviderProfile:
     locality: Literal["local", "cloud"] | None = None
     """位置覆寫（``None`` 表示依 base_url 主機自動判定；``llama-server`` 固定為 ``"local"``）。"""
 
+    correction_reasoning_effort: str | None = None
+    """融合校正的思考模式強度（``openai-compat`` 選填：``none``／``minimal``／``low``／``medium``／``high``；``None`` 表示不傳送）。"""
+
+    summary_reasoning_effort: str | None = None
+    """會議總結的思考模式強度（``openai-compat`` 選填：``none``／``minimal``／``low``／``medium``／``high``；``None`` 表示不傳送）。"""
+
     # llama-server 欄位（ticket 40）
     model_path: str | None = None
     """GGUF 模型路徑（``llama-server`` 必填）。"""
@@ -206,6 +212,33 @@ class ProviderProfile:
 
     context_size: int = 128000
     """上下文視窗大小（``>= 0`` 整數，``0`` 代表依模型預設；預設 128000）。"""
+
+
+VALID_REASONING_EFFORTS: tuple[str, ...] = ("none", "minimal", "low", "medium", "high")
+
+
+def validate_reasoning_effort(
+    value: Any,
+    *,
+    field_name: str,
+    prefix: str = "",
+    suffix: str = "",
+) -> str | None:
+    """驗證並正規化 OpenAI 相容端點的 reasoning_effort 設定值。"""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise ValueError(
+            f"{prefix}{field_name} 須為字串（允許值：{', '.join(VALID_REASONING_EFFORTS)}）{suffix}"
+        )
+    normalized = value.strip().lower()
+    if not normalized:
+        return None
+    if normalized not in VALID_REASONING_EFFORTS:
+        raise ValueError(
+            f"{prefix}{field_name} 無效：{value!r}；允許值：{', '.join(VALID_REASONING_EFFORTS)}{suffix}"
+        )
+    return normalized
 
 
 def validate_llama_server_params(
@@ -421,12 +454,27 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
                     f"應為 'local' 或 'cloud'"
                 )
 
+            correction_reasoning_effort = validate_reasoning_effort(
+                prof_data.get("correction_reasoning_effort"),
+                field_name="correction_reasoning_effort",
+                prefix=f"設定檔 providers.{name}.",
+                suffix=f"（{path}）",
+            )
+            summary_reasoning_effort = validate_reasoning_effort(
+                prof_data.get("summary_reasoning_effort"),
+                field_name="summary_reasoning_effort",
+                prefix=f"設定檔 providers.{name}.",
+                suffix=f"（{path}）",
+            )
+
             result[name] = ProviderProfile(
                 kind=kind,
                 base_url=base_url,
                 model=prof_data.get("model", "default"),
                 api_key_env=prof_data.get("api_key_env"),
                 locality=locality_raw,
+                correction_reasoning_effort=correction_reasoning_effort,
+                summary_reasoning_effort=summary_reasoning_effort,
             )
 
         else:  # llama-server

@@ -47,6 +47,8 @@ function toPutProvider(p: Schemas['ProviderOut']): Schemas['PutProviderIn'] {
     model: p.model || 'default',
     api_key_env: p.api_key_env ?? null,
     locality: p.locality ?? null,
+    correction_reasoning_effort: p.correction_reasoning_effort ?? null,
+    summary_reasoning_effort: p.summary_reasoning_effort ?? null,
   };
 }
 

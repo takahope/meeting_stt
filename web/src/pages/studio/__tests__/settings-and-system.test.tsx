@@ -812,6 +812,104 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
         ).not.toBeInTheDocument(),
       );
     });
+
+    it('openai-compat 支援設定、保留回寫與測試連線帶入 reasoning_effort', async () => {
+      const user = userEvent.setup();
+      let lastPut: Schemas['PutSettingsLlmRequest'] | null = null;
+      let lastTestBody: Schemas['TestConnectionRequest'] | null = null;
+      let currentSettings = makeSettingsLlm({
+        privacy: 'allow-cloud',
+        llm: 'profile:nchc',
+        correction_llm: 'profile:nchc',
+        summary_llm: 'profile:nchc',
+        providers: [
+          {
+            name: 'nchc',
+            kind: 'openai-compat',
+            base_url: 'https://api.example.com/v1',
+            model: 'Kimi-K3.1-Pro',
+            locality: 'cloud',
+            effective_locality: 'cloud',
+            api_key_set: true,
+            api_key_masked: 'sk-***123',
+            api_key_env: null,
+            correction_reasoning_effort: null,
+            summary_reasoning_effort: null,
+            model_path: null,
+            correction_thinking: null,
+            summary_thinking: null,
+            idle_timeout_min: null,
+            extra_args: null,
+            temperature: null,
+            top_p: null,
+            top_k: null,
+            min_p: null,
+            max_tokens: null,
+            context_size: null,
+          },
+        ],
+      });
+
+      server.use(
+        http.get('/api/v1/settings/llm', () => HttpResponse.json(currentSettings)),
+        http.post('/api/v1/settings/llm/test', async ({ request }) => {
+          lastTestBody = (await request.json()) as Schemas['TestConnectionRequest'];
+          return HttpResponse.json({
+            ok: true,
+            models: ['Kimi-K3.1-Pro'],
+            latency_ms: 120,
+            locality: 'cloud',
+            error: null,
+          });
+        }),
+        http.put('/api/v1/settings/llm', async ({ request }) => {
+          lastPut = (await request.json()) as Schemas['PutSettingsLlmRequest'];
+          const p = lastPut.providers![0];
+          currentSettings = makeSettingsLlm({
+            ...currentSettings,
+            privacy: lastPut.privacy ?? currentSettings.privacy,
+            providers: [
+              {
+                ...currentSettings.providers![0],
+                correction_reasoning_effort: p.correction_reasoning_effort ?? null,
+                summary_reasoning_effort: p.summary_reasoning_effort ?? null,
+              },
+            ],
+          });
+          return HttpResponse.json(currentSettings);
+        }),
+      );
+
+      renderAppAt(['/studio/settings/llm']);
+
+      const corrSelect = (await screen.findByLabelText('融合校正思考強度')) as HTMLSelectElement;
+      const sumSelect = screen.getByLabelText('會議總結思考強度') as HTMLSelectElement;
+      expect(corrSelect.value).toBe('');
+      expect(sumSelect.value).toBe('');
+
+      await user.selectOptions(corrSelect, 'none');
+      await user.selectOptions(sumSelect, 'medium');
+
+      // 更改草稿後按「測試連線」應帶入草稿的 reasoning_effort
+      await user.click(screen.getByRole('button', { name: '測試連線' }));
+      await waitFor(() => expect(lastTestBody).not.toBeNull());
+      expect(lastTestBody!.reasoning_effort).toBe('none');
+      expect(lastTestBody!.base_url).toBe('https://api.example.com/v1');
+
+      // 儲存設定應寫入兩個 reasoning_effort 欄位
+      await user.click(screen.getByRole('button', { name: '儲存設定' }));
+      await waitFor(() => expect(lastPut).not.toBeNull());
+      expect(lastPut!.providers![0].correction_reasoning_effort).toBe('none');
+      expect(lastPut!.providers![0].summary_reasoning_effort).toBe('medium');
+
+      // 修改全域隱私設定並儲存時，toPutProvider 應保留兩欄不被清空
+      lastPut = null;
+      await user.click(screen.getByRole('button', { name: '僅限本機' }));
+      await user.click(screen.getByRole('button', { name: '儲存預設設定' }));
+      await waitFor(() => expect(lastPut).not.toBeNull());
+      expect(lastPut!.providers![0].correction_reasoning_effort).toBe('none');
+      expect(lastPut!.providers![0].summary_reasoning_effort).toBe('medium');
+    });
   });
 
   describe('流程設定頁 (/studio/settings/pipeline)', () => {

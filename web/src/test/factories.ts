@@ -203,6 +203,8 @@ export function makeSettingsLlm(
         api_key_set: false,
         api_key_masked: null,
         api_key_env: null,
+        correction_reasoning_effort: null,
+        summary_reasoning_effort: null,
         model_path: null,
         correction_thinking: false,
         summary_thinking: true,

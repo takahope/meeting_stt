@@ -100,6 +100,14 @@ export function ProviderEditorDrawer({
     if (target.mode === 'edit') return target.provider.locality ?? '';
     return '';
   });
+  const [correctionReasoningEffort, setCorrectionReasoningEffort] = useState<string>(() => {
+    if (target.mode === 'edit') return target.provider.correction_reasoning_effort ?? '';
+    return '';
+  });
+  const [summaryReasoningEffort, setSummaryReasoningEffort] = useState<string>(() => {
+    if (target.mode === 'edit') return target.provider.summary_reasoning_effort ?? '';
+    return '';
+  });
   const [apiKeyEnv, setApiKeyEnv] = useState<string>(() => {
     if (target.mode === 'edit') return target.provider.api_key_env ?? '';
     return '';
@@ -195,7 +203,10 @@ export function ProviderEditorDrawer({
       !isNew &&
       initialProvider !== null &&
       (kind === 'llama-server' ||
-        (baseUrl.trim() === (initialProvider.base_url ?? '') && apiKeyAction === 'unchanged'));
+        (baseUrl.trim() === (initialProvider.base_url ?? '') &&
+          apiKeyAction === 'unchanged' &&
+          correctionReasoningEffort === (initialProvider.correction_reasoning_effort ?? '') &&
+          summaryReasoningEffort === (initialProvider.summary_reasoning_effort ?? '')));
 
     if (!useSavedProfile && kind === 'openai-compat' && !baseUrl.trim()) {
       setValidationError('請先輸入 Base URL 再測試連線');
@@ -204,12 +215,14 @@ export function ProviderEditorDrawer({
 
     setTesting(true);
     try {
+      const draftEffort = correctionReasoningEffort || summaryReasoningEffort || null;
       const payload: Schemas['TestConnectionRequest'] = useSavedProfile
         ? { name: initialProvider.name }
         : {
             base_url: baseUrl.trim(),
             model: model.trim() || null,
             api_key: apiKeyAction === 'update' && apiKeyInput.trim() ? apiKeyInput.trim() : null,
+            ...(draftEffort ? { reasoning_effort: draftEffort } : {}),
           };
 
       const res = await apiRequest<Schemas['TestConnectionResponse']>('/api/v1/settings/llm/test', {
@@ -265,6 +278,8 @@ export function ProviderEditorDrawer({
         model: model.trim() || 'default',
         api_key_env: apiKeyEnv.trim() || null,
         locality: locality === '' ? null : locality,
+        correction_reasoning_effort: correctionReasoningEffort || null,
+        summary_reasoning_effort: summaryReasoningEffort || null,
       };
       if (apiKeyAction === 'update' && apiKeyInput.trim()) {
         putProvider.api_key = apiKeyInput.trim();
@@ -463,6 +478,49 @@ export function ProviderEditorDrawer({
                   <option value="local">本機（local）</option>
                   <option value="cloud">雲端（cloud）</option>
                 </select>
+              </div>
+
+              <div className="rounded-md bg-canvas border border-border p-3 flex flex-col gap-2.5">
+                <span className="text-ui-xs font-medium text-text-muted">
+                  思考模式強度（reasoning_effort，選填）
+                </span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs text-text-muted">融合校正思考強度</span>
+                    <select
+                      id="provider-correction-reasoning-effort"
+                      value={correctionReasoningEffort}
+                      onChange={(e) => setCorrectionReasoningEffort(e.target.value)}
+                      className="h-8 px-2 rounded-md bg-surface border border-border text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    >
+                      <option value="">依模型預設（不傳送）</option>
+                      <option value="none">關閉思考（none，推薦推理模型）</option>
+                      <option value="minimal">極低（minimal）</option>
+                      <option value="low">低（low）</option>
+                      <option value="medium">中（medium）</option>
+                      <option value="high">高（high）</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-ui-xs text-text-muted">會議總結思考強度</span>
+                    <select
+                      id="provider-summary-reasoning-effort"
+                      value={summaryReasoningEffort}
+                      onChange={(e) => setSummaryReasoningEffort(e.target.value)}
+                      className="h-8 px-2 rounded-md bg-surface border border-border text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    >
+                      <option value="">依模型預設（不傳送）</option>
+                      <option value="none">關閉思考（none）</option>
+                      <option value="minimal">極低（minimal）</option>
+                      <option value="low">低（low）</option>
+                      <option value="medium">中（medium）</option>
+                      <option value="high">高（high）</option>
+                    </select>
+                  </label>
+                </div>
+                <p className="text-ui-xs text-text-muted leading-relaxed">
+                  部分雲端推理模型預設開啟深度思考，在融合校正容易超過 60 秒逾時；建議融合校正設為「關閉思考（none）」，不支援此欄位的端點請維持預設。
+                </p>
               </div>
 
               <div className="rounded-md bg-canvas border border-border p-3 flex flex-col gap-2.5">

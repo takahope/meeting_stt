@@ -144,10 +144,17 @@ def parse_provider(
             # 從 secrets 檔讀取金鑰（profile.api_key_env 則由 Provider 在 complete 時查找）
             from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
             secrets_key = read_api_key(name)
+            effort = (
+                profile.correction_reasoning_effort
+                if purpose == "correction"
+                else profile.summary_reasoning_effort
+            )
+            extra_body = {"reasoning_effort": effort} if effort is not None else None
             return OpenAICompatProvider(
                 base_url=profile.base_url,
                 model=profile.model,
                 locality_override=profile.locality,
+                extra_body=extra_body,
                 api_key=secrets_key,
                 api_key_env=profile.api_key_env,
             )
