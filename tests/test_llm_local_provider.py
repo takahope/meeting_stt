@@ -130,8 +130,11 @@ def test_local_provider_passes_ctx_size_and_sampling_params(monkeypatch):
     with provider:
         assert provider.complete("sys", "usr") == "ok"
 
-    assert captured_cmds[0][:8] == [
-        "llama-server", "-m", "/m.gguf", "--port", "18080", "--jinja", "--ctx-size", "32768",
+    from pathlib import Path
+
+    assert Path(captured_cmds[0][0]).name == "llama-server"
+    assert captured_cmds[0][1:8] == [
+        "-m", "/m.gguf", "--port", "18080", "--jinja", "--ctx-size", "32768",
     ]
     assert "--flash-attn" in captured_cmds[0]
     assert captured_bodies[0]["temperature"] == 0.75

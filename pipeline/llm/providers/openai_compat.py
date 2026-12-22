@@ -67,6 +67,16 @@ def _extract_error_detail(raw_body: bytes, api_key: str | None) -> str | None:
     return None
 
 
+def _connect_in_progress_errnos() -> frozenset[int]:
+    """回傳非阻塞 TCP connect 進行中的跨平台錯誤碼集合（含 Winsock）。"""
+    codes = {errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK, errno.EAGAIN}
+    for name in ("WSAEWOULDBLOCK", "WSAEINPROGRESS"):
+        code = getattr(errno, name, None)
+        if code is not None:
+            codes.add(code)
+    return frozenset(codes)
+
+
 class _AbortableConnMixin:
     """為 http.client 連線提供可安全中止 TCP connect、TLS handshake 與讀取的能力。"""
 
@@ -119,8 +129,9 @@ class _AbortableConnMixin:
 
                 raw_sock.setblocking(False)
                 err = raw_sock.connect_ex(sa)
+                in_progress_errnos = _connect_in_progress_errnos()
                 deadline = (time.monotonic() + timeout) if timeout is not None else None
-                while err in (errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK, errno.EAGAIN):
+                while err in in_progress_errnos:
                     token.raise_if_cancelled()
                     if deadline is not None:
                         remaining = deadline - time.monotonic()
@@ -130,14 +141,14 @@ class _AbortableConnMixin:
                     else:
                         wait_slice = 0.05
                     try:
-                        _, writable, _ = select.select([], [raw_sock], [], wait_slice)
+                        _, writable, exceptional = select.select([], [raw_sock], [raw_sock], wait_slice)
                     except (OSError, ValueError) as exc:
                         if token.is_cancelled:
                             raise CancelledError("使用者已手動停止處理") from exc
                         raise
                     if token.is_cancelled:
                         raise CancelledError("使用者已手動停止處理")
-                    if writable:
+                    if writable or exceptional:
                         so_err = raw_sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
                         if so_err == 0:
                             err = 0
