@@ -107,6 +107,40 @@ def test_cli_transcribe_passes_engine_languages_from_config_and_allows_global_ov
     assert seen["engine_languages"] == {"breeze": "auto", "qwen3": "ja"}
 
 
+def test_cli_transcribe_does_not_hardcode_mac_runtime_label_on_cuda(tmp_path, monkeypatch):
+    """CUDA 狀態下 meeting transcribe 呼叫 run_transcription 時不可硬傳 'mlx (mac)'。"""
+    from pipeline import platform_info
+    import pipeline.transcription as tr
+    from pipeline.cli import main
+    from pipeline.platform_info import PlatformSnapshot
+
+    monkeypatch.setattr(
+        platform_info,
+        "get_platform_snapshot",
+        lambda: PlatformSnapshot(os_platform="win32", accelerator="cuda"),
+    )
+
+    seen = {}
+
+    def _fake(**kw):
+        seen.update(kw)
+        raise RuntimeError("停在這裡")
+
+    monkeypatch.setattr(tr, "run_transcription", _fake)
+    with pytest.raises(RuntimeError):
+        main([
+            "transcribe",
+            str(_wav(tmp_path / "a.wav")),
+            "--output-dir", str(tmp_path / "out"),
+            "--engines", "cohere",
+            "--diarization", "none",
+            "--no-correction",
+            "--no-summary",
+        ])
+
+    assert seen.get("runtime_label") is None
+
+
 def test_transcribe_recording_forwards_engine_languages(tmp_path, monkeypatch):
     """transcribe_recording 支援並轉傳 engine_languages 給 run_transcription。"""
     import pipeline.transcription as tr

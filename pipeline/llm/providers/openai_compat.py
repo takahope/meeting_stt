@@ -8,6 +8,7 @@ import os
 import select
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.parse
@@ -153,7 +154,12 @@ class _AbortableConnMixin:
                         if so_err == 0:
                             err = 0
                             break
-                        raise OSError(so_err, os.strerror(so_err))
+                        err_msg = os.strerror(so_err)
+                        if sys.platform == "win32" and (
+                            not err_msg or "Unknown error" in err_msg
+                        ):
+                            err_msg = f"Winsock error {so_err}"
+                        raise OSError(so_err, err_msg)
                 if err != 0:
                     raise OSError(err, os.strerror(err))
                 raw_sock.settimeout(timeout)

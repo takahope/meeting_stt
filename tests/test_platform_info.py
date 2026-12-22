@@ -207,7 +207,12 @@ def test_runtime_modules_model_ids_and_builtin_capabilities() -> None:
     from pipeline import platform_info
 
     mac_mods = platform_info.engine_runtime_modules("mac")
-    assert mac_mods == {"cohere": "mlx_audio", "breeze": "mlx_whisper", "qwen3": "qwen3_asr_mlx"}
+    assert mac_mods == {
+        "cohere": "mlx_audio",
+        "breeze": "mlx_whisper",
+        "qwen3": "qwen3_asr_mlx",
+        "whisper": "mlx_whisper",
+    }
 
     cuda_mods = platform_info.engine_runtime_modules("cuda")
     assert cuda_mods == {"cohere": "transformers", "breeze": "transformers", "qwen3": "transformers"}
@@ -221,6 +226,7 @@ def test_runtime_modules_model_ids_and_builtin_capabilities() -> None:
     assert mac_ids["qwen3"] != cuda_ids["qwen3"]
     assert mac_ids["nemotron3"] == cuda_ids["nemotron3"]
     assert mac_ids["pyannote-community-1"] == cuda_ids["pyannote-community-1"]
+    assert platform_info.status_model_ids("cpu") == {}
 
     mac_caps = {item["name"]: item for item in platform_info.builtin_engine_capabilities("mac")}
     assert mac_caps["cohere"]["supports_word_timestamps"] is True
@@ -231,6 +237,12 @@ def test_runtime_modules_model_ids_and_builtin_capabilities() -> None:
     assert cuda_caps["cohere"]["supports_word_timestamps"] is False
     assert cuda_caps["breeze"]["supports_word_timestamps"] is False
     assert cuda_caps["qwen3"]["supports_word_timestamps"] is False
+
+    cpu_caps = {item["name"]: item for item in platform_info.builtin_engine_capabilities("cpu")}
+    assert set(cpu_caps) == {"cohere", "breeze", "qwen3"}
+    assert cpu_caps["cohere"]["supports_word_timestamps"] is False
+    assert cpu_caps["breeze"]["supports_word_timestamps"] is False
+    assert cpu_caps["qwen3"]["supports_word_timestamps"] is False
 
 
 def test_get_system_memory_prefers_psutil_and_falls_back_windows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -252,16 +264,29 @@ def test_get_system_memory_prefers_psutil_and_falls_back_windows(monkeypatch: py
             raise ImportError("no psutil")
         return real_import(name, *args, **kwargs)
 
-    class _FakeKernel32:
-        def GlobalMemoryStatusEx(self, ptr: Any) -> int:
+    class _FakeGlobalMemoryStatusEx:
+        def __init__(self) -> None:
+            self.argtypes: Any = None
+            self.restype: Any = None
+
+        def __call__(self, ptr: Any) -> int:
             status = ptr._obj
             status.ullTotalPhys = 64 * 1024**3
             status.ullAvailPhys = 24 * 1024**3
             return 1
 
-    fake_windll = types.SimpleNamespace(kernel32=_FakeKernel32())
+    fake_fn = _FakeGlobalMemoryStatusEx()
+    windll_calls: list[tuple[str, bool]] = []
+
+    def _fake_win_dll(name: str, *, use_last_error: bool = False) -> Any:
+        windll_calls.append((name, use_last_error))
+        return types.SimpleNamespace(GlobalMemoryStatusEx=fake_fn)
+
     monkeypatch.delitem(sys.modules, "psutil", raising=False)
     monkeypatch.setattr(builtins, "__import__", _no_psutil)
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(ctypes, "windll", fake_windll, raising=False)
+    monkeypatch.setattr(ctypes, "WinDLL", _fake_win_dll, raising=False)
     assert platform_info.get_system_memory() == (64 * 1024**3, 40 * 1024**3)
+    assert windll_calls == [("kernel32", True)]
+    assert fake_fn.argtypes == [ctypes.POINTER(platform_info._MemoryStatusEx)]
+    assert fake_fn.restype is ctypes.c_int

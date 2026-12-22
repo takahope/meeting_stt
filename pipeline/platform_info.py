@@ -24,6 +24,7 @@ _MAC_ENGINE_RUNTIME_MODULES: dict[str, str] = {
     "cohere": "mlx_audio",
     "breeze": "mlx_whisper",
     "qwen3": "qwen3_asr_mlx",
+    "whisper": "mlx_whisper",
 }
 _CUDA_ENGINE_RUNTIME_MODULES: dict[str, str] = {
     "cohere": "transformers",
@@ -232,6 +233,8 @@ def status_model_ids(accelerator: Accelerator | str | None = None) -> dict[str, 
     from pipeline import diarization_backends  # noqa: PLC0415
 
     resolved = accelerator if accelerator is not None else detect_accelerator()
+    if resolved == "cpu":
+        return {}
     if resolved == "cuda":
         from pipeline.engines.cuda import breeze, cohere, qwen3  # noqa: PLC0415
     else:
@@ -249,6 +252,30 @@ def status_model_ids(accelerator: Accelerator | str | None = None) -> dict[str, 
 def builtin_engine_capabilities(accelerator: Accelerator | str | None = None) -> list[dict[str, Any]]:
     """回傳內建本機 ``Engine`` 能力中繼資料，依加速器反映真實 ``supports_word_timestamps``。"""
     resolved = accelerator if accelerator is not None else detect_accelerator()
+    if resolved == "cpu":
+        return [
+            {
+                "name": "cohere",
+                "effective_locality": "local",
+                "supports_biasing": False,
+                "supports_word_timestamps": False,
+                "supports_auto_language": False,
+            },
+            {
+                "name": "breeze",
+                "effective_locality": "local",
+                "supports_biasing": True,
+                "supports_word_timestamps": False,
+                "supports_auto_language": True,
+            },
+            {
+                "name": "qwen3",
+                "effective_locality": "local",
+                "supports_biasing": True,
+                "supports_word_timestamps": False,
+                "supports_auto_language": True,
+            },
+        ]
     if resolved == "cuda":
         from pipeline.engines.cuda.breeze import BreezeCudaEngine  # noqa: PLC0415
         from pipeline.engines.cuda.cohere import CohereCudaEngine  # noqa: PLC0415
@@ -293,12 +320,16 @@ class _MemoryStatusEx(ctypes.Structure):
 
 def _get_windows_memory_ctypes() -> tuple[int, int]:
     """透過標準庫 ``ctypes`` 呼叫 ``kernel32.GlobalMemoryStatusEx`` 讀取實體記憶體。"""
+    win_dll_cls = getattr(ctypes, "WinDLL", None)
+    if win_dll_cls is None:
+        return 0, 0
     status = _MemoryStatusEx()
     status.dwLength = ctypes.sizeof(_MemoryStatusEx)
-    windll = getattr(ctypes, "windll", None)
-    if windll is None:
-        return 0, 0
-    if not windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+    kernel32 = win_dll_cls("kernel32", use_last_error=True)
+    global_memory_status_ex = kernel32.GlobalMemoryStatusEx
+    global_memory_status_ex.argtypes = [ctypes.POINTER(_MemoryStatusEx)]
+    global_memory_status_ex.restype = ctypes.c_int
+    if not global_memory_status_ex(ctypes.byref(status)):
         return 0, 0
     total = int(status.ullTotalPhys)
     avail = int(status.ullAvailPhys)

@@ -419,8 +419,10 @@ def test_pyannote_backends_pass_soundfile_waveform_dict(
 def test_pyannote_backends_fallback_to_wav_path_when_soundfile_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     backend_key: str,
 ) -> None:
+    import logging
     import platform
     import soundfile as sf
     import torch
@@ -466,9 +468,14 @@ def test_pyannote_backends_fallback_to_wav_path_when_soundfile_fails(
 
     wav = _write_test_wav(tmp_path / "fallback.wav", duration_s=1.0)
     backend = get_backend(backend_key)
-    turns, embs = backend.diarize_with_embeddings(wav)  # type: ignore[attr-defined]
+    with caplog.at_level(logging.WARNING, logger="pipeline.diarization_backends"):
+        turns, embs = backend.diarize_with_embeddings(wav)  # type: ignore[attr-defined]
 
     assert received == [str(wav)]
+    assert any(
+        rec.levelno == logging.WARNING and "soundfile read failed" in rec.getMessage()
+        for rec in caplog.records
+    ), caplog.records
     assert [(t.speaker, t.start, t.end) for t in turns] == [("SPEAKER_00", 0.5, 2.0)]
     assert embs["SPEAKER_00"] == pytest.approx([0.0, 1.0], abs=1e-6)
 

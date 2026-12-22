@@ -965,7 +965,9 @@ def open_voiceprint_repo(
         raise ValueError(
             f"聲紋資料庫僅支援本機 SQLite：{resolved_url!r}。請使用 sqlite:///path"
         )
-    db_path = resolved_url[len("sqlite:///") :]
+    from pipeline.glossary.repo import sqlite_db_path_from_url  # noqa: PLC0415
+
+    db_path = sqlite_db_path_from_url(resolved_url)
     clips_path = Path(clips_dir) if clips_dir is not None else default_voiceprints_clips_dir()
     return _SqliteVoiceprintRepo(db_path, clips_path)
 

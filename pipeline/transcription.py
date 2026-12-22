@@ -401,7 +401,7 @@ def transcribe_recording(
 ) -> Path:
     """錄音 → raw_asr.json 的完整前段（CLI ``meeting transcribe`` 與 HTTP 錄音任務共用）。
 
-    依名稱建立 Mac 引擎與說話者辨識後端；未指定 ``asr_prompts_path`` 時由詞庫編譯
+    依名稱建立目前平台／加速器引擎與說話者辨識後端；未指定 ``asr_prompts_path`` 時由詞庫編譯
     ASR 提示詞，用完即刪除暫存檔。名稱錯誤時拋出 ``KeyError`` / ``ValueError``。
     """
     from pipeline import platform_info  # noqa: PLC0415

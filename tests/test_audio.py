@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ def test_normalized_audio_wav_runs_ffmpeg_and_cleans_up_on_success(tmp_path: Pat
             assert wav_path.suffix == ".wav"
             assert wav_path.exists()
             cmd = mock_popen.call_args[0][0]
-            assert cmd[0] == "ffmpeg"
+            assert cmd[0] == (shutil.which("ffmpeg") or "ffmpeg")
             assert cmd[cmd.index("-i") + 1] == str(src)
             assert cmd[cmd.index("-ar") + 1] == "16000"
             assert cmd[cmd.index("-ac") + 1] == "1"

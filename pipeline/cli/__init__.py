@@ -1472,7 +1472,6 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
                 output_dir=output_dir,
                 asr_prompts_path=asr_prompts_path,
                 engine_concurrency=args.engine_concurrency,
-                runtime_label="mlx (mac)",
                 engine_languages=_pipeline.engine_languages,
                 cancel_token=token,
             )

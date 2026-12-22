@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -324,7 +325,12 @@ def _load_pyannote_audio_input(wav_path: Path) -> Any:
         # soundfile 回傳 (samples, channels)，pyannote 期望 (channels, samples)。
         waveform_np = np.ascontiguousarray(data.T, dtype=np.float32)
         return {"waveform": torch.from_numpy(waveform_np), "sample_rate": int(sr)}
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "以 soundfile 載入 pyannote 音訊失敗，改為直接傳遞路徑 %s：%s",
+            wav_path,
+            exc,
+        )
         return str(wav_path)
 
 
