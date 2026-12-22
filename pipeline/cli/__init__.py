@@ -1526,6 +1526,14 @@ def _build_glossary_parser(sub: argparse._SubParsersAction) -> None:  # type: ig
     )
 
 
+def _build_desktop_parser(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
+    sub.add_parser(
+        "desktop",
+        help="啟動跨平台桌面工作台啟動器與系統匣（委派給 pipeline.desktop.launcher）",
+        add_help=False,  # desktop 子指令自有 --help
+    )
+
+
 # ── 主程式 ─────────────────────────────────────────────────────────────────────
 
 
@@ -1848,6 +1856,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  learn        解析人工修改後的逐字稿，回寫已驗證別名至詞庫（軌道 B）\n"
             "  eval         以正確稿量測各階段 CER 與專業詞命中率（Ticket 17）\n"
             "  serve        啟動 HTTP 審閱 API（FastAPI + uvicorn）\n"
+            "  desktop      啟動跨平台桌面工作台啟動器與系統匣\n"
             "  glossary     詞庫管理"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1859,6 +1868,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _build_transcribe_parser(sub)
     _build_eval_parser(sub)
     _build_serve_parser(sub)
+    _build_desktop_parser(sub)
     _build_glossary_parser(sub)
     return parser
 
@@ -1866,13 +1876,17 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
 
-    # 特別處理 glossary：把剩餘引數交給 pipeline.glossary.cli.main
+    # 特別處理 glossary 與 desktop：把剩餘引數交給各自獨立 CLI
     if argv is None:
         argv = sys.argv[1:]
     if argv and argv[0] == "glossary":
         from pipeline.glossary.cli import main as glossary_main
 
         return glossary_main(argv[1:])
+    if argv and argv[0] == "desktop":
+        from pipeline.desktop.launcher import main as desktop_main
+
+        return desktop_main(argv[1:])
 
     args = parser.parse_args(argv)
     if args.subcommand is None:
