@@ -17,6 +17,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { useToast } from '../../context/ToastContext';
 import { useSmartPollInterval } from '../../hooks/useSmartPoll';
+import { formatPlatformBadge } from '../../lib/platform';
 
 const READY_BANNER_META: Record<
   string,
@@ -234,10 +235,10 @@ export function SystemStatusPage() {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="text-ui-md font-semibold text-text-main">ASR 引擎</h2>
               <div className="flex items-center gap-1.5">
-                <Badge tone={data.platform.mac_extras_ok ? 'success' : 'danger'}>
-                  {data.platform.is_macos ? 'macOS' : '非 macOS'} ·{' '}
-                  {data.platform.mac_extras_ok ? '已安裝' : '缺少套件'}
-                </Badge>
+                {(() => {
+                  const badge = formatPlatformBadge(data);
+                  return <Badge tone={badge.tone}>{badge.label}</Badge>;
+                })()}
               </div>
             </div>
             {data.platform.missing.length > 0 ? (

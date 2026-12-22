@@ -3703,7 +3703,14 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await act(async () => {
         resolveStatus(
           makeSystemStatus({
-            platform: { is_macos: false, mac_extras_ok: false, missing: ['mlx'] },
+            platform: {
+              is_macos: false,
+              mac_extras_ok: false,
+              missing: ['mlx'],
+              os_platform: 'win32',
+              accelerator: 'cpu',
+              local_asr_ready: false,
+            },
           }),
         );
       });
@@ -3776,7 +3783,14 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await act(async () => {
         resolveStatus(
           makeSystemStatus({
-            platform: { is_macos: false, mac_extras_ok: false, missing: ['mlx'] },
+            platform: {
+              is_macos: false,
+              mac_extras_ok: false,
+              missing: ['mlx'],
+              os_platform: 'win32',
+              accelerator: 'cpu',
+              local_asr_ready: false,
+            },
           }),
         );
       });

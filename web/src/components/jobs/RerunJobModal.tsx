@@ -18,6 +18,7 @@ import {
   LANGUAGE_OPTIONS,
   cloudEngineSpecs,
 } from '../../lib/pipelineOptions';
+import { isTranscriptionReady } from '../../lib/platform';
 
 export type RerunStageOption = 'from_audio' | 'from_fusion' | 'summary_only';
 export type PresetSource = 'original' | 'global';
@@ -190,17 +191,15 @@ export function computeStageOptions(
   systemStatus?: Schemas['SystemStatusResponse'],
 ): StageOptionMeta[] {
   const availableSet = new Set(job.available_files ?? []);
-  const macEnvOk = systemStatus
-    ? Boolean(systemStatus.platform.is_macos && systemStatus.platform.mac_extras_ok)
-    : true;
+  const envReady = systemStatus ? isTranscriptionReady(systemStatus.platform) : true;
 
   let fromAudioReason: string | null = null;
   if (job.kind !== 'recording') {
     fromAudioReason = '此任務非錄音任務，不支援從錄音完整重跑';
   } else if (!job.has_audio) {
     fromAudioReason = '原任務的原始錄音已清除或不存在，無法從錄音重跑';
-  } else if (!macEnvOk) {
-    fromAudioReason = '目前非 macOS Apple Silicon 轉錄環境，不支援從錄音重跑';
+  } else if (!envReady) {
+    fromAudioReason = '目前轉錄環境未就緒，不支援從錄音重跑（請檢查系統狀態或改用純雲端 ASR）';
   }
 
   const hasRawAsr = availableSet.has('raw_asr');

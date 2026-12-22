@@ -1869,7 +1869,7 @@ def create_app(
             400: {"description": "重跑參數驗證失敗或違反 local-only 隱私限制"},
             404: {"description": "任務不存在"},
             409: {"description": "任務仍在等待/執行中、缺少前置檔案或參數格式損毀"},
-            503: {"description": "非 macOS 或缺少 mac extras（僅 from_audio 階段）"},
+            503: {"description": "目前平台轉錄環境未就緒或缺少必要套件（僅 from_audio 階段）"},
         },
     )
     def rerun_job(
@@ -2192,7 +2192,7 @@ def create_app(
             if not env_ok:
                 raise HTTPException(
                     status_code=503,
-                    detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
+                    detail=_format_env_not_ready_detail(env_missing),
                 )
 
         if "speakers" in fields_set and body is not None:
@@ -2991,7 +2991,7 @@ def create_app(
         status_code=202,
         responses={
             400: {"description": "副檔名不支援或音訊無法解碼"},
-            503: {"description": "非 macOS 或缺少 mac extras"},
+            503: {"description": "目前平台轉錄環境未就緒或缺少必要套件"},
             507: {"description": "磁碟空間不足"},
         },
     )
@@ -3151,7 +3151,7 @@ def create_app(
         if not env_ok:
             raise HTTPException(
                 status_code=503,
-                detail=f"轉錄功能僅支援 macOS Apple Silicon；缺少：{', '.join(env_missing)}",
+                detail=_format_env_not_ready_detail(env_missing),
             )
 
         # ── 磁碟空間檢查（同步 507）───────────────────────────────────────
@@ -5723,11 +5723,6 @@ def create_app(
         AsrPresetOut(id="openai-gpt4o", label="OpenAI GPT-4o Transcribe", kind="openai-audio-compat", model="gpt-4o-transcribe", base_url="https://api.openai.com/v1"),
         AsrPresetOut(id="groq-whisper", label="Groq Whisper", kind="openai-audio-compat", model="whisper-large-v3-turbo", base_url="https://api.groq.com/openai/v1"),
     ]
-    _ASR_BUILTINS = [
-        BuiltinAsrEngineOut(name="cohere", supports_biasing=False, supports_auto_language=False),
-        BuiltinAsrEngineOut(name="breeze", supports_biasing=True, supports_auto_language=True),
-        BuiltinAsrEngineOut(name="qwen3", supports_biasing=True, supports_auto_language=True),
-    ]
 
     def _asr_profile_values(profile: PutAsrProviderIn) -> dict[str, Any]:
         values = profile.model_dump(exclude={"api_key"}, exclude_none=True)
@@ -5766,10 +5761,17 @@ def create_app(
         )
 
     def _build_asr_settings_response() -> SettingsAsrResponse:
+        from pipeline import platform_info as _platform_info  # noqa: PLC0415
+
         cfg = _resolve_config()
+        snap = _platform_info.get_platform_snapshot()
+        builtins = [
+            BuiltinAsrEngineOut(**item)
+            for item in _platform_info.builtin_engine_capabilities(snap.accelerator)
+        ]
         return SettingsAsrResponse(
             privacy=getattr(cfg, "privacy", None),
-            builtins=_ASR_BUILTINS,
+            builtins=builtins,
             providers=[
                 _asr_provider_out(name, profile)
                 for name, profile in getattr(cfg, "asr_providers", {}).items()
@@ -8470,6 +8472,9 @@ def create_app(
         is_macos: bool
         mac_extras_ok: bool
         missing: list[str]
+        os_platform: str = ""
+        accelerator: str = ""
+        local_asr_ready: bool = False
 
     class EngineStatus(BaseModel):
         """ASR 引擎狀態。"""
@@ -8573,84 +8578,45 @@ def create_app(
             return False
 
     def _get_memory() -> tuple[int, int]:
-        """回傳 (total_bytes, used_bytes)；無法取得時 used_bytes=0。"""
-        try:
-            total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-        except Exception:
-            total = 0
-        used = 0
-        try:
-            import psutil  # type: ignore[import-untyped]  # noqa: PLC0415
-            used = psutil.virtual_memory().used
-        except ImportError:
-            pass
-        except Exception:
-            pass
-        if used == 0 and sys.platform == "darwin":
-            # macOS fallback：vm_stat
-            try:
-                import subprocess as _sp  # noqa: PLC0415
-                out = _sp.check_output(["vm_stat"], text=True, timeout=5)
-                pages_used = 0
-                page_size_local = 4096
-                for line in out.splitlines():
-                    if "page size of" in line.lower():
-                        parts = line.split()
-                        for i, p in enumerate(parts):
-                            if p == "bytes" and i > 0:
-                                try:
-                                    page_size_local = int(parts[i - 1])
-                                except ValueError:
-                                    pass
-                    for key in ("Pages active:", "Pages wired down:", "Pages occupied by compressor:"):
-                        if line.startswith(key):
-                            try:
-                                pages_used += int(line.split(":")[1].strip().rstrip("."))
-                            except (ValueError, IndexError):
-                                pass
-                used = pages_used * page_size_local
-            except Exception:
-                pass
-        return total, used
+        """回傳 (total_bytes, used_bytes)；委派至跨平台能力模組。"""
+        from pipeline import platform_info as _platform_info  # noqa: PLC0415
 
-    # 名稱 → 真正的執行期套件（「可匯入」檢查它，而不是專案自己的模組）
-    _ENGINE_RUNTIME_MODULE: dict[str, str] = {
-        "cohere": "mlx_audio",
-        "breeze": "mlx_whisper",
-        "qwen3": "qwen3_asr_mlx",
-    }
-    _DIARIZATION_RUNTIME_MODULE: dict[str, str] = {
-        "nemotron3": "transformers",
-        "pyannote-community-1": "pyannote.audio",
-    }
+        return _platform_info.get_system_memory()
 
     def _compute_system_status() -> dict[str, Any]:
         """計算目前系統狀態（不快取）。"""
-        import importlib.util as _ilu  # noqa: PLC0415
         import shutil as _shutil  # noqa: PLC0415
+        from pipeline import platform_info as _platform_info  # noqa: PLC0415
 
         cfg = _resolve_config()
         pl = getattr(cfg, "pipeline", None)
         dom = _effective_domain(cfg)
+        snap = _platform_info.get_platform_snapshot()
 
         # ── 平台（只檢查實際選用本機元件）────────────────────────────────
         active_engines: list[str] = (pl.engines if pl and pl.engines else ["cohere", "breeze", "qwen3"])
         diarization_name = (pl.diarization if pl and pl.diarization else "nemotron3")
         env_ok, env_missing = _effective_mac_env_check(active_engines, diarization_name)
         platform_st = {
-            "is_macos": sys.platform == "darwin",
+            "is_macos": snap.os_platform == "darwin",
             "mac_extras_ok": env_ok,
             "missing": env_missing,
+            "os_platform": snap.os_platform,
+            "accelerator": snap.accelerator,
+            "local_asr_ready": env_ok,
         }
 
         # ── ASR 引擎（本機檢查套件；HTTP／雲端設定檔不需本機模型）─────────
+        runtime_modules = _platform_info.engine_runtime_modules(snap.accelerator)
+        diar_modules = _platform_info.diarization_runtime_modules()
+        model_ids = _platform_info.status_model_ids(snap.accelerator)
         engines_out: list[dict[str, Any]] = []
         for eng_name in active_engines:
             if eng_name.startswith("asr:") and eng_name[4:] in getattr(cfg, "asr_providers", {}):
                 engines_out.append({"name": eng_name, "importable": True, "model_cached": True})
                 continue
-            mod_name = _ENGINE_RUNTIME_MODULE.get(eng_name)
-            model_id = _status_model_ids().get(eng_name, "")
+            mod_name = runtime_modules.get(eng_name)
+            model_id = model_ids.get(eng_name, "")
             importable = _check_importable(mod_name) if mod_name else False
             cached = _hf_model_cached(model_id) if model_id else False
             engines_out.append({"name": eng_name, "importable": importable, "model_cached": cached})
@@ -8663,8 +8629,8 @@ def create_app(
                 "model_cached": True,
             }
         else:
-            diar_mod = _DIARIZATION_RUNTIME_MODULE.get(diarization_name)
-            diar_model_id = _status_model_ids().get(diarization_name, "")
+            diar_mod = diar_modules.get(diarization_name)
+            diar_model_id = model_ids.get(diarization_name, "")
             diarization_out = {
                 "name": diarization_name,
                 "importable": _check_importable(diar_mod) if diar_mod else False,
@@ -8790,7 +8756,12 @@ def create_app(
 
         if not env_ok:
             is_red = True
-            reasons.append(f"macOS 環境未就緒：缺少 {', '.join(env_missing)}")
+            if snap.accelerator == "mac":
+                reasons.append(f"macOS 環境未就緒：缺少 {', '.join(env_missing)}")
+            else:
+                reasons.append(
+                    f"轉錄環境未就緒（{snap.os_platform} / {snap.accelerator}）：缺少 {', '.join(env_missing)}"
+                )
 
         if e2e_fake_raw_asr_path is None:
             for eng in engines_out:
@@ -8991,81 +8962,32 @@ def create_app(
 # ── 輔助函式 ──────────────────────────────────────────────────────────────
 
 
-def _status_model_ids() -> dict[str, str]:
-    """系統狀態使用的模型 ID，直接取自引擎模組與說話者辨識後端（不另行抄寫）。"""
-    from pipeline import diarization_backends  # noqa: PLC0415
-    from pipeline.engines.mac import breeze, cohere, qwen3  # noqa: PLC0415
+def _format_env_not_ready_detail(missing: list[str]) -> str:
+    """組合平台中性的 HTTP 503 環境未就緒繁體中文錯誤訊息。"""
+    from pipeline import platform_info as _platform_info  # noqa: PLC0415
 
-    return {
-        "cohere": cohere.DEFAULT_MODEL_ID,
-        "breeze": breeze.DEFAULT_MODEL_ID,
-        "qwen3": qwen3.DEFAULT_MODEL_ID,
-        "nemotron3": diarization_backends.NEMOTRON3_MODEL_ID,
-        "pyannote-community-1": "pyannote/speaker-diarization-community-1",
-    }
+    snap = _platform_info.get_platform_snapshot()
+    return (
+        f"目前平台（{snap.os_platform} / {snap.accelerator}）轉錄環境未就緒；"
+        f"缺少：{', '.join(missing)}"
+    )
+
+
+def _status_model_ids() -> dict[str, str]:
+    """系統狀態使用的模型 ID，委派至跨平台能力模組。"""
+    from pipeline import platform_info as _platform_info  # noqa: PLC0415
+
+    return _platform_info.status_model_ids()
 
 
 def _default_mac_env_check(
     engines: list[str] | None = None,
     diarization: str | None = None,
 ) -> "tuple[bool, list[str]]":
-    """只檢查實際選用的本機 ASR 與說話者辨識套件；零參數保留舊完整檢查。"""
-    import importlib.util  # noqa: PLC0415
-    import sys as _sys  # noqa: PLC0415
+    """委派至跨平台能力模組的按需環境檢查（保留既有函式名稱與零參數相容）。"""
+    from pipeline import platform_info as _platform_info  # noqa: PLC0415
 
-    if _sys.platform != "darwin":
-        return False, [f"macOS（目前平台：{_sys.platform}）"]
-
-    if engines is None and diarization is None:
-        required = [
-            ("mlx", "mlx"),
-            ("mlx_audio", "mlx-audio"),
-            ("mlx_whisper", "mlx-whisper"),
-            ("torch", "torch>=2.15"),
-            ("torchaudio", "torchaudio>=2.11"),
-            ("pyannote.audio", "pyannote.audio>=4.2"),
-            ("qwen3_asr_mlx", "qwen3-asr-mlx"),
-            ("transformers", "transformers>=5.27"),
-        ]
-        missing = [
-            package for module, package in required
-            if importlib.util.find_spec(module) is None
-        ]
-        return len(missing) == 0, missing
-
-    selected = ["cohere", "breeze", "qwen3"] if engines is None else engines
-    backend = "nemotron3" if diarization is None else diarization
-    required: list[tuple[str, str]] = []
-
-    def _add(module: str, package: str) -> None:
-        if (module, package) not in required:
-            required.append((module, package))
-
-    if "cohere" in selected:
-        _add("mlx_audio", "mlx-audio")
-    if "breeze" in selected:
-        _add("mlx", "mlx")
-        _add("mlx_whisper", "mlx-whisper")
-    if "qwen3" in selected:
-        _add("mlx", "mlx")
-        _add("qwen3_asr_mlx", "qwen3-asr-mlx")
-    if backend == "nemotron3":
-        _add("torch", "torch>=2.15")
-        _add("torchaudio", "torchaudio>=2.11")
-        _add("transformers", "transformers>=5.27")
-    elif backend == "pyannote-community-1":
-        _add("torch", "torch>=2.15")
-        _add("torchaudio", "torchaudio>=2.11")
-        _add("pyannote.audio", "pyannote.audio>=4.2")
-    elif engines is None:
-        # 相容舊零參數呼叫：完整檢查所有可能的說話者後端。
-        _add("pyannote.audio", "pyannote.audio>=4.2")
-
-    missing = [
-        package for module, package in required
-        if importlib.util.find_spec(module) is None
-    ]
-    return len(missing) == 0, missing
+    return _platform_info.check_transcription_env(engines, diarization)
 
 
 def _parse_raw_asr_bytes(raw_bytes: bytes) -> tuple[Any | None, str | None]:

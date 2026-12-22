@@ -1587,6 +1587,9 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
             is_macos: true,
             mac_extras_ok: false,
             missing: ['qwen3-asr-mlx'],
+            os_platform: 'darwin',
+            accelerator: 'mac',
+            local_asr_ready: false,
           },
           engines: [
             { name: 'cohere', importable: true, model_cached: true },

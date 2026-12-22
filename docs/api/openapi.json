@@ -3413,8 +3413,18 @@
       "PlatformStatus": {
         "description": "平台環境狀態。",
         "properties": {
+          "accelerator": {
+            "default": "",
+            "title": "Accelerator",
+            "type": "string"
+          },
           "is_macos": {
             "title": "Is Macos",
+            "type": "boolean"
+          },
+          "local_asr_ready": {
+            "default": false,
+            "title": "Local Asr Ready",
             "type": "boolean"
           },
           "mac_extras_ok": {
@@ -3427,6 +3437,11 @@
             },
             "title": "Missing",
             "type": "array"
+          },
+          "os_platform": {
+            "default": "",
+            "title": "Os Platform",
+            "type": "string"
           }
         },
         "required": [
@@ -7887,7 +7902,7 @@
             "description": "Validation Error"
           },
           "503": {
-            "description": "非 macOS 或缺少 mac extras（僅 from_audio 階段）"
+            "description": "目前平台轉錄環境未就緒或缺少必要套件（僅 from_audio 階段）"
           }
         },
         "security": [
@@ -8371,7 +8386,7 @@
             "description": "Validation Error"
           },
           "503": {
-            "description": "非 macOS 或缺少 mac extras"
+            "description": "目前平台轉錄環境未就緒或缺少必要套件"
           },
           "507": {
             "description": "磁碟空間不足"
