@@ -2490,12 +2490,15 @@ class _SqliteJobRepo(JobRepo):
 _WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^/[A-Za-z]:[\\/]")
 
 
-def _sqlite_db_path_from_url(url: str) -> str:
+def sqlite_db_path_from_url(url: str) -> str:
     """從 ``sqlite:///`` URL 解析資料庫路徑，正規化 Windows 磁碟機四斜線前綴。"""
     db_path = url[len("sqlite:///"):]
     if _WINDOWS_DRIVE_PREFIX_RE.match(db_path):
         db_path = db_path[1:]
     return db_path
+
+
+_sqlite_db_path_from_url = sqlite_db_path_from_url
 
 
 def open_glossary_repo(url: str) -> GlossaryRepo:

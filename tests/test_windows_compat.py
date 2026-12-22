@@ -101,6 +101,55 @@ class TestWinsockAbortableTcpConnect:
         assert x_list == [created[0]]
         assert created[0].closed is True
 
+    def test_connect_preserves_winsock_error_code_when_strerror_unknown(self, monkeypatch) -> None:
+        from pipeline.cancellation import CancelToken
+        from pipeline.llm.providers.openai_compat import _AbortableHTTPConnection
+
+        wsa_code = 10061  # WSAECONNREFUSED
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(errno, "WSAEWOULDBLOCK", 10035, raising=False)
+        monkeypatch.setattr("os.strerror", lambda code: "Unknown error")
+
+        class _RefusedSock:
+            def setblocking(self, flag: bool) -> None:
+                pass
+
+            def settimeout(self, timeout: float | None) -> None:
+                pass
+
+            def bind(self, addr) -> None:
+                pass
+
+            def connect_ex(self, sa) -> int:
+                return 10035
+
+            def getsockopt(self, level: int, optname: int) -> int:
+                return wsa_code
+
+            def shutdown(self, how: int) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr(
+            _socket,
+            "getaddrinfo",
+            lambda host, port, type=0: [
+                (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))
+            ],
+        )
+        monkeypatch.setattr(_socket, "socket", lambda af, st, pr=0: _RefusedSock())
+        monkeypatch.setattr(_select, "select", lambda r, w, x, timeout=None: ([], [], list(x)))
+
+        conn = _AbortableHTTPConnection("127.0.0.1", port=9999, timeout=30.0, cancel_token=CancelToken())
+        with pytest.raises(OSError) as exc_info:
+            conn.connect()
+
+        assert exc_info.value.errno == wsa_code
+        assert "10061" in str(exc_info.value)
+        assert "Winsock error 10061" in str(exc_info.value)
+
 
 # ── 2. 子程序 UTF-8 編碼 ──────────────────────────────────────────────────────
 
@@ -148,6 +197,93 @@ class TestSubprocessUtf8Encoding:
         assert captured_kwargs.get("text") is True
         assert captured_kwargs.get("encoding") == "utf-8"
         assert captured_kwargs.get("errors") == "replace"
+
+    def test_review_api_ffprobe_uses_utf8_replace_and_shutil_which(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import json as _json
+        import subprocess as _subprocess
+        from fastapi.testclient import TestClient
+        from pipeline.glossary.repo import open_job_repo
+        from pipeline.review_api import create_app
+
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(
+            'privacy = "allow-cloud"\n\n[pipeline]\nengines = ["asr:remote"]\n'
+            'timing_engine = "asr:remote"\ndiarization = "none"\n'
+            'no_summary = true\nno_correction = true\n\n'
+            '[asr_providers.remote]\nkind = "openai-audio-compat"\n'
+            'base_url = "https://api.example.test/v1"\nmodel = "whisper-1"\n',
+            encoding="utf-8",
+        )
+        db = f"sqlite:///{tmp_path / 'jobs.db'}"
+        open_job_repo(db).close()
+
+        captured: dict = {}
+
+        def _fake_run(cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            captured["kwargs"] = dict(kwargs)
+            return MagicMock(
+                returncode=0,
+                stdout=_json.dumps({"streams": [{"codec_type": "audio", "duration": "1.5"}]}),
+                stderr="",
+            )
+
+        monkeypatch.setattr(
+            "shutil.which",
+            lambda name: r"C:\Tools\ffprobe.exe" if name == "ffprobe" else None,
+        )
+        monkeypatch.setattr(_subprocess, "run", _fake_run)
+
+        app = create_app(
+            jobs_db_url=db,
+            config_path=cfg,
+            jobs_base_dir=tmp_path / "jobs",
+            secrets_path=tmp_path / "secrets.toml",
+            job_executor=lambda task: None,
+        )
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/recordings",
+            files={"audio": ("meeting.m4a", b"fake-audio", "audio/mp4")},
+        )
+        assert resp.status_code == 202, resp.text
+        assert captured["cmd"][0] == r"C:\Tools\ffprobe.exe"
+        assert captured["kwargs"].get("text") is True
+        assert captured["kwargs"].get("encoding") == "utf-8"
+        assert captured["kwargs"].get("errors") == "replace"
+
+    def test_normalized_audio_wav_resolves_ffmpeg_via_shutil_which(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from pipeline.audio import normalized_audio_wav
+
+        audio = tmp_path / "meeting.m4a"
+        audio.write_bytes(b"fake")
+        seen_cmds: list[list[str]] = []
+
+        def _fake_popen(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            proc = MagicMock(returncode=0)
+            proc.poll.return_value = 0
+            proc.communicate.return_value = ("", "")
+            return proc
+
+        monkeypatch.setattr(
+            "shutil.which",
+            lambda name: r"C:\Tools\ffmpeg.exe" if name == "ffmpeg" else None,
+        )
+        with patch("pipeline.audio.subprocess.Popen", side_effect=_fake_popen):
+            with normalized_audio_wav(audio):
+                pass
+        assert seen_cmds[0][0] == r"C:\Tools\ffmpeg.exe"
+
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        with patch("pipeline.audio.subprocess.Popen", side_effect=_fake_popen):
+            with normalized_audio_wav(audio):
+                pass
+        assert seen_cmds[1][0] == "ffmpeg"
 
 
 # ── 3. 可執行檔解析與 Windows _rss_mb 退回 ────────────────────────────────────
@@ -332,6 +468,31 @@ class TestWindowsSqliteUrlNormalization:
 
         monkeypatch.setattr(repo_mod, "_SqliteJobRepo", _FakeJobRepo)
         repo_mod.open_job_repo(url)
+        assert captured == [expected_path]
+
+    @pytest.mark.parametrize(
+        ("url", "expected_path"),
+        [
+            (r"sqlite:///C:\Users\me\voiceprints.db", r"C:\Users\me\voiceprints.db"),
+            ("sqlite:///C:/Users/me/voiceprints.db", "C:/Users/me/voiceprints.db"),
+            ("sqlite:////C:/Users/me/voiceprints.db", "C:/Users/me/voiceprints.db"),
+            (r"sqlite:////c:\Users\me\voiceprints.db", r"c:\Users\me\voiceprints.db"),
+            ("sqlite:////Users/me/.local/share/meeting-stt/voiceprints.db", "/Users/me/.local/share/meeting-stt/voiceprints.db"),
+            ("sqlite:///relative/voiceprints.db", "relative/voiceprints.db"),
+            ("sqlite:///:memory:", ":memory:"),
+        ],
+    )
+    def test_open_voiceprint_repo_normalizes_sqlite_url(self, monkeypatch, url: str, expected_path: str) -> None:
+        from pipeline.voiceprint import repo as vp_repo_mod
+
+        captured: list[str] = []
+
+        class _FakeVoiceprintRepo:
+            def __init__(self, db_path: str, clips_path: Path) -> None:
+                captured.append(db_path)
+
+        monkeypatch.setattr(vp_repo_mod, "_SqliteVoiceprintRepo", _FakeVoiceprintRepo)
+        vp_repo_mod.open_voiceprint_repo(url)
         assert captured == [expected_path]
 
 

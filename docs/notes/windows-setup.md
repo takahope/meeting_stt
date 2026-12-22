@@ -163,7 +163,7 @@ npm run build
 > **HuggingFace 說話者辨識模型授權提醒**
 >
 > - 使用 `pyannote-community-1` 說話者辨識後端前，請先於 HuggingFace 帳號頁面接受 `pyannote/speaker-diarization-community-1` 使用條款，並設定環境變數 `HF_TOKEN`（PowerShell：`$env:HF_TOKEN = "hf_..."`；WSL2：`export HF_TOKEN="hf_..."`）。
-> - 使用 `nemotron3`（`nvidia/Nemotron-3-Diarization`）時，同樣建議先設定 `HF_TOKEN` 以利下載模型。
+> - 使用 `nemotron3`（`nvidia/Nemotron-3-Diarization`）無需 `HF_TOKEN`；僅 `pyannote-community-1` 為 gated 模型必備。
 > - 單卡消費級顯卡（`VRAM <= 10.0 GiB`）會自動套用低顯存批次大小（`cohere=1`、`breeze=2`、`qwen3=2`）；CUDA 平台選用多個本機 `Engine` 時亦會自動收斂為序列執行（`engine_concurrency = 1`），以防顯存不足（OOM）。
 
 ### 路線 C：無 GPU 純雲端模式（原生 Windows）

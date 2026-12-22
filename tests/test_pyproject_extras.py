@@ -21,7 +21,7 @@ def test_pyproject_defines_cuda_and_win_cloud_extras() -> None:
         "transformers>=5.27",
         "accelerate>=0.30",
         "soundfile>=0.12",
-        "pyannote.audio>=4.0",
+        "pyannote.audio>=4.2.0",
         "onnxruntime",
         "kaldi-native-fbank",
         "huggingface_hub>=2.6.0",

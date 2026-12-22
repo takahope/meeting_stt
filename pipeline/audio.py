@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -31,8 +32,9 @@ def normalized_audio_wav(
     proc: subprocess.Popen[str] | None = None
     unregister: Callable[[], None] | None = None
     try:
+        ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
         cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(input_path),
             "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
             str(temp_path),

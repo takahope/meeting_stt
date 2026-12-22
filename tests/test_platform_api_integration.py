@@ -260,3 +260,14 @@ def test_asr_settings_builtins_reflect_accelerator_word_timestamps(
     assert cuda_builtins["cohere"]["supports_word_timestamps"] is False
     assert cuda_builtins["breeze"]["supports_word_timestamps"] is False
     assert cuda_builtins["qwen3"]["supports_word_timestamps"] is False
+
+    monkeypatch.setattr(
+        platform_info,
+        "get_platform_snapshot",
+        lambda: PlatformSnapshot(os_platform="win32", accelerator="cpu"),
+    )
+    cpu_builtins = {item["name"]: item for item in client.get("/api/v1/settings/asr").json()["builtins"]}
+    assert set(cpu_builtins) == {"cohere", "breeze", "qwen3"}
+    assert cpu_builtins["cohere"]["supports_word_timestamps"] is False
+    assert cpu_builtins["breeze"]["supports_word_timestamps"] is False
+    assert cpu_builtins["qwen3"]["supports_word_timestamps"] is False

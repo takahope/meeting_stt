@@ -364,11 +364,12 @@ def create_app(
         """CUDA 執行本機轉錄或說話者辨識前，卸載常駐 llama-server 以釋放單卡顯存。"""
         if llama_manager is None:
             return
-        has_local_task = any(not name.startswith("asr:") for name in engines) or diarization != "none"
-        if not has_local_task:
+        if not engines and diarization == "none":
             return
         from pipeline import platform_info  # noqa: PLC0415
 
+        if platform_info.is_pure_cloud_selection(engines, diarization):
+            return
         if platform_info.get_platform_snapshot().accelerator != "cuda":
             return
         llama_manager.shutdown_all()
@@ -3222,14 +3223,17 @@ def create_app(
                 raise HTTPException(status_code=400, detail=f"音訊無法解碼：{exc}") from exc
         else:
             try:
+                ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
                 probe_cmd = [
-                    "ffprobe", "-v", "quiet", "-print_format", "json",
+                    ffprobe_bin, "-v", "quiet", "-print_format", "json",
                     "-show_streams", str(tmp_path),
                 ]
                 probe_result = subprocess.run(
                     probe_cmd,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=30,
                 )
                 if probe_result.returncode != 0:
