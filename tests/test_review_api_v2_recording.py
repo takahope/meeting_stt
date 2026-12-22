@@ -1383,7 +1383,7 @@ def test_recording_cancel_during_ffmpeg_and_asr_releases_queue_within_2s(
     ffmpeg_calls = {"n": 0}
 
     def _ffmpeg_popen(cmd, **kwargs):
-        if cmd and cmd[0] == "ffmpeg":
+        if cmd and Path(cmd[0]).name == "ffmpeg":
             ffmpeg_calls["n"] += 1
             src = cmd[cmd.index("-i") + 1]
             dst = cmd[-1]
