@@ -337,6 +337,142 @@ def test_pyannote_backend_supports_legacy_annotation_without_embeddings(
     assert backend.diarize(wav) == turns
 
 
+@pytest.mark.parametrize("backend_key", ["pyannote-community-1", "pyannote-community-1-cuda"])
+@pytest.mark.parametrize("channels", [1, 2])
+def test_pyannote_backends_pass_soundfile_waveform_dict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend_key: str,
+    channels: int,
+) -> None:
+    import platform
+    import soundfile as sf
+    import torch
+    from pipeline.diarization_backends import get_backend
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+
+    sr = 16000
+    n_samples = 1600
+    data = np.zeros((n_samples, channels), dtype=np.float32)
+    data[:, 0] = 0.25
+    if channels == 2:
+        data[:, 1] = -0.25
+    wav = tmp_path / f"ch{channels}.wav"
+    sf.write(str(wav), data, sr)
+
+    received: list[object] = []
+
+    class _RecordingPipeline:
+        @classmethod
+        def from_pretrained(cls, model_id: str, token=None):
+            return cls()
+
+        def to(self, dev):
+            return self
+
+        def __call__(self, audio_input, **kwargs):
+            received.append(audio_input)
+            ann = _FakeAnnotation([(0.0, 1.0, "SPEAKER_00")], label_order=["SPEAKER_00"])
+            embs = np.array([[3.0, 4.0]], dtype=np.float32)
+            return types.SimpleNamespace(speaker_diarization=ann, speaker_embeddings=embs)
+
+    fake_torchaudio = types.ModuleType("torchaudio")
+    fake_torchaudio.list_audio_backends = lambda: ["soundfile"]  # type: ignore[attr-defined]
+    fake_pyannote = types.ModuleType("pyannote")
+    fake_pyannote_audio = types.ModuleType("pyannote.audio")
+    fake_pyannote_audio.Pipeline = _RecordingPipeline  # type: ignore[attr-defined]
+    fake_pyannote.audio = fake_pyannote_audio  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "torchaudio", fake_torchaudio)
+    monkeypatch.setitem(sys.modules, "pyannote", fake_pyannote)
+    monkeypatch.setitem(sys.modules, "pyannote.audio", fake_pyannote_audio)
+
+    # 避免 macOS 無 CUDA 或 MPS 環境在測試中實際搬移裝置或觸發沙盒內 Metal segfault
+    monkeypatch.setattr(_RecordingPipeline, "to", lambda self, dev: self)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    if hasattr(torch, "mps"):
+        monkeypatch.setattr(torch.mps, "empty_cache", lambda: None)
+
+    backend = get_backend(backend_key)
+    turns, embs = backend.diarize_with_embeddings(wav)  # type: ignore[attr-defined]
+
+    assert len(received) == 1
+    audio_in = received[0]
+    assert isinstance(audio_in, dict)
+    assert audio_in["sample_rate"] == sr
+    waveform = audio_in["waveform"]
+    assert isinstance(waveform, torch.Tensor)
+    assert waveform.dtype == torch.float32
+    assert waveform.shape == (channels, n_samples)
+    assert waveform.is_contiguous()
+    assert float(waveform[0, 0]) == pytest.approx(0.25, abs=1e-3)
+    if channels == 2:
+        assert float(waveform[1, 0]) == pytest.approx(-0.25, abs=1e-3)
+
+    assert [(t.speaker, t.start, t.end) for t in turns] == [("SPEAKER_00", 0.0, 1.0)]
+    assert embs["SPEAKER_00"] == pytest.approx([0.6, 0.8], abs=1e-6)
+
+
+@pytest.mark.parametrize("backend_key", ["pyannote-community-1", "pyannote-community-1-cuda"])
+def test_pyannote_backends_fallback_to_wav_path_when_soundfile_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend_key: str,
+) -> None:
+    import platform
+    import soundfile as sf
+    import torch
+    from pipeline.diarization_backends import get_backend
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("soundfile read failed")
+
+    monkeypatch.setattr(sf, "read", _boom)
+
+    received: list[object] = []
+
+    class _FallbackPipeline:
+        @classmethod
+        def from_pretrained(cls, model_id: str, token=None):
+            return cls()
+
+        def to(self, dev):
+            return self
+
+        def __call__(self, audio_input, **kwargs):
+            received.append(audio_input)
+            ann = _FakeAnnotation([(0.5, 2.0, "SPEAKER_00")], label_order=["SPEAKER_00"])
+            embs = np.array([[0.0, 5.0]], dtype=np.float32)
+            return types.SimpleNamespace(speaker_diarization=ann, speaker_embeddings=embs)
+
+    fake_torchaudio = types.ModuleType("torchaudio")
+    fake_torchaudio.list_audio_backends = lambda: ["soundfile"]  # type: ignore[attr-defined]
+    fake_pyannote = types.ModuleType("pyannote")
+    fake_pyannote_audio = types.ModuleType("pyannote.audio")
+    fake_pyannote_audio.Pipeline = _FallbackPipeline  # type: ignore[attr-defined]
+    fake_pyannote.audio = fake_pyannote_audio  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "torchaudio", fake_torchaudio)
+    monkeypatch.setitem(sys.modules, "pyannote", fake_pyannote)
+    monkeypatch.setitem(sys.modules, "pyannote.audio", fake_pyannote_audio)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    if hasattr(torch, "mps"):
+        monkeypatch.setattr(torch.mps, "empty_cache", lambda: None)
+
+    wav = _write_test_wav(tmp_path / "fallback.wav", duration_s=1.0)
+    backend = get_backend(backend_key)
+    turns, embs = backend.diarize_with_embeddings(wav)  # type: ignore[attr-defined]
+
+    assert received == [str(wav)]
+    assert [(t.speaker, t.start, t.end) for t in turns] == [("SPEAKER_00", 0.5, 2.0)]
+    assert embs["SPEAKER_00"] == pytest.approx([0.0, 1.0], abs=1e-6)
+
+
 # ── @pytest.mark.mac 實機 CAM++ ONNX 192 維推論冒煙測試 ─────────────────────────
 
 

@@ -274,6 +274,68 @@ class TestDiarizationCancellation:
         assert payload["turns"] == [{"speaker": "SPEAKER_01", "start": 1.0, "end": 3.0}]
         assert payload["embeddings"] == {"SPEAKER_01": [1.0, 0.0]}
 
+    @pytest.mark.parametrize(
+        ("backend_name", "is_mac", "expected_target", "expected_embs"),
+        [
+            ("nemotron3-cuda", True, "nemotron_cuda", {}),
+            ("pyannote-community-1-cuda", True, "pyannote_cuda", {"SPEAKER_02": [0.0, 1.0]}),
+            ("nemotron3", False, "nemotron_cuda", {}),
+            ("pyannote-community-1", False, "pyannote_cuda", {"SPEAKER_02": [0.0, 1.0]}),
+            ("nemotron3", True, "nemotron_mac", {}),
+        ],
+    )
+    def test_diarization_worker_main_dispatches_mac_and_cuda_backends(
+        self, tmp_path, monkeypatch, backend_name, is_mac, expected_target, expected_embs
+    ):
+        import json
+
+        import pipeline._diarization_worker as worker
+        import pipeline.diarization_backends as db
+        from pipeline.models import SpeakerTurn
+
+        called: list[str] = []
+        turn = SpeakerTurn(speaker="SPEAKER_02", start=0.5, end=2.0)
+
+        monkeypatch.setattr(db, "_is_mac", lambda: is_mac)
+        monkeypatch.setattr(
+            db,
+            "_nemotron3_mac_diarize",
+            lambda wav_path, num_speakers=None: (called.append("nemotron_mac") or [turn]),
+        )
+        monkeypatch.setattr(
+            db._Nemotron3CudaBackend,
+            "diarize",
+            lambda self, wav_path, num_speakers=None: (called.append("nemotron_cuda") or [turn]),
+        )
+        monkeypatch.setattr(
+            db._PyannoteCommunity1CudaBackend,
+            "diarize_with_embeddings",
+            lambda self, wav_path, num_speakers=None: (
+                called.append("pyannote_cuda") or ([turn], {"SPEAKER_02": [0.0, 1.0]})
+            ),
+        )
+
+        out_json = tmp_path / "out.json"
+        task_json = tmp_path / "task.json"
+        task_json.write_text(
+            json.dumps(
+                {
+                    "backend": backend_name,
+                    "wav_path": str(tmp_path / "in.wav"),
+                    "num_speakers": 2,
+                    "out_path": str(out_json),
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc = worker._main(str(task_json))
+        assert rc == 0
+        assert called == [expected_target]
+        payload = json.loads(out_json.read_text(encoding="utf-8"))
+        assert payload["error"] is None
+        assert payload["turns"] == [{"speaker": "SPEAKER_02", "start": 0.5, "end": 2.0}]
+        assert payload["embeddings"] == expected_embs
+
     def test_run_diarization_with_embeddings_keeps_test_double_in_process_compat(self, tmp_path):
         import pipeline.diarization_backends as db
         from pipeline.models import SpeakerTurn
@@ -291,6 +353,120 @@ class TestDiarizationCancellation:
         )
         assert turns == [SpeakerTurn(speaker="SPEAKER_00", start=0.0, end=1.0)]
         assert embs == {}
+
+    def test_cuda_diarization_runs_in_subprocess_passes_hf_token_via_env_only_and_returns_embeddings(
+        self, tmp_path, monkeypatch
+    ):
+        import json
+        from unittest.mock import MagicMock
+
+        import pipeline.diarization_backends as db
+        from pipeline.models import SpeakerTurn
+
+        assert hasattr(db, "_run_diarization_subprocess")
+        assert db._run_mac_diarization_subprocess is db._run_diarization_subprocess
+
+        wav = tmp_path / "meeting.wav"
+        wav.write_bytes(b"RIFFfake")
+        monkeypatch.setattr(db, "_is_mac", lambda: False)
+        monkeypatch.setenv("HF_TOKEN", "hf_cuda_secret_never_in_json")
+
+        seen_tasks: list[tuple[str, dict]] = []
+
+        def _fake_popen(cmd, **kwargs):
+            raw_task = open(cmd[2], encoding="utf-8").read()
+            task = json.loads(raw_task)
+            seen_tasks.append((raw_task, kwargs))
+            with open(task["out_path"], "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "turns": [{"speaker": "SPEAKER_00", "start": 0.0, "end": 2.5}],
+                        "embeddings": {"SPEAKER_00": [0.6, 0.8]},
+                        "error": None,
+                    },
+                    fh,
+                )
+            proc = MagicMock()
+            proc.returncode = 0
+            proc.poll.return_value = 0
+            proc.wait.return_value = 0
+            return proc
+
+        monkeypatch.setattr(db.subprocess, "Popen", _fake_popen)
+
+        turns, embs = db.run_diarization_with_embeddings(
+            db.get_backend("pyannote-community-1"),
+            wav,
+            num_speakers=2,
+            cancel_token=CancelToken(),
+        )
+        assert turns == [SpeakerTurn(speaker="SPEAKER_00", start=0.0, end=2.5)]
+        assert embs == {"SPEAKER_00": [0.6, 0.8]}
+        assert len(seen_tasks) == 1
+        raw_task, popen_kwargs = seen_tasks[0]
+        assert json.loads(raw_task)["backend"] == "pyannote-community-1-cuda"
+        assert "hf_cuda_secret_never_in_json" not in raw_task
+        assert popen_kwargs["env"]["HF_TOKEN"] == "hf_cuda_secret_never_in_json"
+
+        seen_tasks.clear()
+        turns_n, embs_n = db.run_diarization_with_embeddings(
+            db.get_backend("nemotron3"),
+            wav,
+            cancel_token=CancelToken(),
+        )
+        assert turns_n == [SpeakerTurn(speaker="SPEAKER_00", start=0.0, end=2.5)]
+        assert embs_n == {}
+        assert json.loads(seen_tasks[0][0])["backend"] == "nemotron3-cuda"
+
+    @pytest.mark.parametrize("backend_name", ["nemotron3", "pyannote-community-1"])
+    def test_cuda_diarization_cancel_terminates_real_subprocess_within_2s(
+        self, tmp_path, monkeypatch, backend_name
+    ):
+        import pipeline.diarization_backends as db
+
+        wav = tmp_path / "meeting.wav"
+        wav.write_bytes(b"RIFFfake")
+        monkeypatch.setattr(db, "_is_mac", lambda: False)
+
+        token = CancelToken()
+        started = threading.Event()
+        spawned: list[subprocess.Popen] = []
+        real_popen = subprocess.Popen
+
+        def _fake_popen(cmd, **kwargs):
+            proc = real_popen(
+                [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert proc.stdout is not None
+            assert proc.stdout.readline().strip() == "ready"
+            spawned.append(proc)
+            started.set()
+            return proc
+
+        monkeypatch.setattr(db.subprocess, "Popen", _fake_popen)
+
+        def _cancel_soon() -> None:
+            assert started.wait(timeout=2.0)
+            token.cancel()
+
+        t = threading.Thread(target=_cancel_soon, daemon=True)
+        t.start()
+        t0 = time.monotonic()
+        with pytest.raises(CancelledError):
+            db.run_diarization_with_embeddings(
+                db.get_backend(backend_name),
+                wav,
+                cancel_token=token,
+            )
+        elapsed = time.monotonic() - t0
+        t.join(timeout=2.0)
+
+        assert elapsed < 2.0
+        assert len(spawned) == 1
+        assert spawned[0].poll() is not None
 
 
 class TestEnsembleCancellation:
