@@ -1003,7 +1003,7 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(cloudOpt.disabled).toBe(true);
     });
 
-    it('支援選檔輸入與勾選 no_correction / no_summary 停用對應模型選單並送出', async () => {
+    it('支援選檔輸入與取消校正、總結，停用對應模型選單並送出反向旗標', async () => {
       const user = userEvent.setup();
       let capturedFields: Record<string, string> = {};
 
@@ -1044,8 +1044,15 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.upload(fileInput, file);
       expect(await screen.findByText('selected_raw_asr.json')).toBeInTheDocument();
 
-      await user.click(screen.getByLabelText(/略過 LLM 校正/));
-      await user.click(screen.getByLabelText(/不產出會議總結/));
+      const correctionToggle = await screen.findByRole('checkbox', { name: '校正' });
+      const summaryToggle = screen.getByRole('checkbox', { name: '總結' });
+      expect(correctionToggle).toBeChecked();
+      expect(summaryToggle).toBeChecked();
+
+      await user.click(correctionToggle);
+      await user.click(summaryToggle);
+      expect(correctionToggle).not.toBeChecked();
+      expect(summaryToggle).not.toBeChecked();
       expect(screen.getByLabelText('融合校正 LLM')).toBeDisabled();
       expect(screen.getByLabelText('會議總結 LLM')).toBeDisabled();
 
@@ -1116,8 +1123,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect((screen.getByLabelText('語言') as HTMLSelectElement).value).toBe('en');
       expect((screen.getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('醫療');
       expect(screen.getByLabelText(/輸出 Word 文件/)).toBeChecked();
-      expect(screen.getByLabelText(/略過 LLM 校正/)).toBeChecked();
-      expect(screen.getByLabelText(/不產出會議總結/)).toBeChecked();
+      expect(screen.getByRole('checkbox', { name: '校正' })).not.toBeChecked();
+      expect(screen.getByRole('checkbox', { name: '總結' })).not.toBeChecked();
+      expect(screen.getByLabelText('融合校正 LLM')).toBeDisabled();
+      expect(screen.getByLabelText('會議總結 LLM')).toBeDisabled();
 
       await user.click(screen.getByRole('tab', { name: '匯入 raw_asr.json' }));
       const fileInput = screen.getByLabelText('選擇 raw_asr.json 檔案') as HTMLInputElement;
@@ -1137,6 +1146,41 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(capturedFields.timing_engine).toBeUndefined();
       expect(capturedFields.language).toBeUndefined();
       expect(capturedFields.domain).toBeUndefined();
+    });
+
+    it('全域設定尚未載入時總結維持關閉，設定回應後才套用全域狀態', async () => {
+      let releasePipeline: () => void = () => {};
+      const pipelinePending = new Promise<void>((resolve) => {
+        releasePipeline = resolve;
+      });
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', async () => {
+          await pipelinePending;
+          return HttpResponse.json(
+            makePipelineSettings({
+              no_summary: false,
+              no_correction: false,
+              effective_no_summary: false,
+              effective_no_correction: false,
+            }),
+          );
+        }),
+      );
+
+      renderAppAt(['/studio/jobs/new']);
+
+      const correctionToggle = await screen.findByRole('checkbox', { name: '校正' });
+      const summaryToggle = screen.getByRole('checkbox', { name: '總結' });
+      expect(correctionToggle).toBeChecked();
+      expect(summaryToggle).not.toBeChecked();
+
+      await act(async () => {
+        releasePipeline();
+        await pipelinePending;
+      });
+      await waitFor(() => expect(summaryToggle).toBeChecked());
+      expect(correctionToggle).toBeChecked();
     });
 
     it('預設為「上傳錄音檔」模式，拖放 .json 與 .m4a 時自動切換模式，且無說話者辨識的 raw_asr.json 隱藏說話者對應並顯示提示', async () => {
@@ -2836,6 +2880,8 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect((within(dialog).getByLabelText('會議總結 LLM') as HTMLSelectElement).value).toBe(
         'profile:qwen4',
       );
+      expect(within(dialog).getByRole('checkbox', { name: '校正' })).toBeChecked();
+      expect(within(dialog).getByRole('checkbox', { name: '總結' })).toBeChecked();
       expect(within(dialog).getByLabelText(/輸出 Word 文件/)).not.toBeChecked();
 
       // 套用目前全域設定
@@ -2874,6 +2920,10 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
               effective_language: 'ja',
               domain: '半導體',
               effective_domain: '半導體',
+              no_correction: true,
+              effective_no_correction: true,
+              no_summary: false,
+              effective_no_summary: false,
             }),
           ),
         ),
@@ -2910,9 +2960,11 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect((within(dialog).getByLabelText('計時引擎') as HTMLSelectElement).value).toBe('breeze');
       expect((within(dialog).getByLabelText('語言') as HTMLSelectElement).value).toBe('ja');
       expect((within(dialog).getByLabelText('詞庫領域') as HTMLSelectElement).value).toBe('半導體');
+      expect(within(dialog).getByRole('checkbox', { name: '校正' })).not.toBeChecked();
+      expect(within(dialog).getByRole('checkbox', { name: '總結' })).toBeChecked();
     });
 
-    it('選擇「沿用轉錄結果重跑 LLM 融合校正」顯示唯讀原轉錄摘要、支援清空 LLM 覆寫為空字串並送出後導向新任務', async () => {
+    it('from_fusion 以正向開關反映原參數，關閉功能時停用 Provider 並送出反向旗標與空字串覆寫', async () => {
       const user = userEvent.setup();
       let capturedBody: Record<string, unknown> | null = null;
 
@@ -3021,8 +3073,19 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       await user.selectOptions(within(dialog).getByLabelText('計時引擎'), 'breeze');
       await user.selectOptions(within(dialog).getByLabelText('詞庫領域'), '半導體');
       await user.selectOptions(within(dialog).getByLabelText('融合校正 LLM'), '');
-      await user.click(within(dialog).getByLabelText(/輸出 Word 文件/));
 
+      const correctionToggle = within(dialog).getByRole('checkbox', { name: '校正' });
+      const summaryToggle = within(dialog).getByRole('checkbox', { name: '總結' });
+      expect(correctionToggle).toBeChecked();
+      expect(summaryToggle).toBeChecked();
+      await user.click(correctionToggle);
+      await user.click(summaryToggle);
+      expect(correctionToggle).not.toBeChecked();
+      expect(summaryToggle).not.toBeChecked();
+      expect(within(dialog).getByLabelText('融合校正 LLM')).toBeDisabled();
+      expect(within(dialog).getByLabelText('會議總結 LLM')).toBeDisabled();
+
+      await user.click(within(dialog).getByLabelText(/輸出 Word 文件/));
       await user.click(within(dialog).getByRole('button', { name: '開始重新執行' }));
 
       await waitFor(() => {
@@ -3033,6 +3096,9 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
         timing_engine: 'breeze',
         domain: '半導體',
         correction_llm: '',
+        summary_llm: '',
+        no_correction: true,
+        no_summary: true,
         docx: true,
       });
       expect(await screen.findByRole('heading', { name: '融合來源任務' })).toBeInTheDocument();
@@ -3395,8 +3461,8 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
                 engine_concurrency: 3,
                 language: 'zh',
                 domain: '資安',
-                no_correction: false,
-                no_summary: false,
+                no_correction: true,
+                no_summary: true,
                 docx: false,
                 local_only: false,
               },
@@ -3449,6 +3515,20 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const dialog = await screen.findByRole('dialog', { name: '重新執行任務' });
 
       expect(within(dialog).getByRole('radio', { name: /從錄音完整重跑/ })).toBeChecked();
+
+      const correctionToggle = within(dialog).getByRole('checkbox', { name: '校正' });
+      const summaryToggle = within(dialog).getByRole('checkbox', { name: '總結' });
+      expect(correctionToggle).not.toBeChecked();
+      expect(summaryToggle).not.toBeChecked();
+      expect(within(dialog).getByLabelText('融合校正 LLM')).toBeDisabled();
+      expect(within(dialog).getByLabelText('會議總結 LLM')).toBeDisabled();
+      await user.click(correctionToggle);
+      await user.click(summaryToggle);
+      expect(correctionToggle).toBeChecked();
+      expect(summaryToggle).toBeChecked();
+      expect(within(dialog).getByLabelText('融合校正 LLM')).toBeEnabled();
+      expect(within(dialog).getByLabelText('會議總結 LLM')).toBeEnabled();
+
       await user.click(within(dialog).getByRole('checkbox', { name: '啟用 qwen3 引擎' }));
       await user.selectOptions(within(dialog).getByLabelText('計時引擎'), 'breeze');
       await user.selectOptions(within(dialog).getByLabelText('breeze 語言覆寫'), 'en');
@@ -3471,6 +3551,8 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
           cohere: null,
           breeze: 'en',
         },
+        no_correction: false,
+        no_summary: false,
       });
 
       const infoSection = await screen.findByRole('region', { name: '任務資訊' });

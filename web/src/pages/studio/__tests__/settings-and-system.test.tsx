@@ -895,6 +895,82 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       });
     });
 
+    it('內建預設下校正與總結以正向狀態顯示，操作後僅送出修改的反向旗標', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              no_summary: null,
+              no_correction: null,
+              effective_no_summary: true,
+              effective_no_correction: false,
+            }),
+          ),
+        ),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          capturedPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(makePipelineSettings());
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const correctionToggle = await screen.findByRole('checkbox', { name: /^校正/ });
+      const summaryToggle = screen.getByRole('checkbox', { name: /^總結/ });
+      expect(correctionToggle).toBeChecked();
+      expect(summaryToggle).not.toBeChecked();
+      expect(correctionToggle.closest('label')).toHaveTextContent('預設：開啟');
+      expect(summaryToggle.closest('label')).toHaveTextContent('預設：關閉');
+
+      await user.click(correctionToggle);
+      await user.click(summaryToggle);
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+
+      await waitFor(() => expect(capturedPut).not.toBeNull());
+      expect(capturedPut).toEqual({ no_correction: true, no_summary: false });
+    });
+
+    it('明確設定沿用正向勾選方向且不顯示預設提示，反向操作仍僅送出 dirty 旗標', async () => {
+      const user = userEvent.setup();
+      let capturedPut: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('/api/v1/settings/pipeline', () =>
+          HttpResponse.json(
+            makePipelineSettings({
+              no_summary: false,
+              no_correction: true,
+              effective_no_summary: false,
+              effective_no_correction: true,
+            }),
+          ),
+        ),
+        http.put('/api/v1/settings/pipeline', async ({ request }) => {
+          capturedPut = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(makePipelineSettings());
+        }),
+      );
+
+      renderAppAt(['/studio/settings/pipeline']);
+
+      const correctionToggle = await screen.findByRole('checkbox', { name: '校正' });
+      const summaryToggle = screen.getByRole('checkbox', { name: '總結' });
+      expect(correctionToggle).not.toBeChecked();
+      expect(summaryToggle).toBeChecked();
+      expect(correctionToggle.closest('label')).not.toHaveTextContent('預設：');
+      expect(summaryToggle.closest('label')).not.toHaveTextContent('預設：');
+
+      await user.click(correctionToggle);
+      await user.click(summaryToggle);
+      await user.click(screen.getByRole('button', { name: '儲存' }));
+
+      await waitFor(() => expect(capturedPut).not.toBeNull());
+      expect(capturedPut).toEqual({ no_correction: false, no_summary: true });
+    });
+
     it('清空 domain 時送出 { domain: null }；PUT 回 409 時顯示手動修正警告且不重試', async () => {
       const user = userEvent.setup();
       let putCount = 0;

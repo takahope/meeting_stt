@@ -565,35 +565,35 @@ export function PipelineSettingsPage() {
               </label>
 
               <label className="flex items-center justify-between py-1.5 cursor-pointer">
-                <span className={`text-ui-sm ${form.no_correction ? 'text-text-main' : 'text-text-muted'}`}>
-                  不校正（略過 LLM 融合校正）
+                <span className={`text-ui-sm ${!form.no_correction ? 'text-text-main' : 'text-text-muted'}`}>
+                  校正
                   {data.no_correction == null ? (
                     <span className="text-ui-xs text-text-muted ml-2">
-                      · 預設：{data.effective_no_correction ? '開啟' : '關閉'}
+                      · 預設：{data.effective_no_correction ? '關閉' : '開啟'}
                     </span>
                   ) : null}
                 </span>
                 <input
                   type="checkbox"
-                  checked={form.no_correction}
-                  onChange={(e) => updateField('no_correction', e.target.checked)}
+                  checked={!form.no_correction}
+                  onChange={(e) => updateField('no_correction', !e.target.checked)}
                   className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
                 />
               </label>
 
               <label className="flex items-center justify-between py-1.5 cursor-pointer">
-                <span className={`text-ui-sm ${form.no_summary ? 'text-text-main' : 'text-text-muted'}`}>
-                  不產總結
+                <span className={`text-ui-sm ${!form.no_summary ? 'text-text-main' : 'text-text-muted'}`}>
+                  總結
                   {data.no_summary == null ? (
                     <span className="text-ui-xs text-text-muted ml-2">
-                      · 預設：{data.effective_no_summary ? '開啟' : '關閉'}
+                      · 預設：{data.effective_no_summary ? '關閉' : '開啟'}
                     </span>
                   ) : null}
                 </span>
                 <input
                   type="checkbox"
-                  checked={form.no_summary}
-                  onChange={(e) => updateField('no_summary', e.target.checked)}
+                  checked={!form.no_summary}
+                  onChange={(e) => updateField('no_summary', !e.target.checked)}
                   className="rounded border-border bg-canvas text-primary focus:ring-primary w-4 h-4"
                 />
               </label>

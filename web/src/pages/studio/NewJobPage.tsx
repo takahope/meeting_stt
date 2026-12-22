@@ -119,7 +119,7 @@ export function NewJobPage() {
   const [correctionLlm, setCorrectionLlm] = useState('');
   const [summaryLlm, setSummaryLlm] = useState('');
   const [noCorrection, setNoCorrection] = useState(false);
-  const [noSummary, setNoSummary] = useState(false);
+  const [noSummary, setNoSummary] = useState(true);
   const [docx, setDocx] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
 
@@ -1180,28 +1180,28 @@ export function NewJobPage() {
               </label>
 
               <label className="flex items-center justify-between py-1 cursor-pointer">
-                <span className="text-ui-sm text-text-main">略過 LLM 校正（no_correction）</span>
+                <span className="text-ui-sm text-text-main">校正</span>
                 <input
                   type="checkbox"
-                  aria-label="略過 LLM 校正"
-                  checked={noCorrection}
+                  aria-label="校正"
+                  checked={!noCorrection}
                   onChange={(e) => {
                     touchedRef.current.add('noCorrection');
-                    setNoCorrection(e.target.checked);
+                    setNoCorrection(!e.target.checked);
                   }}
                   className="w-4 h-4 rounded border-border bg-canvas text-primary"
                 />
               </label>
 
               <label className="flex items-center justify-between py-1 cursor-pointer">
-                <span className="text-ui-sm text-text-main">不產出會議總結（no_summary）</span>
+                <span className="text-ui-sm text-text-main">總結</span>
                 <input
                   type="checkbox"
-                  aria-label="不產出會議總結"
-                  checked={noSummary}
+                  aria-label="總結"
+                  checked={!noSummary}
                   onChange={(e) => {
                     touchedRef.current.add('noSummary');
-                    setNoSummary(e.target.checked);
+                    setNoSummary(!e.target.checked);
                   }}
                   className="w-4 h-4 rounded border-border bg-canvas text-primary"
                 />

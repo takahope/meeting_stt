@@ -989,12 +989,12 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
                 <label className="inline-flex items-center gap-2 text-ui-xs text-text-main cursor-pointer">
                   <input
                     type="checkbox"
-                    aria-label="略過 LLM 校正"
-                    checked={form.no_correction}
-                    onChange={(e) => updateForm('no_correction', e.target.checked)}
+                    aria-label="校正"
+                    checked={!form.no_correction}
+                    onChange={(e) => updateForm('no_correction', !e.target.checked)}
                     className="rounded border-border text-primary"
                   />
-                  <span>略過 LLM 校正（no_correction）</span>
+                  <span>校正</span>
                 </label>
               </div>
 
@@ -1012,12 +1012,12 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
                 <label className="inline-flex items-center gap-2 text-ui-xs text-text-main cursor-pointer">
                   <input
                     type="checkbox"
-                    aria-label="不產出會議總結"
-                    checked={form.no_summary}
-                    onChange={(e) => updateForm('no_summary', e.target.checked)}
+                    aria-label="總結"
+                    checked={!form.no_summary}
+                    onChange={(e) => updateForm('no_summary', !e.target.checked)}
                     className="rounded border-border text-primary"
                   />
-                  <span>不產出會議總結（no_summary）</span>
+                  <span>總結</span>
                 </label>
               </div>
             </div>
