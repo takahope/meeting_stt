@@ -35,6 +35,7 @@ def _client(
     *,
     secrets: str = "",
     asr_test_fn=None,
+    asr_list_models_fn=None,
     mac_env_check_fn=None,
     transcribe_fn=None,
     job_executor=None,
@@ -52,6 +53,7 @@ def _client(
         secrets_path=sec,
         jobs_base_dir=tmp_path / "jobs",
         asr_test_fn=asr_test_fn,
+        asr_list_models_fn=asr_list_models_fn,
         mac_env_check_fn=mac_env_check_fn,
         transcribe_fn=transcribe_fn,
         job_executor=job_executor or (lambda task: task()),
@@ -248,6 +250,87 @@ def test_asr_connection_test_failure_and_unknown_profile_are_traditional_chinese
     assert missing.status_code == 200
     assert missing.json()["ok"] is False
     assert "找不到" in missing.json()["error"]
+    empty_model = client.post("/api/v1/settings/asr/test", json=_draft(model=""))
+    assert empty_model.status_code == 200
+    assert empty_model.json()["ok"] is False
+    assert "模型" in empty_model.json()["error"]
+
+
+def test_asr_models_endpoint_supports_saved_and_draft_without_model_and_redacts_secret(tmp_path: Path) -> None:
+    """POST /settings/asr/models 支援無 model 草稿、不寫檔、錯誤遮罩金鑰。"""
+    seen: list[Any] = []
+
+    def lister(profile: Any) -> dict[str, list[str]]:
+        seen.append(profile)
+        return {
+            "models": ["whisper-1", "gpt-4o"],
+            "recommended_models": ["whisper-1"],
+        }
+
+    client, cfg, sec = _client(
+        tmp_path,
+        OPENAI_CONFIG,
+        secrets='[asr_providers.remote]\napi_key = "stored-secret-999"\n',
+        asr_list_models_fn=lister,
+    )
+    before = (cfg.read_bytes(), sec.read_bytes())
+    saved = client.post("/api/v1/settings/asr/models", json={"name": "remote"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ok"] is True
+    assert saved.json()["models"] == ["whisper-1", "gpt-4o"]
+    assert saved.json()["recommended_models"] == ["whisper-1"]
+    assert seen[0].api_key == "stored-secret-999"
+
+    # 草稿不帶 name 與 model 也能查詢
+    draft = client.post(
+        "/api/v1/settings/asr/models",
+        json={"kind": "openai-audio-compat", "base_url": "https://api.example.test/v1", "api_key": "draft-key"},
+    )
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["ok"] is True
+    assert seen[1].model == ""
+    assert seen[1].api_key == "draft-key"
+    assert (cfg.read_bytes(), sec.read_bytes()) == before
+
+    # 錯誤遮罩金鑰
+    def fail_lister(profile: Any) -> list[str]:
+        raise RuntimeError(f"auth failed with {profile.api_key}")
+
+    client_fail, _, _ = _client(tmp_path, asr_list_models_fn=fail_lister)
+    failed = client_fail.post(
+        "/api/v1/settings/asr/models",
+        json={"kind": "openai-audio-compat", "base_url": "https://api.example.test/v1", "api_key": "super-top-secret"},
+    )
+    assert failed.status_code == 200
+    assert failed.json()["ok"] is False
+    assert "super-top-secret" not in failed.json()["error"]
+    assert "***" in failed.json()["error"]
+
+
+def test_asr_test_draft_clear_key_does_not_fallback_to_stored_secret(tmp_path: Path) -> None:
+    """編輯已存設定檔時：僅改 model 沿用舊金鑰；明確傳 api_key='' 絕不偷用舊金鑰。"""
+    seen: list[Any] = []
+
+    def probe(profile: Any) -> dict[str, Any]:
+        seen.append(profile)
+        return {"message": f"模型 {profile.model} 驗證成功", "summary": profile.model}
+
+    client, _, _ = _client(
+        tmp_path,
+        OPENAI_CONFIG,
+        secrets='[asr_providers.remote]\napi_key = "stored-secret-999"\n',
+        asr_test_fn=probe,
+    )
+    # 僅改 model、省略 api_key → 沿用已存金鑰測新模型
+    r1 = client.post("/api/v1/settings/asr/test", json=_draft("remote", model="gpt-4o-transcribe"))
+    assert r1.status_code == 200 and r1.json()["ok"] is True
+    assert seen[0].model == "gpt-4o-transcribe"
+    assert seen[0].api_key == "stored-secret-999"
+
+    # 明確傳 api_key="" → 不得讀回 stored-secret-999
+    r2 = client.post("/api/v1/settings/asr/test", json=_draft("remote", model="whisper-1", api_key=""))
+    assert r2.status_code == 200 and r2.json()["ok"] is True
+    assert seen[1].api_key is None
 
 
 def test_pipeline_settings_accepts_mixed_dynamic_languages_and_effective_values(tmp_path: Path) -> None:
@@ -336,6 +419,22 @@ def test_job_detail_exposes_raw_engine_profile_model_locality_and_elapsed_time(t
         "locality": "cloud",
         "seconds": 9.75,
     }]
+
+
+def test_create_app_emits_no_pydantic_field_shadow_warnings(tmp_path: Path) -> None:
+    """建立 FastAPI 應用時，ASR 請求模型不應觸發 Pydantic shadows an attribute UserWarning。"""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _client(tmp_path)
+
+    shadow_warnings = [
+        str(item.message)
+        for item in caught
+        if issubclass(item.category, UserWarning) and "shadows an attribute" in str(item.message)
+    ]
+    assert shadow_warnings == []
 
 
 def test_pure_cloud_system_status_is_not_red_and_uses_selective_env(tmp_path: Path) -> None:

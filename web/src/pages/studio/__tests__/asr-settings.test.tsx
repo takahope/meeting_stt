@@ -118,7 +118,7 @@ describe('Ticket 72：ASR 引擎設定管理頁', () => {
     expect(screen.getByLabelText('GCP Project ID')).toHaveValue('my-project');
     expect(screen.getByLabelText('Vertex AI Region')).toHaveValue('global');
 
-    await user.click(screen.getByRole('button', { name: '測試連線' }));
+    await user.click(screen.getByRole('button', { name: '測試模型' }));
     expect(await screen.findByText('憑證與模型皆可用')).toBeInTheDocument();
     expect(screen.getByText('87 ms')).toBeInTheDocument();
     expect(tests[0]).toEqual({ name: 'vertex-prod' });
@@ -126,7 +126,7 @@ describe('Ticket 72：ASR 引擎設定管理頁', () => {
     const model = screen.getByLabelText('模型名稱');
     await user.clear(model);
     await user.type(model, 'gemini-transcribe-preview');
-    await user.click(screen.getByRole('button', { name: '測試連線' }));
+    await user.click(screen.getByRole('button', { name: '測試模型' }));
     await waitFor(() => expect(tests).toHaveLength(2));
     expect(tests[1]).toEqual(
       expect.objectContaining({
@@ -137,6 +137,69 @@ describe('Ticket 72：ASR 引擎設定管理頁', () => {
       }),
     );
     expect(tests[1]).not.toHaveProperty('api_key');
+  });
+
+  it('載入模型與測試模型為獨立按鈕：免填 model 即可載入、支援分組下拉選取且清除金鑰送 api_key=""', async () => {
+    const user = userEvent.setup();
+    const listBodies: Schemas['ListAsrModelsRequest'][] = [];
+    const testBodies: Schemas['TestAsrConnectionRequest'][] = [];
+    server.use(
+      http.get('/api/v1/settings/asr', () =>
+        HttpResponse.json(makeSettingsAsr({ privacy: 'allow-cloud', providers: [savedCloud] })),
+      ),
+      http.post('/api/v1/settings/asr/models', async ({ request }) => {
+        listBodies.push((await request.json()) as Schemas['ListAsrModelsRequest']);
+        return HttpResponse.json({
+          ok: true,
+          models: ['whisper-1', 'gpt-4o-transcribe', 'gpt-4o'],
+          recommended_models: ['whisper-1', 'gpt-4o-transcribe'],
+          latency_ms: 33,
+          locality: 'cloud',
+          error: null,
+        } satisfies Schemas['ListAsrModelsResponse']);
+      }),
+      http.post('/api/v1/settings/asr/test', async ({ request }) => {
+        testBodies.push((await request.json()) as Schemas['TestAsrConnectionRequest']);
+        return HttpResponse.json({
+          ok: true,
+          latency_ms: 52,
+          message: '模型 gpt-4o-transcribe 驗證成功',
+          summary: 'gpt-4o-transcribe',
+          locality: 'cloud',
+          error: null,
+        } satisfies Schemas['TestAsrConnectionResponse']);
+      }),
+    );
+
+    renderAppAt(['/studio/settings/asr']);
+    await user.click(await screen.findByRole('button', { name: 'gemini-prod' }));
+
+    // 先清空模型名稱仍可點擊「載入模型」，且不會觸發 /test
+    const modelInput = screen.getByLabelText('模型名稱');
+    await user.clear(modelInput);
+    await user.click(screen.getByRole('button', { name: '載入模型' }));
+
+    const select = await screen.findByLabelText('從已載入模型選擇');
+    expect(listBodies).toEqual([{ name: 'gemini-prod' }]);
+    expect(testBodies).toHaveLength(0);
+    expect(within(select).getByRole('group', { name: '建議語音轉錄模型' })).toBeInTheDocument();
+    expect(within(select).getByRole('group', { name: '其他可用模型' })).toBeInTheDocument();
+
+    // 選擇模型後回填輸入框
+    await user.selectOptions(select, 'gpt-4o-transcribe');
+    expect(modelInput).toHaveValue('gpt-4o-transcribe');
+
+    // 清除金鑰後點擊「測試模型」，須送 api_key: '' 避免後端偷用舊金鑰
+    await user.click(screen.getByRole('button', { name: '清除金鑰' }));
+    await user.click(screen.getByRole('button', { name: '測試模型' }));
+    await waitFor(() => expect(testBodies).toHaveLength(1));
+    expect(testBodies[0]).toEqual(
+      expect.objectContaining({
+        name: 'gemini-prod',
+        model: 'gpt-4o-transcribe',
+        api_key: '',
+      }),
+    );
   });
 
   it('OpenAI 相容欄位可保存自建端點、分段限制與整場／時間戳記設定', async () => {

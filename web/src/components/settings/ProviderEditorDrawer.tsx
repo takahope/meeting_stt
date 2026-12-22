@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { CheckCircle2, KeyRound, Play, Trash2, XCircle } from 'lucide-react';
+import { KeyRound, Trash2 } from 'lucide-react';
 import { apiRequest, type Schemas } from '../../api/client';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { LlamaServerStatusBox } from './LlamaServerStatusBox';
 import { LocalityBadge } from './LocalityBadge';
+import { ModelPickerField } from './ModelPickerField';
+import { ModelTestSection, type ModelTestResult } from './ModelTestSection';
 import { formatExtraArgs, parseExtraArgs } from './llmHelpers';
 
 export type ProviderEditorTarget =
@@ -179,67 +181,169 @@ export function ProviderEditorDrawer({
     return '128000';
   });
 
-  // 測試連線狀態
+  // 載入模型狀態（與測試模型完全解耦）
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [hasLoadedModels, setHasLoadedModels] = useState(false);
+  const [loadedModels, setLoadedModels] = useState<string[]>([]);
+  const [modelsLatencyMs, setModelsLatencyMs] = useState<number | null>(null);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+
+  // 測試模型狀態
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<Schemas['TestConnectionResponse'] | null>(null);
-  const [testedModels, setTestedModels] = useState<string[]>([]);
+  const [testResult, setTestResult] = useState<ModelTestResult | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  const handleTestConnection = async () => {
+  const clearConnectionResults = () => {
+    setHasLoadedModels(false);
+    setLoadedModels([]);
+    setModelsLatencyMs(null);
+    setModelsError(null);
+    setTestResult(null);
+  };
+
+  const buildModelsPayload = (): Schemas['ListLlmModelsRequest'] => {
+    const unchangedConnection =
+      !isNew &&
+      initialProvider !== null &&
+      baseUrl.trim() === (initialProvider.base_url ?? '') &&
+      apiKeyEnv.trim() === (initialProvider.api_key_env ?? '') &&
+      locality === (initialProvider.locality ?? '') &&
+      apiKeyAction === 'unchanged';
+
+    if (unchangedConnection && initialProvider) {
+      return { name: initialProvider.name };
+    }
+
+    const payload: Schemas['ListLlmModelsRequest'] = {
+      ...(initialProvider ? { name: initialProvider.name } : {}),
+      base_url: baseUrl.trim(),
+      api_key_env: apiKeyEnv.trim() || null,
+      locality: locality === '' ? null : (locality as 'local' | 'cloud'),
+    };
+    if (apiKeyAction === 'update' && apiKeyInput.trim()) {
+      payload.api_key = apiKeyInput.trim();
+    } else if (apiKeyAction === 'clear') {
+      payload.api_key = '';
+    }
+    return payload;
+  };
+
+  const handleLoadModels = async () => {
+    setValidationError(null);
+    setModelsError(null);
+    if (!baseUrl.trim()) {
+      setValidationError('請先輸入 Base URL 再載入模型');
+      return;
+    }
+
+    setLoadingModels(true);
+    try {
+      const res = await apiRequest<Schemas['ListLlmModelsResponse']>('/api/v1/settings/llm/models', {
+        method: 'POST',
+        body: buildModelsPayload(),
+      });
+      setHasLoadedModels(true);
+      setModelsLatencyMs(res.latency_ms ?? null);
+      if (res.ok) {
+        setLoadedModels(res.models ?? []);
+        setModelsError(null);
+      } else {
+        setLoadedModels([]);
+        setModelsError(res.error || '載入模型清單失敗');
+      }
+    } catch (err) {
+      setHasLoadedModels(true);
+      setLoadedModels([]);
+      setModelsLatencyMs(null);
+      setModelsError(err instanceof Error ? err.message : '載入模型清單失敗');
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const handleTestModel = async () => {
     setValidationError(null);
     if (kind === 'llama-server' && isNew) {
       setTestResult({
         ok: false,
-        models: [],
-        latency_ms: 0,
+        latencyMs: 0,
         locality: 'local',
-        error: 'llama-server 設定檔請先儲存後再測試連線',
+        message: '模型測試失敗',
+        error: 'llama-server 設定檔請先儲存後再測試模型',
       });
       return;
     }
 
-    const useSavedProfile =
+    if (kind === 'openai-compat') {
+      if (!baseUrl.trim()) {
+        setValidationError('請先輸入 Base URL 再測試模型');
+        return;
+      }
+      if (!model.trim()) {
+        setValidationError('請先輸入或載入並選擇要測試的模型名稱');
+        return;
+      }
+    }
+
+    const unchangedSaved =
       !isNew &&
       initialProvider !== null &&
       (kind === 'llama-server' ||
         (baseUrl.trim() === (initialProvider.base_url ?? '') &&
+          model.trim() === (initialProvider.model ?? '') &&
+          apiKeyEnv.trim() === (initialProvider.api_key_env ?? '') &&
+          locality === (initialProvider.locality ?? '') &&
           apiKeyAction === 'unchanged' &&
           correctionReasoningEffort === (initialProvider.correction_reasoning_effort ?? '') &&
           summaryReasoningEffort === (initialProvider.summary_reasoning_effort ?? '')));
 
-    if (!useSavedProfile && kind === 'openai-compat' && !baseUrl.trim()) {
-      setValidationError('請先輸入 Base URL 再測試連線');
-      return;
-    }
-
     setTesting(true);
+    setTestResult(null);
     try {
       const draftEffort = correctionReasoningEffort || summaryReasoningEffort || null;
-      const payload: Schemas['TestConnectionRequest'] = useSavedProfile
-        ? { name: initialProvider.name }
-        : {
-            base_url: baseUrl.trim(),
-            model: model.trim() || null,
-            api_key: apiKeyAction === 'update' && apiKeyInput.trim() ? apiKeyInput.trim() : null,
-            ...(draftEffort ? { reasoning_effort: draftEffort } : {}),
-          };
+      let payload: Schemas['TestConnectionRequest'];
+      if (unchangedSaved && initialProvider) {
+        payload = { name: initialProvider.name };
+      } else {
+        payload = {
+          ...(initialProvider ? { name: initialProvider.name } : {}),
+          base_url: baseUrl.trim(),
+          model: model.trim(),
+          api_key_env: apiKeyEnv.trim() || null,
+          locality: locality === '' ? null : (locality as 'local' | 'cloud'),
+          ...(draftEffort ? { reasoning_effort: draftEffort } : {}),
+        };
+        if (apiKeyAction === 'update' && apiKeyInput.trim()) {
+          payload.api_key = apiKeyInput.trim();
+        } else if (apiKeyAction === 'clear') {
+          payload.api_key = '';
+        }
+      }
 
       const res = await apiRequest<Schemas['TestConnectionResponse']>('/api/v1/settings/llm/test', {
         method: 'POST',
         body: payload,
       });
-      setTestResult(res);
-      if (res.ok && res.models && res.models.length > 0) {
-        setTestedModels(res.models);
-      }
+      const testedModel = res.model || (kind === 'openai-compat' ? model.trim() : null);
+      setTestResult({
+        ok: res.ok,
+        latencyMs: res.latency_ms,
+        locality: res.locality,
+        message: res.ok
+          ? testedModel
+            ? `模型 ${testedModel} 驗證成功`
+            : '模型驗證成功'
+          : '模型測試失敗',
+        error: res.error ?? null,
+      });
     } catch (err) {
       setTestResult({
         ok: false,
-        models: [],
-        latency_ms: 0,
-        locality: 'local',
-        error: err instanceof Error ? err.message : '測試連線失敗',
+        latencyMs: 0,
+        locality: kind === 'llama-server' ? 'local' : null,
+        message: '模型測試失敗',
+        error: err instanceof Error ? err.message : '模型測試失敗',
       });
     } finally {
       setTesting(false);
@@ -412,47 +516,110 @@ export function ProviderEditorDrawer({
                 <input
                   type="url"
                   value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
+                  onChange={(e) => {
+                    setBaseUrl(e.target.value);
+                    clearConnectionResults();
+                  }}
                   placeholder="http://localhost:1234/v1"
                   className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
                 />
               </label>
 
-              <div className="flex flex-col gap-1.5">
-                <label className="flex flex-col gap-1">
-                  <span className="text-ui-xs font-medium text-text-muted">模型名稱（model）</span>
+              <div className="rounded-md bg-canvas border border-border p-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ui-xs font-medium text-text-muted inline-flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>API 金鑰</span>
+                  </span>
+                  {initialProvider?.api_key_set ? (
+                    <span className="font-mono text-ui-xs text-text-main">
+                      {initialProvider.api_key_masked ?? '已設定'}
+                    </span>
+                  ) : (
+                    <span className="text-ui-xs text-text-muted">未設定</span>
+                  )}
+                </div>
+
+                {apiKeyAction === 'clear' ? (
+                  <div className="flex items-center justify-between gap-2 rounded bg-danger-soft/70 border border-danger/30 px-2.5 py-1.5 text-ui-xs">
+                    <span className="text-danger font-medium">儲存時將刪除現有金鑰</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiKeyAction('unchanged');
+                        clearConnectionResults();
+                      }}
+                      className="text-text-main underline hover:no-underline"
+                    >
+                      復原
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      aria-label="新 API 金鑰"
+                      value={apiKeyInput}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setApiKeyInput(nextVal);
+                        setApiKeyAction(nextVal.trim() ? 'update' : 'unchanged');
+                        clearConnectionResults();
+                      }}
+                      placeholder={
+                        initialProvider?.api_key_set
+                          ? '留空表示保留原金鑰，輸入則更新'
+                          : '輸入 API 金鑰（選填）'
+                      }
+                      className="flex-1 h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    />
+                    {initialProvider?.api_key_set ? (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => {
+                          setApiKeyInput('');
+                          setApiKeyAction('clear');
+                          clearConnectionResults();
+                        }}
+                      >
+                        清除金鑰
+                      </Button>
+                    ) : null}
+                  </div>
+                )}
+
+                <label className="flex flex-col gap-1 pt-1 border-t border-border">
+                  <span className="text-ui-xs text-text-muted">環境變數名稱（api_key_env，選填）</span>
                   <input
                     type="text"
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="default"
-                    className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
+                    value={apiKeyEnv}
+                    onChange={(e) => {
+                      setApiKeyEnv(e.target.value);
+                      clearConnectionResults();
+                    }}
+                    placeholder="例如：OPENAI_API_KEY"
+                    className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
                   />
                 </label>
-
-                {testedModels.length > 0 ? (
-                  <label className="flex flex-col gap-1">
-                    <span className="text-ui-xs font-medium text-text-muted">
-                      從測試回傳的模型快速選用
-                    </span>
-                    <select
-                      aria-label="從測試結果選擇模型"
-                      value={testedModels.includes(model) ? model : ''}
-                      onChange={(e) => {
-                        if (e.target.value) setModel(e.target.value);
-                      }}
-                      className="h-8 px-2.5 rounded-md bg-canvas border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
-                    >
-                      <option value="">（選擇偵測到的模型）</option>
-                      {testedModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ) : null}
               </div>
+
+              <ModelPickerField
+                label="模型名稱（model）"
+                value={model}
+                onChange={(nextModel) => {
+                  setModel(nextModel);
+                  setTestResult(null);
+                }}
+                placeholder="default"
+                disabled={saving || testing}
+                loadingModels={loadingModels}
+                onLoadModels={() => void handleLoadModels()}
+                models={loadedModels}
+                modelsLatencyMs={modelsLatencyMs}
+                modelsError={modelsError}
+                hasLoadedModels={hasLoadedModels}
+              />
 
               <div className="flex flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
@@ -490,7 +657,10 @@ export function ProviderEditorDrawer({
                     <select
                       id="provider-correction-reasoning-effort"
                       value={correctionReasoningEffort}
-                      onChange={(e) => setCorrectionReasoningEffort(e.target.value)}
+                      onChange={(e) => {
+                        setCorrectionReasoningEffort(e.target.value);
+                        setTestResult(null);
+                      }}
                       className="h-8 px-2 rounded-md bg-surface border border-border text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
                     >
                       <option value="">依模型預設（不傳送）</option>
@@ -506,7 +676,10 @@ export function ProviderEditorDrawer({
                     <select
                       id="provider-summary-reasoning-effort"
                       value={summaryReasoningEffort}
-                      onChange={(e) => setSummaryReasoningEffort(e.target.value)}
+                      onChange={(e) => {
+                        setSummaryReasoningEffort(e.target.value);
+                        setTestResult(null);
+                      }}
                       className="h-8 px-2 rounded-md bg-surface border border-border text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
                     >
                       <option value="">依模型預設（不傳送）</option>
@@ -521,77 +694,6 @@ export function ProviderEditorDrawer({
                 <p className="text-ui-xs text-text-muted leading-relaxed">
                   部分雲端推理模型預設開啟深度思考，在融合校正容易超過 60 秒逾時；建議融合校正設為「關閉思考（none）」，不支援此欄位的端點請維持預設。
                 </p>
-              </div>
-
-              <div className="rounded-md bg-canvas border border-border p-3 flex flex-col gap-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-ui-xs font-medium text-text-muted inline-flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>API 金鑰</span>
-                  </span>
-                  {initialProvider?.api_key_set ? (
-                    <span className="font-mono text-ui-xs text-text-main">
-                      {initialProvider.api_key_masked ?? '已設定'}
-                    </span>
-                  ) : (
-                    <span className="text-ui-xs text-text-muted">未設定</span>
-                  )}
-                </div>
-
-                {apiKeyAction === 'clear' ? (
-                  <div className="flex items-center justify-between gap-2 rounded bg-danger-soft/70 border border-danger/30 px-2.5 py-1.5 text-ui-xs">
-                    <span className="text-danger font-medium">儲存時將刪除現有金鑰</span>
-                    <button
-                      type="button"
-                      onClick={() => setApiKeyAction('unchanged')}
-                      className="text-text-main underline hover:no-underline"
-                    >
-                      復原
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="password"
-                      aria-label="新 API 金鑰"
-                      value={apiKeyInput}
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        setApiKeyInput(nextVal);
-                        setApiKeyAction(nextVal.trim() ? 'update' : 'unchanged');
-                      }}
-                      placeholder={
-                        initialProvider?.api_key_set
-                          ? '留空表示保留原金鑰，輸入則更新'
-                          : '輸入 API 金鑰（選填）'
-                      }
-                      className="flex-1 h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
-                    />
-                    {initialProvider?.api_key_set ? (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() => {
-                          setApiKeyInput('');
-                          setApiKeyAction('clear');
-                        }}
-                      >
-                        清除金鑰
-                      </Button>
-                    ) : null}
-                  </div>
-                )}
-
-                <label className="flex flex-col gap-1 pt-1 border-t border-border">
-                  <span className="text-ui-xs text-text-muted">環境變數名稱（api_key_env，選填）</span>
-                  <input
-                    type="text"
-                    value={apiKeyEnv}
-                    onChange={(e) => setApiKeyEnv(e.target.value)}
-                    placeholder="例如：OPENAI_API_KEY"
-                    className="h-8 px-2.5 rounded-md bg-surface border border-border font-mono text-ui-xs text-text-main focus:border-primary focus:ring-2 focus:ring-primary/30"
-                  />
-                </label>
               </div>
             </>
           ) : (
@@ -785,57 +887,13 @@ export function ProviderEditorDrawer({
             </>
           )}
 
-          {/* 測試連線區 */}
-          <div className="pt-1 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handleTestConnection}
-                disabled={testing || saving}
-              >
-                <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{testing ? '測試中…' : '測試連線'}</span>
-              </Button>
-              {testResult ? (
-                <div className="flex items-center gap-2 text-ui-xs tabular-nums">
-                  <span className="font-mono text-text-muted">
-                    {Math.round(testResult.latency_ms)} ms
-                  </span>
-                  <LocalityBadge locality={testResult.locality} />
-                </div>
-              ) : null}
-            </div>
-
-            {testResult ? (
-              <div
-                role="status"
-                className={`rounded-md border px-3 py-2 text-ui-xs flex items-start gap-2 ${
-                  testResult.ok
-                    ? 'border-success/40 bg-success-soft/50 text-success'
-                    : 'border-danger/40 bg-danger-soft/50 text-danger'
-                }`}
-              >
-                {testResult.ok ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                ) : (
-                  <XCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                )}
-                <div className="min-w-0 flex-1">
-                  {testResult.ok ? (
-                    <span>
-                      連線成功
-                      {testResult.models && testResult.models.length > 0
-                        ? `（偵測到 ${testResult.models.length} 個模型）`
-                        : ''}
-                    </span>
-                  ) : (
-                    <span className="break-words">{testResult.error || '連線測試失敗'}</span>
-                  )}
-                </div>
-              </div>
-            ) : null}
-          </div>
+          {/* 測試模型區 */}
+          <ModelTestSection
+            testing={testing}
+            disabled={saving || loadingModels}
+            onTest={() => void handleTestModel()}
+            result={testResult}
+          />
         </div>
 
         <div className="px-4 py-3 border-t border-border bg-surface-elevated/40 flex items-center justify-between gap-2">

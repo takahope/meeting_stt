@@ -282,8 +282,9 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(putPayloads[2].providers![0].api_key).toBe('sk-new-secret-999');
     });
 
-    it('支援從範本新增、測試連線填入 models 下拉選單、以及新增 llama-server（含 extra_args）', async () => {
+    it('支援從範本新增、載入模型與測試模型分離、以及新增 llama-server（無載入模型按鈕）', async () => {
       const user = userEvent.setup();
+      const modelBodies: Schemas['ListLlmModelsRequest'][] = [];
       const testBodies: Schemas['TestConnectionRequest'][] = [];
       const putPayloads: Schemas['PutSettingsLlmRequest'][] = [];
 
@@ -291,12 +292,24 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
 
       server.use(
         http.get('/api/v1/settings/llm', () => HttpResponse.json(currentSettings)),
+        http.post('/api/v1/settings/llm/models', async ({ request }) => {
+          const body = (await request.json()) as Schemas['ListLlmModelsRequest'];
+          modelBodies.push(body);
+          return HttpResponse.json({
+            ok: true,
+            models: ['qwen3:14b', 'gemma3:27b'],
+            latency_ms: 21.5,
+            locality: 'local',
+            error: null,
+          } satisfies Schemas['ListLlmModelsResponse']);
+        }),
         http.post('/api/v1/settings/llm/test', async ({ request }) => {
           const body = (await request.json()) as Schemas['TestConnectionRequest'];
           testBodies.push(body);
           return HttpResponse.json({
             ok: true,
-            models: ['qwen3:14b', 'gemma3:27b'],
+            model: body.model ?? 'qwen3:14b',
+            models: [],
             latency_ms: 42.3,
             locality: 'local',
             error: null,
@@ -337,19 +350,21 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       expect(screen.getByDisplayValue('ollama')).toBeInTheDocument();
       expect(screen.getByDisplayValue('http://localhost:11434/v1')).toBeInTheDocument();
 
-      // 測試連線（草稿）
-      await user.click(screen.getByRole('button', { name: '測試連線' }));
-      expect(await screen.findByText(/連線成功（偵測到 2 個模型）/)).toBeInTheDocument();
-      expect(screen.getByText('42 ms')).toBeInTheDocument();
-      expect(testBodies[0]).toEqual({
-        base_url: 'http://localhost:11434/v1',
-        model: 'default',
-        api_key: null,
-      });
+      // 點擊「載入模型」（草稿）：僅呼叫 /models，不呼叫 /test
+      await user.click(screen.getByRole('button', { name: '載入模型' }));
+      expect(await screen.findByText(/已載入 2 個可用模型/)).toBeInTheDocument();
+      expect(modelBodies).toEqual([
+        {
+          base_url: 'http://localhost:11434/v1',
+          api_key_env: null,
+          locality: null,
+        },
+      ]);
+      expect(testBodies).toHaveLength(0);
 
-      // 從回傳的 models 下拉選取模型
+      // 從載入的模型下拉選取模型
       await user.selectOptions(
-        screen.getByLabelText('從測試結果選擇模型'),
+        screen.getByLabelText('從已載入模型選擇'),
         'qwen3:14b',
       );
       await user.click(screen.getByRole('button', { name: '儲存設定' }));
@@ -363,13 +378,30 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
         locality: null,
       });
 
-      // 已存設定檔測試連線走 { name }
-      await user.click(screen.getByRole('button', { name: '測試連線' }));
-      await waitFor(() => expect(testBodies).toHaveLength(2));
-      expect(testBodies[1]).toEqual({ name: 'ollama' });
+      // 已存設定檔未修改時「測試模型」走 { name }，不重打 /models
+      await user.click(screen.getByRole('button', { name: '測試模型' }));
+      expect(await screen.findByText(/模型 qwen3:14b 驗證成功/)).toBeInTheDocument();
+      expect(screen.getByText('42 ms')).toBeInTheDocument();
+      expect(testBodies[0]).toEqual({ name: 'ollama' });
+      expect(modelBodies).toHaveLength(1);
 
-      // 新增 llama-server 設定檔
+      // 已存設定檔僅改模型名稱時，「測試模型」帶 name + 新 model 沿用舊金鑰
+      const modelInput = screen.getByLabelText('模型名稱（model）');
+      await user.clear(modelInput);
+      await user.type(modelInput, 'gemma3:27b');
+      await user.click(screen.getByRole('button', { name: '測試模型' }));
+      await waitFor(() => expect(testBodies).toHaveLength(2));
+      expect(testBodies[1]).toEqual(
+        expect.objectContaining({
+          name: 'ollama',
+          model: 'gemma3:27b',
+        }),
+      );
+
+      // 新增 llama-server 設定檔：不顯示「載入模型」，僅保留「測試模型」
       await user.click(screen.getByRole('button', { name: '新增 llama-server' }));
+      expect(screen.queryByRole('button', { name: '載入模型' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '測試模型' })).toBeInTheDocument();
       const nameInput = screen.getByLabelText(/設定檔名稱/);
       await user.clear(nameInput);
       await user.type(nameInput, 'qwen4-local');
@@ -468,7 +500,7 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       renderAppAt(['/studio/settings/llm']);
 
       await user.click(await screen.findByRole('button', { name: 'lmstudio' }));
-      await user.click(screen.getByRole('button', { name: '測試連線' }));
+      await user.click(screen.getByRole('button', { name: '測試模型' }));
       expect(await screen.findByText('無法連線至 http://localhost:1234/v1')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: '刪除' }));
@@ -890,8 +922,8 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
       await user.selectOptions(corrSelect, 'none');
       await user.selectOptions(sumSelect, 'medium');
 
-      // 更改草稿後按「測試連線」應帶入草稿的 reasoning_effort
-      await user.click(screen.getByRole('button', { name: '測試連線' }));
+      // 更改草稿後按「測試模型」應帶入草稿的 reasoning_effort
+      await user.click(screen.getByRole('button', { name: '測試模型' }));
       await waitFor(() => expect(lastTestBody).not.toBeNull());
       expect(lastTestBody!.reasoning_effort).toBe('none');
       expect(lastTestBody!.base_url).toBe('https://api.example.com/v1');

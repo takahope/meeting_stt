@@ -17,13 +17,32 @@ export const defaultHandlers = [
   http.get('/health', () => HttpResponse.json({ status: 'ok' })),
   http.get('/api/v1/system/status', () => HttpResponse.json(makeSystemStatus())),
   http.get('/api/v1/settings/llm', () => HttpResponse.json(makeSettingsLlm())),
+  http.post('/api/v1/settings/llm/models', () =>
+    HttpResponse.json({
+      ok: true,
+      models: ['qwen3-14b'],
+      latency_ms: 10,
+      locality: 'local',
+      error: null,
+    }),
+  ),
   http.get('/api/v1/settings/asr', () => HttpResponse.json(makeSettingsAsr())),
   http.put('/api/v1/settings/asr', () => HttpResponse.json(makeSettingsAsr())),
+  http.post('/api/v1/settings/asr/models', () =>
+    HttpResponse.json({
+      ok: true,
+      models: ['gemini-transcribe-1', 'whisper-1'],
+      recommended_models: ['gemini-transcribe-1', 'whisper-1'],
+      latency_ms: 11,
+      locality: 'cloud',
+      error: null,
+    }),
+  ),
   http.post('/api/v1/settings/asr/test', () =>
     HttpResponse.json({
       ok: true,
       latency_ms: 12,
-      message: 'ASR 連線與憑證驗證成功',
+      message: '模型 gemini-transcribe-1 驗證成功',
       summary: 'gemini-transcribe-1',
       locality: 'cloud',
       error: null,

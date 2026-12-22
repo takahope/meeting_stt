@@ -52,10 +52,12 @@ _EXPECTED_ENDPOINTS: set[tuple[str, str]] = {
     # Ticket 28：LLM 設定 API
     ("GET", "/api/v1/settings/llm"),
     ("PUT", "/api/v1/settings/llm"),
+    ("POST", "/api/v1/settings/llm/models"),
     ("POST", "/api/v1/settings/llm/test"),
     # Ticket 71：ASR 設定 API
     ("GET", "/api/v1/settings/asr"),
     ("PUT", "/api/v1/settings/asr"),
+    ("POST", "/api/v1/settings/asr/models"),
     ("POST", "/api/v1/settings/asr/test"),
     # Ticket 39：pipeline 設定 API
     ("GET", "/api/v1/settings/pipeline"),
@@ -265,17 +267,23 @@ def test_all_json_endpoints_expose_named_openapi_schemas(isolated_app) -> None:
     )
     assert "has_playable_audio" in schemas["JobSpeakersVoiceprintsResponse"]["properties"]
 
-    # 13. Ticket 71：ASR 設定與測試連線端點均使用具名、無明文金鑰的 Schema
+    # 13. Ticket 71 + 雙按鈕改造：LLM／ASR 模型清單與測試端點均使用具名、無明文金鑰的 Schema
     asr_get_ref = paths["/api/v1/settings/asr"]["get"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
     asr_put = paths["/api/v1/settings/asr"]["put"]
     asr_put_req_ref = asr_put["requestBody"]["content"]["application/json"]["schema"].get("$ref")
+    asr_models_ref = paths["/api/v1/settings/asr/models"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
     asr_test_ref = paths["/api/v1/settings/asr/test"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
+    llm_models_ref = paths["/api/v1/settings/llm/models"]["post"]["responses"]["200"]["content"]["application/json"]["schema"].get("$ref")
     assert asr_get_ref == "#/components/schemas/SettingsAsrResponse"
     assert asr_put_req_ref == "#/components/schemas/PutSettingsAsrRequest"
+    assert asr_models_ref == "#/components/schemas/ListAsrModelsResponse"
     assert asr_test_ref == "#/components/schemas/TestAsrConnectionResponse"
+    assert llm_models_ref == "#/components/schemas/ListLlmModelsResponse"
     assert {
         "SettingsAsrResponse", "PutSettingsAsrRequest", "AsrProviderOut",
-        "PutAsrProviderIn", "TestAsrConnectionRequest", "TestAsrConnectionResponse",
+        "PutAsrProviderIn", "ListAsrModelsRequest", "ListAsrModelsResponse",
+        "TestAsrConnectionRequest", "TestAsrConnectionResponse",
+        "ListLlmModelsRequest", "ListLlmModelsResponse",
         "BuiltinAsrEngineOut", "AsrPresetOut",
     }.issubset(schemas.keys())
     assert "api_key" not in schemas["AsrProviderOut"]["properties"]
@@ -303,7 +311,7 @@ def test_openapi_contract_matches_live_app_and_format(isolated_app) -> None:
 
 
 def test_openapi_contract_contains_all_expected_endpoints(isolated_app) -> None:
-    """OpenAPI 規格必須完整涵蓋 59 個 /api/v1 端點與 /health。"""
+    """OpenAPI 規格必須完整涵蓋 61 個 /api/v1 端點與 /health。"""
     live = isolated_app.openapi()
     actual_endpoints: set[tuple[str, str]] = {
         (method.upper(), path)
@@ -362,10 +370,12 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
     # Ticket 28：LLM 設定 API
     ("GET", "/api/v1/settings/llm", "/api/v1/settings/llm", {}),
     ("PUT", "/api/v1/settings/llm", "/api/v1/settings/llm", {"json": {"providers": []}}),
-    ("POST", "/api/v1/settings/llm/test", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1"}}),
+    ("POST", "/api/v1/settings/llm/models", "/api/v1/settings/llm/models", {"json": {"base_url": "http://localhost:1234/v1"}}),
+    ("POST", "/api/v1/settings/llm/test", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1", "model": "default"}}),
     # Ticket 71：ASR 設定 API
     ("GET", "/api/v1/settings/asr", "/api/v1/settings/asr", {}),
     ("PUT", "/api/v1/settings/asr", "/api/v1/settings/asr", {"json": {"providers": []}}),
+    ("POST", "/api/v1/settings/asr/models", "/api/v1/settings/asr/models", {"json": {"name": "test"}}),
     ("POST", "/api/v1/settings/asr/test", "/api/v1/settings/asr/test", {"json": {"name": "test"}}),
     # Ticket 39：pipeline 設定 API
     ("GET", "/api/v1/settings/pipeline", "/api/v1/settings/pipeline", {}),
@@ -397,7 +407,7 @@ _API_V1_AUTH_CASES: list[tuple[str, str, str, dict]] = [
 
 
 def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
-    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 59 個 /api/v1/... 端點。"""
+    """認證回歸測試清單必須覆蓋 OpenAPI 中全部 61 個 /api/v1/... 端點。"""
     openapi_v1 = {
         (method.upper(), path)
         for path, methods in isolated_app.openapi()["paths"].items()
@@ -407,7 +417,7 @@ def test_auth_regression_cases_cover_all_api_v1_endpoints(isolated_app) -> None:
     }
     tested_v1 = {(method, template) for method, template, _, _ in _API_V1_AUTH_CASES}
     assert tested_v1 == openapi_v1
-    assert len(tested_v1) == 59
+    assert len(tested_v1) == 61
 
 
 @pytest.mark.parametrize(

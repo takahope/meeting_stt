@@ -2730,6 +2730,312 @@
         "title": "LearnSkippedChangeOut",
         "type": "object"
       },
+      "ListAsrModelsRequest": {
+        "description": "POST /api/v1/settings/asr/models 請求模型（name 與 model 皆可留空）。",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Env"
+          },
+          "auth_mode": {
+            "default": "ai-studio",
+            "enum": [
+              "ai-studio",
+              "vertex-ai"
+            ],
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "kind": {
+            "default": "openai-audio-compat",
+            "enum": [
+              "gemini-transcribe",
+              "openai-audio-compat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "max_upload_mb": {
+            "default": 24.0,
+            "title": "Max Upload Mb",
+            "type": "number"
+          },
+          "mode": {
+            "default": "verbatim",
+            "enum": [
+              "verbatim",
+              "smart"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "supports_word_timestamps": {
+            "default": true,
+            "title": "Supports Word Timestamps",
+            "type": "boolean"
+          },
+          "timeout_sec": {
+            "default": 120.0,
+            "title": "Timeout Sec",
+            "type": "number"
+          },
+          "whole_audio": {
+            "default": true,
+            "title": "Whole Audio",
+            "type": "boolean"
+          }
+        },
+        "title": "ListAsrModelsRequest",
+        "type": "object"
+      },
+      "ListAsrModelsResponse": {
+        "description": "ASR 可用模型清單查詢結果。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locality"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "recommended_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recommended Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ListAsrModelsResponse",
+        "type": "object"
+      },
+      "ListLlmModelsRequest": {
+        "description": "POST /api/v1/settings/llm/models 請求模型。",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿 API 金鑰；省略沿用已存金鑰，空字串表示不使用已存金鑰",
+            "title": "Api Key"
+          },
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿 API 金鑰環境變數名稱",
+            "title": "Api Key Env"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿 base_url",
+            "title": "Base Url"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿連線位置覆寫",
+            "title": "Locality"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已存的設定檔名稱（用於沿用已存設定或金鑰）",
+            "title": "Name"
+          }
+        },
+        "title": "ListLlmModelsRequest",
+        "type": "object"
+      },
+      "ListLlmModelsResponse": {
+        "description": "POST /api/v1/settings/llm/models 回應模型。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "locality": {
+            "default": "local",
+            "title": "Locality",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ListLlmModelsResponse",
+        "type": "object"
+      },
       "LlmActionResponse": {
         "description": "llm stop / warmup 動作回應模型。",
         "properties": {
@@ -5122,8 +5428,20 @@
                 "type": "null"
               }
             ],
-            "description": "草稿 API 金鑰",
+            "description": "草稿 API 金鑰；空字串表示不使用已存金鑰",
             "title": "Api Key"
+          },
+          "api_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿 API 金鑰環境變數名稱",
+            "title": "Api Key Env"
           },
           "base_url": {
             "anyOf": [
@@ -5136,6 +5454,22 @@
             ],
             "description": "草稿 base_url",
             "title": "Base Url"
+          },
+          "locality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local",
+                  "cloud"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "草稿連線位置覆寫",
+            "title": "Locality"
           },
           "model": {
             "anyOf": [
@@ -5200,6 +5534,17 @@
             "default": "local",
             "title": "Locality",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "models": {
             "items": {
@@ -8106,9 +8451,53 @@
         "summary": "Put Settings Asr"
       }
     },
+    "/api/v1/settings/asr/models": {
+      "post": {
+        "description": "查詢已存或草稿 ASR 端點的可用模型清單，不儲存設定且不上傳任何音訊。",
+        "operationId": "list_settings_asr_models_api_v1_settings_asr_models_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListAsrModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAsrModelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Settings Asr Models"
+      }
+    },
     "/api/v1/settings/asr/test": {
       "post": {
-        "description": "測試已存或草稿 ASR 設定；測試替身邊界之外不儲存、不轉錄任何音訊。",
+        "description": "測試已存或草稿 ASR 指定模型；測試替身邊界之外不儲存、不上傳會議音訊。",
         "operationId": "test_settings_asr_api_v1_settings_asr_test_post",
         "requestBody": {
           "content": {
@@ -8216,9 +8605,53 @@
         "summary": "Put Settings Llm"
       }
     },
+    "/api/v1/settings/llm/models": {
+      "post": {
+        "description": "查詢 LLM OpenAI 相容端點的可用模型清單（GET /models），不執行推論。",
+        "operationId": "list_llm_models_api_v1_settings_llm_models_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListLlmModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListLlmModelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Llm Models"
+      }
+    },
     "/api/v1/settings/llm/test": {
       "post": {
-        "description": "測試 LLM 連線：呼叫 GET /models 再做一次極短的 chat completion，回傳 ok/models/latency/error。",
+        "description": "測試指定 LLM 模型連線：直接執行極短 chat completion（不再相依 GET /models）。",
         "operationId": "test_llm_connection_api_v1_settings_llm_test_post",
         "requestBody": {
           "content": {

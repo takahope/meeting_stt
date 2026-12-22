@@ -24,7 +24,12 @@
 - ``POST   /api/v1/glossary/revoke``                      依條件批次撤銷誤聽別名
 - ``GET    /api/v1/settings/llm``                         讀取 LLM 設定（Ticket 28）
 - ``PUT    /api/v1/settings/llm``                         寫入 LLM 設定（Ticket 28）
-- ``POST   /api/v1/settings/llm/test``                    測試 LLM 連線（Ticket 28）
+- ``POST   /api/v1/settings/llm/models``                  載入 LLM 可用模型清單
+- ``POST   /api/v1/settings/llm/test``                    測試 LLM 模型連線（Ticket 28）
+- ``GET    /api/v1/settings/asr``                         讀取 ASR 設定（Ticket 71）
+- ``PUT    /api/v1/settings/asr``                         寫入 ASR 設定（Ticket 71）
+- ``POST   /api/v1/settings/asr/models``                  載入 ASR 可用模型清單
+- ``POST   /api/v1/settings/asr/test``                    測試 ASR 模型連線（Ticket 71）
 - ``GET    /api/v1/settings/pipeline``                    讀取流程設定（Ticket 39）
 - ``PUT    /api/v1/settings/pipeline``                    寫入流程設定（Ticket 39）
 
@@ -137,6 +142,7 @@ def create_app(
     transcribe_fn: Callable[..., Path] | None = None,
     mac_env_check_fn: Callable[..., "tuple[bool, list[str]]"] | None = None,
     asr_test_fn: Callable[..., Any] | None = None,
+    asr_list_models_fn: Callable[..., Any] | None = None,
     ffprobe_fn: "Callable[[Path], float | None] | None" = None,
     status_clock: "Callable[[], float] | None" = None,
     voiceprints_db_url: str | None = None,
@@ -164,6 +170,10 @@ def create_app(
                            ``None`` 時呼叫真正的 ``pipeline.transcription.run_transcription``。
         mac_env_check_fn:  選填 macOS 環境檢查函式，回傳 ``(ok, missing_packages)``；
                            ``None`` 時使用內建 ``importlib.util.find_spec`` 檢查。
+        asr_test_fn:       選填 ASR 模型測試函式，接受 ``AsrProviderProfile``；
+                           ``None`` 時呼叫 ``pipeline.engines.cloud.test_asr_connection``。
+        asr_list_models_fn: 選填 ASR 可用模型查詢函式，接受 ``AsrProviderProfile``；
+                           ``None`` 時呼叫 ``pipeline.engines.cloud.list_asr_models``。
         ffprobe_fn:        選填 ffprobe 探測函式，接受音訊 Path，回傳秒數（float）或 None；
                            ``None`` 時使用真正的 ffprobe subprocess。
 
@@ -5066,19 +5076,40 @@ def create_app(
         summary_llm: str | None = None
         providers: list[PutProviderIn] = Field(default_factory=list)
 
+    class ListLlmModelsRequest(BaseModel):
+        """POST /api/v1/settings/llm/models 請求模型。"""
+
+        name: str | None = Field(None, description="已存的設定檔名稱（用於沿用已存設定或金鑰）")
+        base_url: str | None = Field(None, description="草稿 base_url")
+        api_key: str | None = Field(None, description="草稿 API 金鑰；省略沿用已存金鑰，空字串表示不使用已存金鑰")
+        api_key_env: str | None = Field(None, description="草稿 API 金鑰環境變數名稱")
+        locality: Literal["local", "cloud"] | None = Field(None, description="草稿連線位置覆寫")
+
+    class ListLlmModelsResponse(BaseModel):
+        """POST /api/v1/settings/llm/models 回應模型。"""
+
+        ok: bool
+        models: list[str] = Field(default_factory=list)
+        latency_ms: float = 0.0
+        locality: str = "local"
+        error: str | None = None
+
     class TestConnectionRequest(BaseModel):
         """POST /api/v1/settings/llm/test 請求模型。"""
 
         name: str | None = Field(None, description="已存的設定檔名稱")
         base_url: str | None = Field(None, description="草稿 base_url")
         model: str | None = Field(None, description="草稿模型名稱")
-        api_key: str | None = Field(None, description="草稿 API 金鑰")
+        api_key: str | None = Field(None, description="草稿 API 金鑰；空字串表示不使用已存金鑰")
+        api_key_env: str | None = Field(None, description="草稿 API 金鑰環境變數名稱")
+        locality: Literal["local", "cloud"] | None = Field(None, description="草稿連線位置覆寫")
         reasoning_effort: str | None = Field(None, description="草稿測試用思考模式強度（選填）")
 
     class TestConnectionResponse(BaseModel):
         """POST /api/v1/settings/llm/test 回應模型。"""
 
         ok: bool
+        model: str | None = None
         models: list[str] = Field(default_factory=list)
         latency_ms: float = 0.0
         locality: str = "local"
@@ -5107,7 +5138,7 @@ def create_app(
         supports_word_timestamps: bool = True
         whole_audio: bool = True
 
-    class AsrProviderEditableFields:
+    class AsrProviderEditableFields(BaseModel):
         """API 輸入與輸出共用的可編輯 ASR Provider 欄位型別。"""
 
         name: str
@@ -5125,7 +5156,7 @@ def create_app(
         max_upload_mb: float = 24.0
         timeout_sec: float = 120.0
 
-    class AsrProviderOut(AsrProviderEditableFields, BaseModel):
+    class AsrProviderOut(AsrProviderEditableFields):
         """不含明文凭證的具名 ASR Provider 設定。"""
 
         effective_locality: Literal["local", "cloud"]
@@ -5149,7 +5180,7 @@ def create_app(
         presets: list[AsrPresetOut] = Field(default_factory=list)
         config_path: str | None = None
 
-    class PutAsrProviderIn(AsrProviderEditableFields, BaseModel):
+    class PutAsrProviderIn(AsrProviderEditableFields):
         """可編輯 ASR Provider；api_key 省略保留、空字串刪除。"""
 
         api_key: str | None = None
@@ -5166,11 +5197,25 @@ def create_app(
 
         providers: list[PutAsrProviderIn] = Field(default_factory=list)
 
+    class ListAsrModelsRequest(PutAsrProviderIn):
+        """POST /api/v1/settings/asr/models 請求模型（name 與 model 皆可留空）。"""
+
+        name: str = ""
+
+    class ListAsrModelsResponse(BaseModel):
+        """ASR 可用模型清單查詢結果。"""
+
+        ok: bool
+        models: list[str] = Field(default_factory=list)
+        recommended_models: list[str] = Field(default_factory=list)
+        latency_ms: float = 0.0
+        locality: Literal["local", "cloud"] | None = None
+        error: str | None = None
+
     class TestAsrConnectionRequest(PutAsrProviderIn):
         """已存設定設定檔（僅 name）或完整 ASR 草稿的測試請求。"""
 
         name: str
-        model: str = ""
 
     class TestAsrConnectionResponse(BaseModel):
         """ASR 模型與憑證探測結果。"""
@@ -5832,38 +5877,157 @@ def create_app(
         _sys_status_cache[0] = None
         return _build_asr_settings_response()
 
+    def _redact_probe_secret(text: str, api_key: str | None) -> str:
+        """避免探測錯誤訊息洩漏 API 金鑰。"""
+        if not api_key:
+            return text
+        return text.replace(api_key, "***")
+
+    def _resolve_asr_probe_profile(
+        body: PutAsrProviderIn,
+        *,
+        require_model: bool,
+    ) -> tuple[Any | None, str | None]:
+        """解析已存或草稿 ASR 探測設定，修正明確清空金鑰（api_key=''）不回退舊金鑰。"""
+        from dataclasses import replace  # noqa: PLC0415
+        from pipeline.config import _PROVIDER_NAME_RE, _parse_asr_providers  # noqa: PLC0415
+
+        cfg = _resolve_config()
+        saved = getattr(cfg, "asr_providers", {}).get(body.name) if body.name else None
+        is_saved_only = saved is not None and bool(body.name) and body.model_fields_set <= {"name"}
+        if is_saved_only:
+            profile = replace(saved)
+        elif body.name and saved is None and body.model_fields_set <= {"name"}:
+            return None, f"找不到 ASR 設定檔：{body.name!r}"
+        else:
+            values = _asr_profile_values(body)
+            # 若允許無模型查詢清單，但草稿帶了已存名稱且未送完整欄位，則以已存設定為基準套用覆寫
+            if saved is not None:
+                base_values = {
+                    "kind": saved.kind,
+                    "model": saved.model,
+                    "auth_mode": saved.auth_mode,
+                    "project": saved.project,
+                    "location": saved.location,
+                    "mode": saved.mode,
+                    "base_url": saved.base_url or None,
+                    "api_key_env": saved.api_key_env,
+                    "locality": saved.locality,
+                    "supports_word_timestamps": saved.supports_word_timestamps,
+                    "whole_audio": saved.whole_audio,
+                    "max_upload_mb": saved.max_upload_mb,
+                    "timeout_sec": saved.timeout_sec,
+                }
+                for key in body.model_fields_set - {"name", "api_key"}:
+                    if key in values:
+                        base_values[key] = values[key]
+                    else:
+                        base_values.pop(key, None)
+                values = {k: v for k, v in base_values.items() if v is not None}
+            raw_model = str(values.get("model") or "")
+            if require_model and not raw_model.strip():
+                return None, "請先輸入或載入並選擇要測試的模型名稱"
+            placeholder_model_used = False
+            if not require_model and not raw_model.strip():
+                values["model"] = "_probe"
+                placeholder_model_used = True
+            probe_name = body.name if _PROVIDER_NAME_RE.match(body.name) else "draft"
+            try:
+                profile = _parse_asr_providers(
+                    {"asr_providers": {probe_name: values}},
+                    _effective_config_write_path(),
+                )[probe_name]
+            except ValueError as exc:
+                return None, str(exc)
+            if placeholder_model_used:
+                profile = replace(profile, model="")
+            if saved is not None:
+                profile = replace(profile, name=body.name)
+
+        explicit_key = "api_key" in body.model_fields_set and body.api_key is not None
+        if explicit_key:
+            if body.api_key != "":
+                profile = replace(profile, api_key=body.api_key)
+            else:
+                env_key = os.environ.get(profile.api_key_env) or None if profile.api_key_env else None
+                profile = replace(profile, api_key=env_key)
+        elif profile.api_key is None:
+            env_key = os.environ.get(profile.api_key_env) or None if profile.api_key_env else None
+            if env_key:
+                profile = replace(profile, api_key=env_key)
+            elif saved is not None:
+                from pipeline.llm.secrets import read_asr_api_key  # noqa: PLC0415
+
+                profile = replace(profile, api_key=read_asr_api_key(body.name, secrets_path=secrets_path))
+
+        if require_model and not profile.model.strip():
+            return None, "請先輸入或載入並選擇要測試的模型名稱"
+        return profile, None
+
+    @app.post("/api/v1/settings/asr/models", response_model=ListAsrModelsResponse)
+    def list_settings_asr_models(
+        body: ListAsrModelsRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> ListAsrModelsResponse:
+        """查詢已存或草稿 ASR 端點的可用模型清單，不儲存設定且不上傳任何音訊。"""
+        profile, err = _resolve_asr_probe_profile(body, require_model=False)
+        if err is not None or profile is None:
+            return ListAsrModelsResponse(ok=False, error=err or "無法解析 ASR 設定")
+
+        lister = asr_list_models_fn
+        if lister is None:
+            from pipeline.engines.cloud import list_asr_models  # noqa: PLC0415
+
+            lister = list_asr_models
+
+        started = time.monotonic()
+        try:
+            raw_result = lister(profile)
+            if isinstance(raw_result, list):
+                models_list = [str(item) for item in raw_result if isinstance(item, str) and item.strip()]
+                recommended_list: list[str] = []
+            elif isinstance(raw_result, dict):
+                models_list = [
+                    str(item) for item in (raw_result.get("models") or [])
+                    if isinstance(item, str) and item.strip()
+                ]
+                recommended_list = [
+                    str(item) for item in (raw_result.get("recommended_models") or [])
+                    if isinstance(item, str) and item.strip()
+                ]
+            else:
+                models_list = []
+                recommended_list = []
+            return ListAsrModelsResponse(
+                ok=True,
+                models=models_list,
+                recommended_models=recommended_list,
+                latency_ms=(time.monotonic() - started) * 1000,
+                locality=profile.effective_locality,
+            )
+        except Exception as exc:
+            detail = _redact_probe_secret(str(exc) or type(exc).__name__, profile.api_key)
+            return ListAsrModelsResponse(
+                ok=False,
+                latency_ms=(time.monotonic() - started) * 1000,
+                locality=profile.effective_locality,
+                error=detail,
+            )
+
     @app.post("/api/v1/settings/asr/test", response_model=TestAsrConnectionResponse)
     def test_settings_asr(
         body: TestAsrConnectionRequest,
         _auth: None = Depends(_check_auth),
     ) -> TestAsrConnectionResponse:
-        """測試已存或草稿 ASR 設定；測試替身邊界之外不儲存、不轉錄任何音訊。"""
-        from dataclasses import replace  # noqa: PLC0415
-        from pipeline.config import _parse_asr_providers  # noqa: PLC0415
-
-        cfg = _resolve_config()
-        saved = getattr(cfg, "asr_providers", {}).get(body.name)
-        is_saved_only = saved is not None and body.model_fields_set <= {"name"}
-        if saved is not None and is_saved_only:
-            profile = replace(saved)
-        elif saved is None and body.model_fields_set <= {"name"}:
-            return TestAsrConnectionResponse(ok=False, message="測試失敗", error=f"找不到 ASR 設定檔：{body.name!r}")
-        else:
-            try:
-                profile = _parse_asr_providers(
-                    {"asr_providers": {body.name: _asr_profile_values(body)}},
-                    _effective_config_write_path(),
-                )[body.name]
-            except ValueError as exc:
-                return TestAsrConnectionResponse(ok=False, message="測試失敗", error=str(exc))
-        if body.api_key:
-            profile = replace(profile, api_key=body.api_key)
-        elif profile.api_key is None:
-            profile = replace(profile, api_key=_asr_api_key(profile.name, profile))
+        """測試已存或草稿 ASR 指定模型；測試替身邊界之外不儲存、不上傳會議音訊。"""
+        profile, err = _resolve_asr_probe_profile(body, require_model=True)
+        if err is not None or profile is None:
+            return TestAsrConnectionResponse(ok=False, message="測試失敗", error=err or "無法解析 ASR 設定")
 
         probe = asr_test_fn
         if probe is None:
             from pipeline.engines.cloud import test_asr_connection  # noqa: PLC0415
+
             probe = test_asr_connection
         started = time.monotonic()
         try:
@@ -5874,18 +6038,16 @@ def create_app(
             return TestAsrConnectionResponse(
                 ok=True,
                 latency_ms=(time.monotonic() - started) * 1000,
-                message=str(result.get("message") or "ASR 連線與憑證驗證成功"),
+                message=str(result.get("message") or f"模型 {profile.model} 驗證成功"),
                 summary=str(result["summary"]) if result.get("summary") is not None else profile.model,
                 locality=profile.effective_locality,
             )
         except Exception as exc:
-            detail = str(exc) or type(exc).__name__
-            if profile.api_key:
-                detail = detail.replace(profile.api_key, "***")
+            detail = _redact_probe_secret(str(exc) or type(exc).__name__, profile.api_key)
             return TestAsrConnectionResponse(
                 ok=False,
                 latency_ms=(time.monotonic() - started) * 1000,
-                message="ASR 連線測試失敗",
+                message="ASR 模型測試失敗",
                 locality=profile.effective_locality,
                 error=detail,
             )
@@ -7124,6 +7286,168 @@ def create_app(
             list(getattr(prof, "extra_args", []) or []),
         )
 
+    def _resolve_llm_probe_params(
+        body: Any,
+        *,
+        include_model: bool,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """解析已存或草稿 LLM 探測參數（支援以 name 沿用金鑰並覆寫草稿欄位；api_key='' 絕不回退舊金鑰）。"""
+        from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
+
+        prof: Any = None
+        if body.name is not None:
+            cfg = _resolve_config()
+            profiles = getattr(cfg, "providers", {})
+            prof = profiles.get(body.name)
+            if prof is None:
+                return None, f"找不到 LLM 設定檔：{body.name!r}"
+            if getattr(prof, "kind", "openai-compat") == "llama-server":
+                return {"kind": "llama-server", "prof": prof}, None
+
+        fields_set = body.model_fields_set
+        if "base_url" in fields_set and body.base_url is not None:
+            test_base_url = body.base_url.strip().rstrip("/")
+        elif prof is not None:
+            test_base_url = (prof.base_url or "").strip().rstrip("/")
+        else:
+            return None, "需提供 name（已存設定檔）或 base_url（草稿）"
+
+        if not test_base_url:
+            return None, "請先輸入 Base URL"
+
+        test_model: str | None = None
+        if include_model:
+            if "model" in fields_set:
+                raw_model = body.model
+            elif prof is not None:
+                raw_model = prof.model
+            else:
+                raw_model = None
+            test_model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+
+        if "api_key_env" in fields_set:
+            effective_api_key_env = (body.api_key_env or "").strip() or None
+        elif prof is not None:
+            effective_api_key_env = prof.api_key_env or None
+        else:
+            effective_api_key_env = None
+
+        if "locality" in fields_set:
+            effective_locality_override = body.locality
+        elif prof is not None:
+            effective_locality_override = prof.locality
+        else:
+            effective_locality_override = None
+
+        explicit_key = "api_key" in fields_set and body.api_key is not None
+        test_api_key: str | None = None
+        if explicit_key:
+            if body.api_key != "":
+                test_api_key = body.api_key
+            elif effective_api_key_env:
+                test_api_key = os.environ.get(effective_api_key_env) or None
+        else:
+            if effective_api_key_env:
+                test_api_key = os.environ.get(effective_api_key_env) or None
+            if not test_api_key and prof is not None:
+                from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
+
+                test_api_key = read_api_key(body.name, secrets_path=secrets_path)
+
+        locality = effective_locality_override or ("local" if _is_local_host(test_base_url) else "cloud")
+        saved_reasoning_effort = (
+            (prof.correction_reasoning_effort or prof.summary_reasoning_effort)
+            if prof is not None
+            else None
+        )
+        return {
+            "kind": "openai-compat",
+            "base_url": test_base_url,
+            "model": test_model,
+            "api_key": test_api_key,
+            "locality": locality,
+            "saved_reasoning_effort": saved_reasoning_effort,
+        }, None
+
+    # ── POST /api/v1/settings/llm/models ─────────────────────────────────────
+
+    @app.post(
+        "/api/v1/settings/llm/models",
+        response_model=ListLlmModelsResponse,
+    )
+    def list_llm_models(
+        body: ListLlmModelsRequest,
+        _auth: None = Depends(_check_auth),
+    ) -> ListLlmModelsResponse:
+        """查詢 LLM OpenAI 相容端點的可用模型清單（GET /models），不執行推論。"""
+        import urllib.error  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+
+        params, err = _resolve_llm_probe_params(body, include_model=False)
+        if err is not None or params is None:
+            return ListLlmModelsResponse(ok=False, error=err or "無法解析 LLM 設定")
+        if params["kind"] == "llama-server":
+            return ListLlmModelsResponse(
+                ok=False,
+                locality="local",
+                error="llama-server 為本機 GGUF 模型，不支援載入遠端模型清單",
+            )
+
+        test_base_url: str = params["base_url"]
+        test_api_key: str | None = params["api_key"]
+        locality: str = params["locality"]
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if test_api_key:
+            headers["Authorization"] = f"Bearer {test_api_key}"
+
+        models_url = test_base_url.rstrip("/") + "/models"
+        t0 = time.monotonic()
+        try:
+            req = urllib.request.Request(models_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read()
+            models_data = json.loads(raw)
+            raw_items = models_data.get("data", []) if isinstance(models_data, dict) else []
+            seen: set[str] = set()
+            models_list: list[str] = []
+            if isinstance(raw_items, list):
+                for m in raw_items:
+                    if isinstance(m, dict) and isinstance(m.get("id"), str):
+                        mid = m["id"].strip()
+                        if mid and mid not in seen:
+                            seen.add(mid)
+                            models_list.append(mid)
+        except urllib.error.HTTPError as exc:
+            latency_ms = (time.monotonic() - t0) * 1000
+            hint = "（端點可能未提供模型清單，仍可手動輸入模型名稱）" if exc.code in (404, 405) else ""
+            detail = _redact_probe_secret(f"無法取得模型列表（HTTP {exc.code}）{hint}：{exc.reason}", test_api_key)
+            return ListLlmModelsResponse(
+                ok=False,
+                models=[],
+                latency_ms=latency_ms,
+                locality=locality,
+                error=detail,
+            )
+        except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
+            latency_ms = (time.monotonic() - t0) * 1000
+            detail = _redact_probe_secret(f"無法取得模型列表：{exc}", test_api_key)
+            return ListLlmModelsResponse(
+                ok=False,
+                models=[],
+                latency_ms=latency_ms,
+                locality=locality,
+                error=detail,
+            )
+
+        latency_ms = (time.monotonic() - t0) * 1000
+        return ListLlmModelsResponse(
+            ok=True,
+            models=models_list,
+            latency_ms=latency_ms,
+            locality=locality,
+            error=None,
+        )
+
     # ── POST /api/v1/settings/llm/test ───────────────────────────────────────
 
     @app.post(
@@ -7134,13 +7458,11 @@ def create_app(
         body: TestConnectionRequest,
         _auth: None = Depends(_check_auth),
     ) -> TestConnectionResponse:
-        """測試 LLM 連線：呼叫 GET /models 再做一次極短的 chat completion，回傳 ok/models/latency/error。"""
-        import time  # noqa: PLC0415
+        """測試指定 LLM 模型連線：直接執行極短 chat completion（不再相依 GET /models）。"""
         import urllib.error  # noqa: PLC0415
         import urllib.request  # noqa: PLC0415
 
         from pipeline.config import validate_reasoning_effort  # noqa: PLC0415
-        from pipeline.llm.providers.openai_compat import _is_local_host  # noqa: PLC0415
 
         try:
             draft_reasoning_effort = (
@@ -7151,106 +7473,67 @@ def create_app(
         except ValueError as exc:
             return TestConnectionResponse(ok=False, error=str(exc))
 
-        saved_reasoning_effort: str | None = None
+        params, err = _resolve_llm_probe_params(body, include_model=True)
+        if err is not None or params is None:
+            return TestConnectionResponse(ok=False, error=err or "無法解析 LLM 設定")
 
-        # 決定 base_url、model、api_key
-        if body.name is not None:
-            # 已存的設定檔
-            cfg = _resolve_config()
-            profiles = getattr(cfg, "providers", {})
-            prof = profiles.get(body.name)
-            if prof is None:
+        # llama-server 設定檔：需要常駐管理員
+        if params["kind"] == "llama-server":
+            prof = params["prof"]
+            if llama_manager is None:
                 return TestConnectionResponse(
                     ok=False,
-                    error=f"找不到 LLM 設定檔：{body.name!r}",
+                    error="llama-server 設定檔測試模型僅在 meeting serve 模式下支援",
                 )
-            # llama-server 設定檔：需要常駐管理員
-            if getattr(prof, "kind", "openai-compat") == "llama-server":
-                if llama_manager is None:
-                    return TestConnectionResponse(
-                        ok=False,
-                        error="llama-server 設定檔測試連線僅在 meeting serve 模式下支援",
-                    )
-                # 啟動或重用常駐伺服器
-                from pipeline.llm.base import ProviderError as _ProviderError  # noqa: PLC0415
-                t0 = time.monotonic()
-                try:
-                    server_args = _server_args_for_profile(prof)
-                    inst = llama_manager._get_or_create_instance(
-                        prof.model_path,
-                        idle_timeout_min=prof.idle_timeout_min,
-                        extra_args=server_args,
-                    )
-                    inst.ensure_ready()
-                    with inst._lock:
-                        srv_port = inst._port
-                except _ProviderError as exc:
-                    latency_ms = (time.monotonic() - t0) * 1000
-                    return TestConnectionResponse(
-                        ok=False,
-                        latency_ms=latency_ms,
-                        locality="local",
-                        error=str(exc),
-                    )
+            from pipeline.llm.base import ProviderError as _ProviderError  # noqa: PLC0415
+
+            t0 = time.monotonic()
+            try:
+                server_args = _server_args_for_profile(prof)
+                inst = llama_manager._get_or_create_instance(
+                    prof.model_path,
+                    idle_timeout_min=prof.idle_timeout_min,
+                    extra_args=server_args,
+                )
+                inst.ensure_ready()
+                with inst._lock:
+                    _srv_port = inst._port
+            except _ProviderError as exc:
                 latency_ms = (time.monotonic() - t0) * 1000
                 return TestConnectionResponse(
-                    ok=True,
-                    models=[],
+                    ok=False,
+                    model=prof.model,
                     latency_ms=latency_ms,
                     locality="local",
-                    error=None,
+                    error=str(exc),
                 )
-            test_base_url = prof.base_url or ""
-            test_model = prof.model if prof.model != "default" else None
-            test_api_key: str | None = None
-            if prof.api_key_env:
-                test_api_key = os.environ.get(prof.api_key_env) or None
-            if not test_api_key:
-                from pipeline.llm.secrets import read_api_key  # noqa: PLC0415
-                test_api_key = read_api_key(body.name, secrets_path=secrets_path)
-            saved_reasoning_effort = prof.correction_reasoning_effort or prof.summary_reasoning_effort
-        elif body.base_url is not None:
-            test_base_url = body.base_url.rstrip("/")
-            test_model = body.model or None
-            test_api_key = body.api_key or None
-        else:
+            latency_ms = (time.monotonic() - t0) * 1000
             return TestConnectionResponse(
-                ok=False,
-                error="需提供 name（已存設定檔）或 base_url（草稿）",
+                ok=True,
+                model=prof.model,
+                models=[],
+                latency_ms=latency_ms,
+                locality="local",
+                error=None,
             )
 
-        locality = "local" if _is_local_host(test_base_url) else "cloud"
-        headers: dict[str, str] = {"Accept": "application/json"}
+        test_base_url: str = params["base_url"]
+        use_model: str | None = params["model"]
+        test_api_key: str | None = params["api_key"]
+        locality: str = params["locality"]
+        saved_reasoning_effort: str | None = params["saved_reasoning_effort"]
+
+        if not use_model:
+            return TestConnectionResponse(
+                ok=False,
+                locality=locality,
+                error="請先輸入或載入並選擇要測試的模型名稱",
+            )
+
+        headers: dict[str, str] = {"Accept": "application/json", "Content-Type": "application/json"}
         if test_api_key:
             headers["Authorization"] = f"Bearer {test_api_key}"
 
-        _TIMEOUT = 15
-
-        # Step 1: GET /models
-        models_url = test_base_url.rstrip("/") + "/models"
-        t0 = time.monotonic()
-        try:
-            req = urllib.request.Request(models_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-                raw = resp.read()
-            models_data = json.loads(raw)
-            models_list: list[str] = [
-                m["id"] for m in models_data.get("data", []) if isinstance(m.get("id"), str)
-            ]
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError) as exc:
-            latency_ms = (time.monotonic() - t0) * 1000
-            return TestConnectionResponse(
-                ok=False,
-                models=[],
-                latency_ms=latency_ms,
-                locality=locality,
-                error=f"無法取得模型列表：{exc}",
-            )
-
-        # 決定使用的模型
-        use_model = test_model or (models_list[0] if models_list else "default")
-
-        # Step 2: chat completion（max_tokens 極小）
         test_reasoning_effort = (
             draft_reasoning_effort
             if body.reasoning_effort is not None
@@ -7264,28 +7547,46 @@ def create_app(
         if test_reasoning_effort is not None:
             chat_payload["reasoning_effort"] = test_reasoning_effort
         payload = json.dumps(chat_payload).encode("utf-8")
-        chat_headers = {**headers, "Content-Type": "application/json"}
         chat_url = test_base_url.rstrip("/") + "/chat/completions"
+
+        _TIMEOUT = 15
+        t0 = time.monotonic()
         try:
             chat_req = urllib.request.Request(
-                chat_url, data=payload, headers=chat_headers, method="POST"
+                chat_url, data=payload, headers=headers, method="POST"
             )
             with urllib.request.urlopen(chat_req, timeout=_TIMEOUT) as chat_resp:
                 chat_resp.read()  # 讀掉 body，不解析
-        except (urllib.error.URLError, OSError) as exc:
+        except urllib.error.HTTPError as exc:
             latency_ms = (time.monotonic() - t0) * 1000
+            detail = _redact_probe_secret(
+                f"chat completion 失敗（HTTP {exc.code}）：{exc.reason}", test_api_key
+            )
             return TestConnectionResponse(
                 ok=False,
-                models=models_list,
+                model=use_model,
+                models=[],
                 latency_ms=latency_ms,
                 locality=locality,
-                error=f"chat completion 失敗：{exc}",
+                error=detail,
+            )
+        except (urllib.error.URLError, OSError) as exc:
+            latency_ms = (time.monotonic() - t0) * 1000
+            detail = _redact_probe_secret(f"chat completion 失敗：{exc}", test_api_key)
+            return TestConnectionResponse(
+                ok=False,
+                model=use_model,
+                models=[],
+                latency_ms=latency_ms,
+                locality=locality,
+                error=detail,
             )
 
         latency_ms = (time.monotonic() - t0) * 1000
         return TestConnectionResponse(
             ok=True,
-            models=models_list,
+            model=use_model,
+            models=[],
             latency_ms=latency_ms,
             locality=locality,
             error=None,

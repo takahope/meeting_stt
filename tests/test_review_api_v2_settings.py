@@ -433,7 +433,7 @@ def _start_fake_server() -> tuple[HTTPServer, int]:
 
 
 def test_post_settings_llm_test_draft_base_url(tmp_path: Path) -> None:
-    """POST /test：草稿模式（base_url + model）→ ok=True，含 models 清單與 latency_ms。"""
+    """POST /test：草稿模式直接打 chat/completions，回傳 ok=True、model、latency_ms 且 models=[]。"""
     server, port = _start_fake_server()
     try:
         client, _, _ = _make_client(tmp_path)
@@ -444,7 +444,8 @@ def test_post_settings_llm_test_draft_base_url(tmp_path: Path) -> None:
         assert resp.status_code == 200, resp.text
         data = resp.json()
         assert data["ok"] is True
-        assert "fake-model-1" in data["models"]
+        assert data["model"] == "fake-model-1"
+        assert data["models"] == []
         assert data["latency_ms"] >= 0
         assert data["locality"] == "local"
         assert data["error"] is None
@@ -453,7 +454,7 @@ def test_post_settings_llm_test_draft_base_url(tmp_path: Path) -> None:
 
 
 def test_post_settings_llm_test_saved_profile(tmp_path: Path) -> None:
-    """POST /test：name 模式（已存的設定檔）→ ok=True。"""
+    """POST /test：name 模式（已存的設定檔）→ ok=True 且回傳受測模型。"""
     server, port = _start_fake_server()
     try:
         config_toml = f"""\
@@ -467,9 +468,107 @@ model = "fake-model-1"
         assert resp.status_code == 200, resp.text
         data = resp.json()
         assert data["ok"] is True
-        assert "fake-model-1" in data["models"]
+        assert data["model"] == "fake-model-1"
+        assert data["models"] == []
     finally:
         server.shutdown()
+
+
+def test_post_settings_llm_models_and_decoupled_test(tmp_path: Path) -> None:
+    """POST /models 獨立載入模型清單；/test 不相依 GET /models、缺 model 拒絕且修正金鑰覆寫。"""
+    captured_auth: list[str | None] = []
+    captured_models: list[str | None] = []
+    get_models_calls = 0
+
+    class _NoModelsHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            nonlocal get_models_calls
+            get_models_calls += 1
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            captured_auth.append(self.headers.get("Authorization"))
+            captured_models.append(body.get("model"))
+            payload = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+    server, port = _start_fake_server()
+    no_models_server = HTTPServer(("127.0.0.1", 0), _NoModelsHandler)
+    no_models_port = no_models_server.server_address[1]
+    t = threading.Thread(target=no_models_server.serve_forever, daemon=True)
+    t.start()
+    try:
+        config_toml = f"""\
+[providers.fake]
+kind = "openai-compat"
+base_url = "http://127.0.0.1:{port}/v1"
+model = "fake-model-1"
+
+[providers.no_models]
+kind = "openai-compat"
+base_url = "http://127.0.0.1:{no_models_port}/v1"
+model = "old-model"
+
+[providers.llama_local]
+kind = "llama-server"
+model_path = "/models/local.gguf"
+"""
+        secrets_toml = '[providers.no_models]\napi_key = "stored-llm-secret"\n'
+        client, _, _ = _make_client(tmp_path, config_toml, extra_secrets=secrets_toml)
+
+        # 1) /models 獨立查詢（已存與草稿）
+        m_saved = client.post("/api/v1/settings/llm/models", json={"name": "fake"})
+        assert m_saved.status_code == 200 and m_saved.json()["ok"] is True
+        assert m_saved.json()["models"] == ["fake-model-1", "fake-model-2"]
+
+        m_draft = client.post(
+            "/api/v1/settings/llm/models",
+            json={"base_url": f"http://127.0.0.1:{port}/v1"},
+        )
+        assert m_draft.status_code == 200 and m_draft.json()["ok"] is True
+        assert m_draft.json()["models"] == ["fake-model-1", "fake-model-2"]
+
+        # 2) llama-server 呼叫 /models 回友善錯誤
+        m_llama = client.post("/api/v1/settings/llm/models", json={"name": "llama_local"})
+        assert m_llama.status_code == 200 and m_llama.json()["ok"] is False
+        assert "llama-server" in m_llama.json()["error"]
+
+        # 3) /models 回 404 時，/test 仍可成功且完全不打 GET /models
+        t_ok = client.post(
+            "/api/v1/settings/llm/test",
+            json={"name": "no_models", "model": "new-model"},
+        )
+        assert t_ok.status_code == 200 and t_ok.json()["ok"] is True
+        assert t_ok.json()["model"] == "new-model"
+        assert get_models_calls == 0
+        assert captured_models[0] == "new-model"
+        assert captured_auth[0] == "Bearer stored-llm-secret"
+
+        # 4) 明確傳 api_key="" 時不得偷用 stored-llm-secret
+        t_clear = client.post(
+            "/api/v1/settings/llm/test",
+            json={"name": "no_models", "model": "new-model", "api_key": ""},
+        )
+        assert t_clear.status_code == 200 and t_clear.json()["ok"] is True
+        assert captured_auth[1] is None
+
+        # 5) /models 404 錯誤訊息含手動輸入提示
+        m_404 = client.post("/api/v1/settings/llm/models", json={"name": "no_models"})
+        assert m_404.status_code == 200 and m_404.json()["ok"] is False
+        assert "HTTP 404" in m_404.json()["error"]
+    finally:
+        server.shutdown()
+        no_models_server.shutdown()
+        no_models_server.server_close()
 
 
 def test_post_settings_llm_test_unreachable_server(tmp_path: Path) -> None:
@@ -496,8 +595,8 @@ def test_post_settings_llm_test_unknown_profile(tmp_path: Path) -> None:
     assert data["error"] is not None
 
 
-def test_post_settings_llm_test_first_model_used_when_no_model(tmp_path: Path) -> None:
-    """model 省略時使用 models 清單中的第一個模型執行 chat completion。"""
+def test_post_settings_llm_test_requires_model_when_omitted(tmp_path: Path) -> None:
+    """model 省略時 /test 回傳 ok=False 與明確提示，引導先載入或輸入模型名稱。"""
     server, port = _start_fake_server()
     try:
         client, _, _ = _make_client(tmp_path)
@@ -507,8 +606,8 @@ def test_post_settings_llm_test_first_model_used_when_no_model(tmp_path: Path) -
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["ok"] is True
-        assert len(data["models"]) > 0
+        assert data["ok"] is False
+        assert "模型" in data["error"]
     finally:
         server.shutdown()
 
@@ -545,7 +644,8 @@ def test_settings_endpoints_require_bearer_when_api_key_set(
     for method, path, kwargs in [
         ("GET", "/api/v1/settings/llm", {}),
         ("PUT", "/api/v1/settings/llm", {"json": {"providers": []}}),
-        ("POST", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1"}}),
+        ("POST", "/api/v1/settings/llm/models", {"json": {"base_url": "http://localhost:1234/v1"}}),
+        ("POST", "/api/v1/settings/llm/test", {"json": {"base_url": "http://localhost:1234/v1", "model": "default"}}),
     ]:
         resp = client.request(method, path, **kwargs)
         assert resp.status_code == 401, f"{method} {path} 應回傳 401，實際 {resp.status_code}"

@@ -462,3 +462,109 @@ def test_openai_audio_compat_cancels_between_segments_and_chunks(tmp_path: Path)
         )
     assert chunk_calls == 1
 
+
+def test_openai_list_models_and_silent_wav_test_connection() -> None:
+    """OpenAI 相容引擎：list_models 保留所有模型並排序 ASR；test_connection 送合成靜音 WAV 實測。"""
+    from pipeline.engines.cloud import list_asr_models, test_asr_connection
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(200, json={
+                "data": [
+                    {"id": "gpt-4o"},
+                    {"id": "whisper-1"},
+                    {"id": "my-custom-asr"},
+                    {"id": "gpt-4o-transcribe"},
+                    {"id": "whisper-1"},
+                ],
+            })
+        if request.method == "POST" and request.url.path.endswith("/audio/transcriptions"):
+            assert request.headers["authorization"] == "Bearer super-secret-key"
+            body = request.content
+            assert b'name="model"\r\n\r\nwhisper-1' in body
+            assert b'name="response_format"\r\n\r\nverbose_json' in body
+            assert b'name="timestamp_granularities[]"\r\n\r\nword' in body
+            assert b"RIFF" in body and b"WAVE" in body
+            return httpx.Response(200, json={"text": "", "words": []})
+        return httpx.Response(404, json={"error": "not found"})
+
+    profile = _profile(model="whisper-1", supports_word_timestamps=True)
+    engine = OpenAiAudioCompatEngine(profile, transport=httpx.MockTransport(handler))
+    raw_models = engine.list_models()
+    assert raw_models == ["gpt-4o", "whisper-1", "my-custom-asr", "gpt-4o-transcribe"]
+    assert engine.test_connection() == "whisper-1"
+
+    # 不支援單字時間戳時使用 json 且不帶 timestamp_granularities[]
+    no_ts_requests: list[httpx.Request] = []
+
+    def no_ts_handler(request: httpx.Request) -> httpx.Response:
+        no_ts_requests.append(request)
+        if request.method == "POST":
+            body = request.content
+            assert b'name="response_format"\r\n\r\njson' in body
+            assert b"timestamp_granularities[]" not in body
+            return httpx.Response(200, json={"text": ""})
+        return httpx.Response(400, text="bad model")
+
+    engine_no_ts = OpenAiAudioCompatEngine(
+        _profile(model="gpt-4o-transcribe", supports_word_timestamps=False),
+        transport=httpx.MockTransport(no_ts_handler),
+    )
+    assert engine_no_ts.test_connection() == "gpt-4o-transcribe"
+    assert len(no_ts_requests) == 1
+
+    # 測試公開包裝函式 list_asr_models / test_asr_connection（排序推薦與不隱藏自訂模型）
+    with patch("pipeline.engines.cloud.create_cloud_asr_engine", return_value=engine):
+        listed = list_asr_models(profile)
+    assert listed["recommended_models"] == ["whisper-1", "my-custom-asr", "gpt-4o-transcribe"]
+    assert listed["models"] == ["whisper-1", "my-custom-asr", "gpt-4o-transcribe", "gpt-4o"]
+
+    with patch("pipeline.engines.cloud.create_cloud_asr_engine", return_value=engine):
+        tested = test_asr_connection(profile)
+    assert tested == {"message": "模型 whisper-1 驗證成功", "summary": "whisper-1"}
+
+    # HTTP 錯誤明確拋出 RuntimeError
+    err_engine = OpenAiAudioCompatEngine(
+        _profile(model="gpt-4o"),
+        transport=httpx.MockTransport(lambda _req: httpx.Response(400, text="not an audio model")),
+    )
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        err_engine.test_connection()
+
+
+def test_gemini_list_models_normalizes_prefixes_and_test_connection_uses_models_get() -> None:
+    """Gemini list_models 剝除 AI Studio/Vertex 前綴；test_connection 以 models.get 驗證指定模型。"""
+    from pipeline.engines.cloud import list_asr_models
+
+    models_api = MagicMock()
+    models_api.list.return_value = [
+        SimpleNamespace(name="models/text-embedding-004"),
+        SimpleNamespace(name="models/gemini-2.5-flash"),
+        SimpleNamespace(name="publishers/google/models/gemini-transcribe-1"),
+        SimpleNamespace(name="models/gemini-transcribe-1"),
+        SimpleNamespace(name="publishers/anthropic/models/claude-4"),
+    ]
+    models_api.get.return_value = SimpleNamespace(name="publishers/google/models/gemini-transcribe-1")
+
+    client = SimpleNamespace(models=models_api)
+    profile = _profile("gemini-transcribe", model="gemini-transcribe-1", auth_mode="vertex-ai")
+    engine = GeminiTranscribeEngine(profile, client=client)
+
+    with patch("pipeline.engines.cloud.create_cloud_asr_engine", return_value=engine):
+        listed = list_asr_models(profile)
+    assert listed["recommended_models"] == ["gemini-transcribe-1", "gemini-2.5-flash"]
+    assert listed["models"] == [
+        "gemini-transcribe-1",
+        "gemini-2.5-flash",
+        "text-embedding-004",
+        "publishers/anthropic/models/claude-4",
+    ]
+    models_api.list.assert_called_once_with(config={"page_size": 100})
+
+    summary = engine.test_connection()
+    assert summary == "gemini-transcribe-1"
+    models_api.get.assert_called_once_with(model="gemini-transcribe-1")
+

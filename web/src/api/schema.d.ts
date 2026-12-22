@@ -665,6 +665,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/asr/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List Settings Asr Models
+         * @description 查詢已存或草稿 ASR 端點的可用模型清單，不儲存設定且不上傳任何音訊。
+         */
+        post: operations["list_settings_asr_models_api_v1_settings_asr_models_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/asr/test": {
         parameters: {
             query?: never;
@@ -676,7 +696,7 @@ export interface paths {
         put?: never;
         /**
          * Test Settings Asr
-         * @description 測試已存或草稿 ASR 設定；測試替身邊界之外不儲存、不轉錄任何音訊。
+         * @description 測試已存或草稿 ASR 指定模型；測試替身邊界之外不儲存、不上傳會議音訊。
          */
         post: operations["test_settings_asr_api_v1_settings_asr_test_post"];
         delete?: never;
@@ -709,6 +729,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/llm/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List Llm Models
+         * @description 查詢 LLM OpenAI 相容端點的可用模型清單（GET /models），不執行推論。
+         */
+        post: operations["list_llm_models_api_v1_settings_llm_models_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/llm/test": {
         parameters: {
             query?: never;
@@ -720,7 +760,7 @@ export interface paths {
         put?: never;
         /**
          * Test Llm Connection
-         * @description 測試 LLM 連線：呼叫 GET /models 再做一次極短的 chat completion，回傳 ok/models/latency/error。
+         * @description 測試指定 LLM 模型連線：直接執行極短 chat completion（不再相依 GET /models）。
          */
         post: operations["test_llm_connection_api_v1_settings_llm_test_post"];
         delete?: never;
@@ -2211,6 +2251,146 @@ export interface components {
             wrong_span: string;
         };
         /**
+         * ListAsrModelsRequest
+         * @description POST /api/v1/settings/asr/models 請求模型（name 與 model 皆可留空）。
+         */
+        ListAsrModelsRequest: {
+            /** Api Key */
+            api_key?: string | null;
+            /** Api Key Env */
+            api_key_env?: string | null;
+            /**
+             * Auth Mode
+             * @default ai-studio
+             * @enum {string}
+             */
+            auth_mode: "ai-studio" | "vertex-ai";
+            /** Base Url */
+            base_url?: string | null;
+            /**
+             * Kind
+             * @default openai-audio-compat
+             * @enum {string}
+             */
+            kind: "gemini-transcribe" | "openai-audio-compat";
+            /** Locality */
+            locality?: ("local" | "cloud") | null;
+            /** Location */
+            location?: string | null;
+            /**
+             * Max Upload Mb
+             * @default 24
+             */
+            max_upload_mb: number;
+            /**
+             * Mode
+             * @default verbatim
+             * @enum {string}
+             */
+            mode: "verbatim" | "smart";
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Project */
+            project?: string | null;
+            /**
+             * Supports Word Timestamps
+             * @default true
+             */
+            supports_word_timestamps: boolean;
+            /**
+             * Timeout Sec
+             * @default 120
+             */
+            timeout_sec: number;
+            /**
+             * Whole Audio
+             * @default true
+             */
+            whole_audio: boolean;
+        };
+        /**
+         * ListAsrModelsResponse
+         * @description ASR 可用模型清單查詢結果。
+         */
+        ListAsrModelsResponse: {
+            /** Error */
+            error?: string | null;
+            /**
+             * Latency Ms
+             * @default 0
+             */
+            latency_ms: number;
+            /** Locality */
+            locality?: ("local" | "cloud") | null;
+            /** Models */
+            models?: string[];
+            /** Ok */
+            ok: boolean;
+            /** Recommended Models */
+            recommended_models?: string[];
+        };
+        /**
+         * ListLlmModelsRequest
+         * @description POST /api/v1/settings/llm/models 請求模型。
+         */
+        ListLlmModelsRequest: {
+            /**
+             * Api Key
+             * @description 草稿 API 金鑰；省略沿用已存金鑰，空字串表示不使用已存金鑰
+             */
+            api_key?: string | null;
+            /**
+             * Api Key Env
+             * @description 草稿 API 金鑰環境變數名稱
+             */
+            api_key_env?: string | null;
+            /**
+             * Base Url
+             * @description 草稿 base_url
+             */
+            base_url?: string | null;
+            /**
+             * Locality
+             * @description 草稿連線位置覆寫
+             */
+            locality?: ("local" | "cloud") | null;
+            /**
+             * Name
+             * @description 已存的設定檔名稱（用於沿用已存設定或金鑰）
+             */
+            name?: string | null;
+        };
+        /**
+         * ListLlmModelsResponse
+         * @description POST /api/v1/settings/llm/models 回應模型。
+         */
+        ListLlmModelsResponse: {
+            /** Error */
+            error?: string | null;
+            /**
+             * Latency Ms
+             * @default 0
+             */
+            latency_ms: number;
+            /**
+             * Locality
+             * @default local
+             */
+            locality: string;
+            /** Models */
+            models?: string[];
+            /** Ok */
+            ok: boolean;
+        };
+        /**
          * LlmActionResponse
          * @description llm stop / warmup 動作回應模型。
          */
@@ -3054,14 +3234,24 @@ export interface components {
         TestConnectionRequest: {
             /**
              * Api Key
-             * @description 草稿 API 金鑰
+             * @description 草稿 API 金鑰；空字串表示不使用已存金鑰
              */
             api_key?: string | null;
+            /**
+             * Api Key Env
+             * @description 草稿 API 金鑰環境變數名稱
+             */
+            api_key_env?: string | null;
             /**
              * Base Url
              * @description 草稿 base_url
              */
             base_url?: string | null;
+            /**
+             * Locality
+             * @description 草稿連線位置覆寫
+             */
+            locality?: ("local" | "cloud") | null;
             /**
              * Model
              * @description 草稿模型名稱
@@ -3095,6 +3285,8 @@ export interface components {
              * @default local
              */
             locality: string;
+            /** Model */
+            model?: string | null;
             /** Models */
             models?: string[];
             /** Ok */
@@ -4976,6 +5168,39 @@ export interface operations {
             };
         };
     };
+    list_settings_asr_models_api_v1_settings_asr_models_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListAsrModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListAsrModelsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     test_settings_asr_api_v1_settings_asr_test_post: {
         parameters: {
             query?: never;
@@ -5049,6 +5274,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsLlmResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_llm_models_api_v1_settings_llm_models_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListLlmModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListLlmModelsResponse"];
                 };
             };
             /** @description Validation Error */

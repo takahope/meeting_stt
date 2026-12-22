@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import time
@@ -19,6 +20,85 @@ from pipeline.models import WordToken
 
 if TYPE_CHECKING:
     from pipeline.cancellation import CancelToken
+
+_ASR_MODEL_KEYWORDS: tuple[str, ...] = (
+    "transcribe",
+    "whisper",
+    "asr",
+    "stt",
+    "speech",
+    "audio",
+    "sensevoice",
+    "paraformer",
+    "canary",
+    "parakeet",
+    "breeze",
+    "cohere",
+    "qwen3-asr",
+    "voxtral",
+    "chirp",
+)
+_MAX_GEMINI_LIST_MODELS = 500
+
+
+def _build_silent_wav_bytes(duration_sec: float = 0.5, sample_rate: int = 16000) -> bytes:
+    """於記憶體內產生極短全靜音 WAV（零會議內容），供 ASR 模型探測使用。"""
+    buf = io.BytesIO()
+    frame_count = max(1, int(sample_rate * duration_sec))
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(b"\x00\x00" * frame_count)
+    return buf.getvalue()
+
+
+def _normalize_gemini_model_id(raw_name: str) -> str:
+    """剝除 Gemini Developer / Vertex Google 預設前綴，保留非 Google publisher 完整路徑。"""
+    cleaned = raw_name.strip()
+    if cleaned.startswith("publishers/google/models/"):
+        return cleaned.removeprefix("publishers/google/models/")
+    if cleaned.startswith("models/"):
+        return cleaned.removeprefix("models/")
+    return cleaned
+
+
+def _dedupe_strings(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in items:
+        item = raw.strip()
+        if item and item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def _partition_asr_models(models: list[str], *, kind: str) -> tuple[list[str], list[str]]:
+    """將模型去重並依 ASR 關聯度排在前方，同時保留所有自訂／代理模型不隱藏。"""
+    unique = _dedupe_strings(models)
+    if kind == "gemini-transcribe":
+        transcribe_hits: list[str] = []
+        gemini_hits: list[str] = []
+        rest: list[str] = []
+        for model in unique:
+            lower = model.lower()
+            if "transcribe" in lower:
+                transcribe_hits.append(model)
+            elif "gemini" in lower:
+                gemini_hits.append(model)
+            else:
+                rest.append(model)
+        recommended = transcribe_hits + gemini_hits
+        return recommended + rest, recommended
+
+    recommended = [
+        model for model in unique
+        if any(keyword in model.lower() for keyword in _ASR_MODEL_KEYWORDS)
+    ]
+    recommended_set = set(recommended)
+    rest = [model for model in unique if model not in recommended_set]
+    return recommended + rest, recommended
 
 
 def project_whole_audio_words(
@@ -187,6 +267,9 @@ class _CloudAsrEngineBase:
     ) -> tuple[str, list[WordToken] | None]:
         raise NotImplementedError
 
+    def list_models(self) -> list[str]:
+        raise NotImplementedError
+
     def test_connection(self) -> str:
         raise NotImplementedError
 
@@ -301,12 +384,28 @@ class GeminiTranscribeEngine(_CloudAsrEngineBase):
             return self.transcribe(segments, prompt, language, cancel_token=cancel_token)
         return project_whole_audio_words(segments, words)
 
-    def test_connection(self) -> str:
+    def list_models(self) -> list[str]:
         self.load()
         assert self._client is not None
-        listed = self._client.models.list(config={"page_size": 1})
-        first = next(iter(listed), None)
-        return str(getattr(first, "name", None) or self.profile.model)
+        listed = self._client.models.list(config={"page_size": 100})
+        models: list[str] = []
+        for index, item in enumerate(listed):
+            if index >= _MAX_GEMINI_LIST_MODELS:
+                break
+            raw_name = getattr(item, "name", None)
+            if isinstance(raw_name, str) and raw_name.strip():
+                models.append(_normalize_gemini_model_id(raw_name))
+        return _dedupe_strings(models)
+
+    def test_connection(self) -> str:
+        model_name = self.profile.model.strip()
+        if not model_name:
+            raise ValueError("請先輸入或載入並選擇要測試的模型名稱")
+        self.load()
+        assert self._client is not None
+        model_obj = self._client.models.get(model=model_name)
+        resolved = getattr(model_obj, "name", None) or model_name
+        return _normalize_gemini_model_id(str(resolved))
 
 
 class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
@@ -470,22 +569,61 @@ class OpenAiAudioCompatEngine(_CloudAsrEngineBase):
             return self.transcribe(segments, prompt, language, cancel_token=cancel_token)
         return project_whole_audio_words(segments, words)
 
-    def test_connection(self) -> str:
+    def list_models(self) -> list[str]:
         self.load()
         assert self._client is not None
         headers = {"Authorization": f"Bearer {self.profile.api_key}"} if self.profile.api_key else {}
         response = self._client.get(
             self.profile.base_url.rstrip("/") + "/models",
             headers=headers,
+            timeout=min(self.profile.timeout_sec, 15.0),
         )
         if response.status_code >= 400:
-            raise RuntimeError(f"ASR 服務回應 HTTP {response.status_code}：{response.text[:300]}")
-        payload = response.json()
-        models = payload.get("data", []) if isinstance(payload, dict) else []
-        return str(next(
-            (item.get("id") for item in models if isinstance(item, dict) and item.get("id")),
-            self.profile.model,
-        ))
+            detail = response.text[:300]
+            hint = "（端點可能未提供模型清單，仍可手動輸入模型名稱）" if response.status_code in (404, 405) else ""
+            raise RuntimeError(f"ASR 模型清單回應 HTTP {response.status_code}{hint}：{detail}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"ASR 模型清單回應格式異常：{exc}") from exc
+        raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+        if not isinstance(raw_items, list):
+            return []
+        return _dedupe_strings([
+            item["id"] for item in raw_items
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+        ])
+
+    def test_connection(self) -> str:
+        model_name = self.profile.model.strip()
+        if not model_name:
+            raise ValueError("請先輸入或載入並選擇要測試的模型名稱")
+        self.load()
+        assert self._client is not None
+        data: dict[str, str] = {
+            "model": model_name,
+            "response_format": "verbose_json" if self.profile.supports_word_timestamps else "json",
+        }
+        if self.profile.supports_word_timestamps:
+            data["timestamp_granularities[]"] = "word"
+        headers = {"Authorization": f"Bearer {self.profile.api_key}"} if self.profile.api_key else {}
+        wav_bytes = _build_silent_wav_bytes()
+        response = self._client.post(
+            self._url,
+            data=data,
+            files={"file": ("probe.wav", wav_bytes, "audio/wav")},
+            headers=headers,
+            timeout=min(self.profile.timeout_sec, 20.0),
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"ASR 模型測試回應 HTTP {response.status_code}：{response.text[:300]}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"ASR 模型測試回應格式異常：{exc}") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError("ASR 模型測試回應格式異常：預期 JSON 物件")
+        return model_name
 
 
 _CLOUD_ENGINE_REGISTRY: dict[str, type[_CloudAsrEngineBase]] = {
@@ -503,11 +641,22 @@ def create_cloud_asr_engine(profile: AsrProviderProfile, **kwargs: Any) -> _Clou
     return engine_type(profile, **kwargs)
 
 
+def list_asr_models(profile: AsrProviderProfile) -> dict[str, list[str]]:
+    """查詢 ASR 供應商可用模型並將語音轉錄相關模型優先排序，不上傳會議音訊。"""
+    engine = create_cloud_asr_engine(profile)
+    try:
+        raw_models = engine.list_models()
+    finally:
+        engine.release()
+    ordered, recommended = _partition_asr_models(raw_models, kind=profile.kind)
+    return {"models": ordered, "recommended_models": recommended}
+
+
 def test_asr_connection(profile: AsrProviderProfile) -> dict[str, str]:
-    """以最小的模型查詢驗證連線與憑證，不上傳會議音訊。"""
+    """以最小請求驗證指定 ASR 模型與憑證，不上傳會議音訊。"""
     engine = create_cloud_asr_engine(profile)
     try:
         summary = engine.test_connection()
     finally:
         engine.release()
-    return {"message": "ASR 連線與憑證驗證成功", "summary": summary}
+    return {"message": f"模型 {summary} 驗證成功", "summary": summary}
