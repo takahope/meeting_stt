@@ -48,6 +48,30 @@ colab = [
     "pyannote.audio>=4.0",
     "numpy<2.5",
 ]
+# 原生 Windows / WSL2 / Linux NVIDIA CUDA 本機推論依賴（pip install -e ".[cuda]"）
+# 注意：請先依本機 CUDA 版本從 PyTorch 官方索引另行安裝 CUDA 版 torch / torchaudio wheel
+# （例如 cu124 / cu126 / cu128），詳細指令見 docs/notes/windows-setup.md
+cuda = [
+    "transformers>=5.27",
+    "accelerate>=0.30",
+    "soundfile>=0.12",
+    "pyannote.audio>=4.0",
+    "onnxruntime",
+    "kaldi-native-fbank",
+    "huggingface_hub>=2.6.0",
+    "psutil",
+]
+# Windows 無 GPU 純雲端模式（pip install -e ".[win-cloud]"）
+# 包含網頁工作台 API、雲端 ASR、DOCX 匯出與系統記憶體監控，無需 PyTorch 或 CUDA
+win-cloud = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-multipart>=0.0.9",
+    "google-genai>=1.0",
+    "httpx>=0.27",
+    "pypandoc_binary>=1.13",
+    "psutil",
+]
 docx = ["pypandoc_binary>=1.13"]
 # 審閱 API 服務端（uvicorn 在 Mac 不屬於 dev 必備，獨立為 serve extra）
 serve = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
