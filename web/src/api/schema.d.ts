@@ -2540,12 +2540,27 @@ export interface components {
          * @description 平台環境狀態。
          */
         PlatformStatus: {
+            /**
+             * Accelerator
+             * @default
+             */
+            accelerator: string;
             /** Is Macos */
             is_macos: boolean;
+            /**
+             * Local Asr Ready
+             * @default false
+             */
+            local_asr_ready: boolean;
             /** Mac Extras Ok */
             mac_extras_ok: boolean;
             /** Missing */
             missing: string[];
+            /**
+             * Os Platform
+             * @default
+             */
+            os_platform: string;
         };
         /**
          * ProviderOut
@@ -4699,7 +4714,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description 非 macOS 或缺少 mac extras（僅 from_audio 階段） */
+            /** @description 目前平台轉錄環境未就緒或缺少必要套件（僅 from_audio 階段） */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5099,7 +5114,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description 非 macOS 或缺少 mac extras */
+            /** @description 目前平台轉錄環境未就緒或缺少必要套件 */
             503: {
                 headers: {
                     [name: string]: unknown;

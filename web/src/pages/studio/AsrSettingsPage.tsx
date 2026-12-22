@@ -14,6 +14,7 @@ import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Spinner } from '../../components/ui/Spinner';
 import { useToast } from '../../context/ToastContext';
+import { formatBuiltinEngineRuntime } from '../../lib/platform';
 
 const SELF_HOSTED_PRESET: Schemas['AsrPresetOut'] = {
   id: 'self-hosted-whisper',
@@ -35,6 +36,13 @@ export function AsrSettingsPage() {
     queryKey: ['settings', 'asr'],
     queryFn: () => apiRequest<Schemas['SettingsAsrResponse']>('/api/v1/settings/asr'),
   });
+  const statusQuery = useQuery({
+    queryKey: ['system', 'status'],
+    queryFn: () => apiRequest<Schemas['SystemStatusResponse']>('/api/v1/system/status'),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const builtinRuntimeLabel = formatBuiltinEngineRuntime(statusQuery.data?.platform);
   const [editorTarget, setEditorTarget] = useState<AsrEditorTarget | null>(null);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
   const [savedRevision, setSavedRevision] = useState(0);
@@ -164,7 +172,7 @@ export function AsrSettingsPage() {
                     </span>
                     <div>
                       <h3 className="font-mono text-ui-sm font-semibold text-text-main">{engine.name}</h3>
-                      <p className="text-ui-xs text-text-muted">Apple Silicon MLX</p>
+                      <p className="text-ui-xs text-text-muted">{builtinRuntimeLabel}</p>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5">

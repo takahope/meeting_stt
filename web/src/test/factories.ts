@@ -77,6 +77,9 @@ export function makeSystemStatus(
       is_macos: true,
       mac_extras_ok: true,
       missing: [],
+      os_platform: 'darwin',
+      accelerator: 'mac',
+      local_asr_ready: true,
     },
     engines: [
       { name: 'cohere', importable: true, model_cached: true },
