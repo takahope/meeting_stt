@@ -124,7 +124,10 @@ describe('Ticket 63：工作台「聲紋管理」專頁 (/studio/voiceprints)', 
     expect(screen.getByText(/2\s*筆樣本/)).toBeInTheDocument();
     expect(screen.getByText(/CAM\+\+/)).toBeInTheDocument();
     expect(screen.getByText(/pyannote/)).toBeInTheDocument();
-    expect(screen.getByText(/2026-12-12 10:30/)).toBeInTheDocument();
+    const expectedUpdated = new Date('2026-12-12T10:30:00+08:00');
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const expectedUpdatedText = `${expectedUpdated.getFullYear()}-${pad2(expectedUpdated.getMonth() + 1)}-${pad2(expectedUpdated.getDate())} ${pad2(expectedUpdated.getHours())}:${pad2(expectedUpdated.getMinutes())}`;
+    expect(screen.getByText(new RegExp(expectedUpdatedText))).toBeInTheDocument();
 
     // 新增人物：空白名稱送出 → 顯示繁中驗證錯誤且不呼叫 API
     await user.click(screen.getByRole('button', { name: '新增人物' }));
