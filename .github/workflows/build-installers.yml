@@ -144,7 +144,7 @@ jobs:
 
   build-macos:
     name: 建置 macOS Apple Silicon .dmg 映像檔
-    runs-on: macos-14
+    runs-on: macos-15
     needs: test
     steps:
       - name: 檢出原始碼

@@ -111,7 +111,7 @@ def test_workflow_test_gate_and_dual_platform_build_jobs() -> None:
     # 3. macOS Apple Silicon 建置工作
     assert "build-macos" in jobs, "必須包含 build-macos 工作"
     mac_job = jobs["build-macos"]
-    assert mac_job.get("runs-on") == "macos-14"
+    assert mac_job.get("runs-on") == "macos-15"
     assert mac_job.get("needs") == "test" or "test" in (mac_job.get("needs") or [])
     mac_steps = mac_job.get("steps", [])
     mac_runs = "\n".join(str(step.get("run", "")) for step in mac_steps)
