@@ -273,6 +273,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
           VERSION: ${{ steps.meta.outputs.version }}
@@ -332,6 +333,7 @@ jobs:
               "release-assets/${WIN_ASSET}" \
               "release-assets/${MAC_ASSET}" \
               "release-assets/SHA256SUMS.txt" \
+              --repo "$GITHUB_REPOSITORY" \
               --clobber
             exit 0
           fi
@@ -360,4 +362,5 @@ jobs:
             "release-assets/${WIN_ASSET}" \
             "release-assets/${MAC_ASSET}" \
             "release-assets/SHA256SUMS.txt" \
+            --repo "$GITHUB_REPOSITORY" \
             "${RELEASE_FLAGS[@]}"

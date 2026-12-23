@@ -164,6 +164,7 @@ def test_workflow_release_job_draft_and_permissions() -> None:
         "--prerelease",
         "gh release create",
         "gh release upload",
+        "--repo",
         "--clobber",
     ):
         assert token in rel_runs, f"release 工作缺少必要邏輯：{token}"
