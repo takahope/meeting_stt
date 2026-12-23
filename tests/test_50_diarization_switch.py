@@ -365,7 +365,12 @@ def test_system_status_none_diarization_is_not_red(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import importlib.util
+    import platform
+    import sys
     from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
     # 讓所有引擎皆可匯入，僅測試 diarization="none" 不應觸發紅燈
     orig_find_spec = importlib.util.find_spec
@@ -390,7 +395,12 @@ def test_system_status_pyannote_community_1_checks_importable_and_model_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import importlib.util
+    import platform
+    import sys
     from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
     seen_specs: list[str] = []
 

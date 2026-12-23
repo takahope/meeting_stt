@@ -372,6 +372,7 @@ def test_default_mac_env_check_selects_only_required_modules(monkeypatch: pytest
     from pipeline import review_api
 
     monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("platform.machine", lambda: "arm64")
     checked: list[str] = []
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: checked.append(name) or object())
     assert review_api._default_mac_env_check(["asr:remote"], "none") == (True, [])

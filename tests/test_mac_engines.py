@@ -6,10 +6,23 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
+import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+@contextmanager
+def _patch_mlx_whisper(**mock_kwargs):
+    """以最小假模組取代 ``mlx_whisper``，確保未安裝 MLX 的環境（如 Ubuntu CI）仍能實測轉錄邏輯。"""
+    fake_mod = types.ModuleType("mlx_whisper")
+    mock_transcribe = MagicMock(**mock_kwargs)
+    fake_mod.transcribe = mock_transcribe  # type: ignore[attr-defined]
+    with patch.dict(sys.modules, {"mlx_whisper": fake_mod}):
+        yield mock_transcribe
 
 
 # ── 登錄表測試 ─────────────────────────────────────────────────────────────────
@@ -170,7 +183,7 @@ class TestBreezeMacEngine:
         seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
         prompt = EnginePrompt(text="資安署、數發部、共契、GCB")
 
-        with patch("mlx_whisper.transcribe", return_value=fake_result) as mock_t:
+        with _patch_mlx_whisper(return_value=fake_result) as mock_t:
             results = engine.transcribe([seg], prompt, "zh")
 
         _, kwargs = mock_t.call_args
@@ -184,7 +197,7 @@ class TestBreezeMacEngine:
         engine = BreezeMacEngine()
         seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
 
-        with patch("mlx_whisper.transcribe", return_value={"segments": []}) as mock_t:
+        with _patch_mlx_whisper(return_value={"segments": []}) as mock_t:
             engine.transcribe([seg], None, "zh")
 
         _, kwargs = mock_t.call_args
@@ -198,7 +211,7 @@ class TestBreezeMacEngine:
         engine = BreezeMacEngine()
         seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
 
-        with patch("mlx_whisper.transcribe", side_effect=RuntimeError("模型失敗")):
+        with _patch_mlx_whisper(side_effect=RuntimeError("模型失敗")):
             results = engine.transcribe([seg], None, "zh")
 
         assert results[0].error == "模型失敗"
@@ -220,7 +233,7 @@ class TestBreezeMacEngine:
         engine = BreezeMacEngine()
         seg = SegmentAudio(segment_id=1, start=0.0, end=1.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
 
-        with patch("mlx_whisper.transcribe", return_value={"segments": []}) as mock_t:
+        with _patch_mlx_whisper(return_value={"segments": []}) as mock_t:
             engine.transcribe([seg], None, lang_in)
 
         _, kwargs = mock_t.call_args
@@ -329,7 +342,7 @@ class TestWhisperMacEngine:
         engine = WhisperMacEngine()
         seg = SegmentAudio(segment_id=1, start=0.0, end=2.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
 
-        with patch("mlx_whisper.transcribe", return_value=fake_result):
+        with _patch_mlx_whisper(return_value=fake_result):
             results = engine.transcribe([seg], None, "zh")
 
         assert results[0].text == "今天的會議"
@@ -344,7 +357,7 @@ class TestWhisperMacEngine:
         seg = SegmentAudio(segment_id=1, start=0.0, end=2.0, speaker="SPEAKER_00", wav_path=str(tmp_path / "s.wav"))
         prompt = EnginePrompt(text="ISMS資安")
 
-        with patch("mlx_whisper.transcribe", return_value={"segments": []}) as mock_t:
+        with _patch_mlx_whisper(return_value={"segments": []}) as mock_t:
             engine.transcribe([seg], prompt, "zh")
 
         _, kwargs = mock_t.call_args

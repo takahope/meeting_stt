@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import sys
 import time
+import types
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 from struct import pack
 from types import SimpleNamespace
@@ -15,6 +18,68 @@ from types import SimpleNamespace
 import pytest
 
 from pipeline.engines.base import EnginePrompt, EngineResult, SegmentAudio
+
+
+def _ensure_fake_torch(monkeypatch):
+    """優先使用真實 ``torch``；未安裝時（如 Ubuntu CI）注入忠實行為的最小替身。"""
+    try:
+        import torch  # noqa: PLC0415
+
+        return torch
+    except ModuleNotFoundError:
+        pass
+
+    cudnn = SimpleNamespace(enabled=True)
+
+    @contextmanager
+    def _cudnn_flags(*, enabled=None):
+        prev = cudnn.enabled
+        if enabled is not None:
+            cudnn.enabled = bool(enabled)
+        try:
+            yield
+        finally:
+            cudnn.enabled = prev
+
+    cudnn.flags = _cudnn_flags
+
+    @contextmanager
+    def _inference_mode():
+        yield
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.float32 = "float32"  # type: ignore[attr-defined]
+    fake_torch.float16 = "float16"  # type: ignore[attr-defined]
+    fake_torch.bfloat16 = "bfloat16"  # type: ignore[attr-defined]
+    fake_torch.inference_mode = _inference_mode  # type: ignore[attr-defined]
+    fake_torch.cuda = SimpleNamespace(  # type: ignore[attr-defined]
+        is_available=lambda: False,
+        empty_cache=lambda: None,
+    )
+    fake_torch.backends = SimpleNamespace(cudnn=cudnn)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    return fake_torch
+
+
+def _ensure_fake_optional_audio_modules(monkeypatch) -> None:
+    """未安裝 ``numpy`` / ``soundfile`` 時注入最小替身，讓 Nemotron CUDA 退避邏輯在 CI 也能實測。"""
+    try:
+        import numpy  # noqa: F401, PLC0415
+    except ModuleNotFoundError:
+        monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
+
+    try:
+        import soundfile  # noqa: F401, PLC0415
+    except ModuleNotFoundError:
+        fake_sf = types.ModuleType("soundfile")
+
+        def _read(path, dtype="float32"):
+            with wave.open(str(path), "rb") as wf:
+                sr = wf.getframerate()
+            return SimpleNamespace(ndim=1), sr
+
+        fake_sf.read = _read  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "soundfile", fake_sf)
 
 
 class _Inputs(dict):
@@ -66,6 +131,7 @@ class _CohereModel:
 def test_cohere_batches_with_language_and_decodes(monkeypatch):
     from pipeline.engines.cuda.cohere import CohereCudaEngine
 
+    _ensure_fake_torch(monkeypatch)
     eng = CohereCudaEngine()
     eng._processor = _CohereProcessor()
     eng._model = _CohereModel()
@@ -80,8 +146,10 @@ def test_cohere_batches_with_language_and_decodes(monkeypatch):
     assert eng.supports_word_timestamps is False
 
 
-def test_cohere_batch_error_marks_only_that_batch():
+def test_cohere_batch_error_marks_only_that_batch(monkeypatch):
     from pipeline.engines.cuda.cohere import CohereCudaEngine
+
+    _ensure_fake_torch(monkeypatch)
 
     class _Boom(_CohereModel):
         calls = 0
@@ -135,9 +203,10 @@ class _QwenModel:
 
 
 @pytest.mark.parametrize("kw", ["prompt", "context", None])
-def test_qwen3_prompt_passed_only_when_supported(kw):
+def test_qwen3_prompt_passed_only_when_supported(monkeypatch, kw):
     from pipeline.engines.cuda.qwen3 import DEFAULT_MODEL_ID, Qwen3CudaEngine
 
+    _ensure_fake_torch(monkeypatch)
     assert DEFAULT_MODEL_ID == "Qwen/Qwen3-ASR-1.7B-hf"
     eng = Qwen3CudaEngine()
     eng._processor = _QwenProcessor(kw)
@@ -238,10 +307,8 @@ def test_parallel_ensemble_records_per_engine_seconds(tmp_path, monkeypatch):
 
 def _install_fake_nemotron(monkeypatch, fail_first_with: str | None):
     """以假的 processor/model 取代 transformers，回傳呼叫紀錄。"""
-    import sys
-    import types
-
-    import torch
+    _ensure_fake_optional_audio_modules(monkeypatch)
+    torch = _ensure_fake_torch(monkeypatch)
 
     calls = {"forward": 0, "cudnn_enabled": []}
 

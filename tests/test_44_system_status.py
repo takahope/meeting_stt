@@ -11,10 +11,18 @@
 from __future__ import annotations
 
 import json
+import platform
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+
+def _mock_mac_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """固定模擬 Apple Silicon macOS，避免在 Linux/x86_64 CI 上退化為 cpu 分支。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
 
 # ── 輔助：建立測試 App ────────────────────────────────────────────────────────
@@ -112,10 +120,11 @@ def test_system_status_returns_full_structure(tmp_path: Path) -> None:
     assert "used_bytes" in body["memory"]
 
 
-def test_system_status_red_when_mac_env_missing(tmp_path: Path) -> None:
+def test_system_status_red_when_mac_env_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """mac_env 未就緒時，ready 應為 red 且 reasons 中有說明。"""
     from fastapi.testclient import TestClient
 
+    _mock_mac_platform(monkeypatch)
     app, _ = _make_app(tmp_path, mac_env_check_fn=lambda: (False, ["torch>=2.15", "mlx"]))
     client = TestClient(app)
     resp = client.get("/api/v1/system/status")
@@ -131,6 +140,7 @@ def test_system_status_green_when_env_ok(tmp_path: Path, monkeypatch) -> None:
 
     from fastapi.testclient import TestClient
 
+    _mock_mac_platform(monkeypatch)
     monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: object())
     app, _ = _make_app(tmp_path, mac_env_check_fn=lambda: (True, []))
     client = TestClient(app)
@@ -488,11 +498,12 @@ def test_engine_importable_reflects_runtime_package(tmp_path: Path, monkeypatch)
     assert any("qwen3" in r for r in data["reasons"])
 
 
-def test_engine_model_ids_follow_engine_modules() -> None:
+def test_engine_model_ids_follow_engine_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """狀態檢查使用的模型 ID 必須直接取自引擎模組，避免換模型時不同步。"""
     from pipeline import review_api
     from pipeline.engines.mac import breeze, cohere, qwen3
 
+    _mock_mac_platform(monkeypatch)
     ids = review_api._status_model_ids()
     assert ids["cohere"] == cohere.DEFAULT_MODEL_ID
     assert ids["breeze"] == breeze.DEFAULT_MODEL_ID
@@ -502,11 +513,10 @@ def test_engine_model_ids_follow_engine_modules() -> None:
 def test_default_mac_env_check_requires_qwen3_and_transformers(monkeypatch) -> None:
     """錄音上傳前的環境檢查必須涵蓋 qwen3 引擎與 Nemotron 的依賴，避免任務跑到一半才失敗。"""
     import importlib.util as ilu
-    import sys
 
     from pipeline import review_api
 
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _mock_mac_platform(monkeypatch)
     monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: None if name in ("qwen3_asr_mlx", "transformers") else object())
     ok, missing = review_api._default_mac_env_check()
     assert ok is False
@@ -522,6 +532,7 @@ def test_system_status_reflects_cancelling_main_and_summary_jobs(tmp_path: Path,
     from pipeline.glossary.repo import open_glossary_repo, open_job_repo
     from pipeline.review_api import create_app
 
+    _mock_mac_platform(monkeypatch)
     monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: object())
 
     g_url = f"sqlite:///{tmp_path / 'glossary.db'}"

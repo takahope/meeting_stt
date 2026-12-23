@@ -10,7 +10,6 @@ import types
 import wave
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 
@@ -54,6 +53,7 @@ def test_l2_normalize_and_cosine_similarity() -> None:
 def test_campplus_extractor_lazy_imports_and_cpu_onnx_pipeline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    np = pytest.importorskip("numpy")
     # 先移除已載入之目標重型模組，確認 import extractor 本身不會觸發重型 import
     for mod_name in ("kaldi_native_fbank", "onnxruntime", "torch", "pyannote"):
         monkeypatch.delitem(sys.modules, mod_name, raising=False)
@@ -201,6 +201,7 @@ def test_pyannote_backend_guards_missing_torchaudio_list_audio_backends_and_maps
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import platform
+    np = pytest.importorskip("numpy")
     from pipeline.diarization_backends import get_backend, run_diarization_with_embeddings
 
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -346,8 +347,9 @@ def test_pyannote_backends_pass_soundfile_waveform_dict(
     channels: int,
 ) -> None:
     import platform
-    import soundfile as sf
-    import torch
+    np = pytest.importorskip("numpy")
+    sf = pytest.importorskip("soundfile")
+    torch = pytest.importorskip("torch")
     from pipeline.diarization_backends import get_backend
 
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -424,8 +426,9 @@ def test_pyannote_backends_fallback_to_wav_path_when_soundfile_fails(
 ) -> None:
     import logging
     import platform
-    import soundfile as sf
-    import torch
+    np = pytest.importorskip("numpy")
+    sf = pytest.importorskip("soundfile")
+    torch = pytest.importorskip("torch")
     from pipeline.diarization_backends import get_backend
 
     monkeypatch.setattr(sys, "platform", "darwin")

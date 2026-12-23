@@ -241,10 +241,15 @@ class TestDiarizationCancellation:
 
     def test_diarization_worker_main_writes_turns_and_embeddings(self, tmp_path, monkeypatch):
         import json
+        import platform
+        import sys
 
         import pipeline._diarization_worker as worker
         import pipeline.diarization_backends as db
         from pipeline.models import SpeakerTurn
+
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
         monkeypatch.setattr(
             db,

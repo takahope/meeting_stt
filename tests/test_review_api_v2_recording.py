@@ -1350,6 +1350,7 @@ def test_recording_cancel_during_ffmpeg_and_asr_releases_queue_within_2s(
 ) -> None:
     """真實串接 transcribe_recording：在 FFmpeg 與 ASR 子程序階段取消，<= 2s 終止子程序、放行佇列並收束為 cancelled。"""
     import io
+    import platform
     import subprocess as sp
     import sys
     import tempfile
@@ -1359,6 +1360,9 @@ def test_recording_cancel_during_ffmpeg_and_asr_releases_queue_within_2s(
     from fastapi.testclient import TestClient
     from pipeline.review_api import create_app
     from pipeline.transcription import transcribe_recording
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
     def _wav_bytes(duration_s: float = 2.0) -> bytes:
         buf = io.BytesIO()
