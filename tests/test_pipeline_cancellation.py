@@ -868,8 +868,11 @@ class TestTranscriptionStageCancellation:
     def test_meeting_pipeline_passes_cancel_token_to_normalized_audio_wav(
         self, tmp_path, monkeypatch
     ):
+        import sys
         from contextlib import contextmanager
         import meeting_pipeline as mp
+
+        monkeypatch.setattr(sys, "platform", "darwin")
 
         audio = tmp_path / "meeting.m4a"
         audio.write_bytes(b"fake")

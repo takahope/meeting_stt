@@ -47,6 +47,12 @@ jobs:
       - name: 安裝核心後端與測試依賴
         run: python -m pip install --upgrade pip && pip install -e ".[dev,desktop,win-cloud]"
 
+      - name: 確認並安裝 ffmpeg（供音訊整合測試使用）
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
       - name: 執行核心後端單元測試（略過 macOS 實機測試）
         run: pytest -q
 

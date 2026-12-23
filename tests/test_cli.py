@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -5,6 +6,12 @@ import pytest
 
 from meeting_pipeline import main, parse_args
 from pipeline.models import SpeakerTurn, WordToken
+
+
+@pytest.fixture(autouse=True)
+def _mock_darwin_for_legacy_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """舊版相容入口 meeting_pipeline.py 僅支援 macOS，於跨平台 CI 固定模擬 darwin。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
 
 FAKE_WORDS = [
     WordToken(word="我們", start=1.24, end=1.80),
@@ -166,9 +173,17 @@ def test_compat_cli_subprocess_sigint_exits_130_and_keeps_files(tmp_path: Path):
 
         import os
         repo_root = str(Path(__file__).resolve().parents[1])
+        bootstrap = (
+            "import runpy, sys; "
+            "sys.platform = 'darwin'; "
+            "sys.argv = sys.argv[1:]; "
+            "runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
         proc = subprocess.Popen(
             [
                 sys.executable,
+                "-c",
+                bootstrap,
                 str(cli_script),
                 "--summarize-only",
                 str(transcript),

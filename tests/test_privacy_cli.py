@@ -1,10 +1,17 @@
 """隱私開關與 CLI 整合測試。"""
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from meeting_pipeline import main, parse_args
+
+
+@pytest.fixture(autouse=True)
+def _mock_darwin_for_legacy_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """舊版相容入口 meeting_pipeline.py 僅支援 macOS，於跨平台 CI 固定模擬 darwin。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
 
 
 # ── parse_args 隱私驗收 ────────────────────────────────────────────────────────
