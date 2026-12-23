@@ -169,22 +169,22 @@ def test_compat_cli_subprocess_sigint_exits_130_and_keeps_files(tmp_path: Path):
         )
         transcript = tmp_path / "weekly_sync_transcript.md"
         transcript.write_text("逐字稿內容", encoding="utf-8")
-        cli_script = Path(__file__).resolve().parents[1] / "meeting_pipeline.py"
-
         import os
         repo_root = str(Path(__file__).resolve().parents[1])
+        # 僅覆寫 meeting_pipeline.sys.platform，避免更動全域 sys.platform 導致 Linux 上
+        # stdlib urllib.request 嘗試匯入 macOS 專用的 _scproxy 而提早崩潰
         bootstrap = (
-            "import runpy, sys; "
-            "sys.platform = 'darwin'; "
-            "sys.argv = sys.argv[1:]; "
-            "runpy.run_path(sys.argv[0], run_name='__main__')"
+            "import sys, types, meeting_pipeline as mp; "
+            "mp.sys = types.SimpleNamespace("
+            "platform='darwin', stderr=sys.stderr, stdout=sys.stdout, "
+            "executable=sys.executable, exit=sys.exit); "
+            "sys.exit(mp.main(sys.argv[1:]))"
         )
         proc = subprocess.Popen(
             [
                 sys.executable,
                 "-c",
                 bootstrap,
-                str(cli_script),
                 "--summarize-only",
                 str(transcript),
                 "--config",
@@ -197,7 +197,21 @@ def test_compat_cli_subprocess_sigint_exits_130_and_keeps_files(tmp_path: Path):
             text=True,
             env={**os.environ, "PYTHONPATH": repo_root},
         )
-        assert entered.wait(timeout=5.0)
+        deadline = time.monotonic() + 10.0
+        while not entered.wait(timeout=0.05):
+            if proc.poll() is not None:
+                out, err = proc.communicate(timeout=2.0)
+                pytest.fail(
+                    f"子程序於送出 POST 前提前退出（returncode={proc.returncode}）\n"
+                    f"stdout:\n{out}\nstderr:\n{err}"
+                )
+            if time.monotonic() >= deadline:
+                proc.terminate()
+                out, err = proc.communicate(timeout=2.0)
+                pytest.fail(
+                    f"等待模擬伺服器收到 POST 逾時（10.0s）\n"
+                    f"stdout:\n{out}\nstderr:\n{err}"
+                )
         time.sleep(0.05)
         t0 = time.monotonic()
         proc.send_signal(signal.SIGINT)
