@@ -94,6 +94,22 @@ def test_build_script_contains_no_personal_paths_or_secrets() -> None:
     assert not _SECRET_PATTERN.search(content), "打包腳本疑似包含明文金鑰"
 
 
+def test_build_script_braces_variables_before_non_ascii_for_bash32() -> None:
+    """macOS 內建 Bash 3.2 在 set -u 下會把緊貼變數的 UTF-8 中文位元組誤視為變數名稱。"""
+    pattern = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]")
+    offenders: list[str] = []
+    for lineno, line in enumerate(_read_script().splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        for match in pattern.finditer(line):
+            offenders.append(f"line {lineno}: {match.group(0)!r}")
+    assert not offenders, (
+        "以下變數緊貼非 ASCII 字元而未使用 ${var} 花括號，將在 macOS Bash 3.2 觸發 unbound variable：\n"
+        + "\n".join(offenders)
+    )
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="需於 macOS 實機執行 hdiutil 煙霧驗證")
 def test_macos_smoke_build_produces_valid_app_and_dmg(tmp_path: Path) -> None:
     smoke_version = "0.2.3-smoke"

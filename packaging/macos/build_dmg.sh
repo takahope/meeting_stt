@@ -142,7 +142,7 @@ assert_file_sha256() {
     expected="$(printf '%s' "$expected_sha256" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
     if [[ "$actual" != "$expected" ]]; then
       rm -f "$file_path"
-      die "$label SHA-256 校驗失敗！預期 $expected，實際 $actual。"
+      die "${label} SHA-256 校驗失敗！預期 ${expected}，實際 ${actual}。"
     fi
     log_info "$label SHA-256 校驗通過。"
   else
@@ -298,9 +298,11 @@ else
 fi
 
 cleanup() {
+  local exit_status=$?
   if [[ "$CLEANUP_WORK_DIR" -eq 1 && -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
     rm -rf "$WORK_DIR"
   fi
+  return "$exit_status"
 }
 trap cleanup EXIT
 
@@ -523,21 +525,24 @@ bundle_optional_binary() {
   local dest_name="$3"
   local portable="${4:-0}"
   local expected_sha256="${5:-}"
+  local required="${6:-0}"
   local src_path=""
 
   if [[ -n "$explicit_path" ]]; then
-    [[ -x "$explicit_path" ]] || die "指定的 $label 執行檔不存在或無法執行：$explicit_path"
-    log_info "隨附指定 $label：$explicit_path"
+    [[ -x "$explicit_path" ]] || die "指定的 ${label} 執行檔不存在或無法執行：${explicit_path}"
+    log_info "隨附指定 ${label}：${explicit_path}"
     src_path="$explicit_path"
   elif [[ "$SMOKE_MODE" -eq 1 ]]; then
-    log_info "煙霧驗證模式：略過自動下載／複製 $label。"
+    log_info "煙霧驗證模式：略過自動下載／複製 ${label}。"
     return 0
   else
     local host_path=""
     host_path="$(command -v "$dest_name" 2>/dev/null || true)"
     if [[ -n "$host_path" ]]; then
-      log_info "隨附系統 $label：$host_path"
+      log_info "隨附系統 ${label}：${host_path}"
       src_path="$host_path"
+    elif [[ "$required" -eq 1 ]]; then
+      die "找不到 ${label}。請透過 --${dest_name}-bin <PATH> 指定，或先執行：brew install ffmpeg"
     else
       return 1
     fi
@@ -589,13 +594,9 @@ else
     install_executable "$EXTRACTED_UV" "$BIN_RES_DIR/uv"
   fi
 
-  # ffmpeg / ffprobe（自動偵測並打包 Homebrew/usr/local 動態函式庫以確保可攜性）
-  if ! bundle_optional_binary "ffmpeg" "$FFMPEG_BIN" "ffmpeg" 1 "$FFMPEG_SHA256"; then
-    die "找不到 ffmpeg。請透過 --ffmpeg-bin <PATH> 指定，或先執行：brew install ffmpeg"
-  fi
-  if ! bundle_optional_binary "ffprobe" "$FFPROBE_BIN" "ffprobe" 1; then
-    die "找不到 ffprobe。請透過 --ffprobe-bin <PATH> 指定，或先執行：brew install ffmpeg"
-  fi
+  # ffmpeg / ffprobe（直接以 required=1 呼叫，避免 `if !` 抑制函式內 set -e）
+  bundle_optional_binary "ffmpeg" "$FFMPEG_BIN" "ffmpeg" 1 "$FFMPEG_SHA256" 1
+  bundle_optional_binary "ffprobe" "$FFPROBE_BIN" "ffprobe" 1 "" 1
 
   # python-build-standalone (aarch64-apple-darwin)
   PY_ARCHIVE="$WORK_DIR/python-standalone-aarch64-apple-darwin.tar.gz"
@@ -668,7 +669,7 @@ BUNDLED_UV="$BIN_DIR/uv"
 VERSION_FILE="$RESOURCES_DIR/VERSION"
 
 # 三層分離目錄架構：
-#   1. 主程式：$APP_DIR（隨 .app 覆蓋升級）
+#   1. 主程式：${APP_DIR}（隨 .app 覆蓋升級）
 #   2. 運行期虛擬環境：~/Library/Application Support/MeetingSTT/runtime（跨小版升級保留）
 #   3. 使用者資料：~/.config/meeting-stt 與 ~/.local/share/meeting-stt（永不自動刪除）
 RUNTIME_DIR="$HOME/Library/Application Support/MeetingSTT/runtime"
