@@ -627,6 +627,44 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       expect(screen.getByText('顯示第 1–20 筆，共 20 筆')).toBeInTheDocument();
     });
 
+    it('初次進入任務頁後立即翻至第 2 頁並勾選，超過搜尋防抖 300ms 後不會彈回第 1 頁或清空勾選', async () => {
+      const user = userEvent.setup();
+      const page1Jobs = Array.from({ length: 20 }, (_, i) =>
+        makeJob({ job_id: `stay-p1-${i + 1}`, title: `首頁任務 ${i + 1}`, job_status: 'llm_done' }),
+      );
+      const page2Jobs = [
+        makeJob({ job_id: 'stay-p2-1', title: '次頁任務甲', job_status: 'llm_done' }),
+      ];
+
+      server.use(
+        http.get('/api/v1/jobs', ({ request }) => {
+          const url = new URL(request.url);
+          const off = url.searchParams.get('offset') ?? '0';
+          if (off === '20') {
+            return HttpResponse.json(makeJobListResponse(page2Jobs, { total: 21, limit: 20, offset: 20 }));
+          }
+          return HttpResponse.json(makeJobListResponse(page1Jobs, { total: 21, limit: 20, offset: 0 }));
+        }),
+      );
+
+      renderAppAt(['/studio/jobs']);
+
+      expect(await screen.findByText('首頁任務 1')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '下一頁' }));
+      expect(await screen.findByText('次頁任務甲')).toBeInTheDocument();
+
+      const checkbox = screen.getByRole('checkbox', { name: '選取任務 次頁任務甲' });
+      await user.click(checkbox);
+      expect(checkbox).toBeChecked();
+
+      // 等待超過 300ms 搜尋防抖視窗，確認不會因初次掛載計時器將 offset 重設為 0
+      await new Promise((resolve) => setTimeout(resolve, 350));
+
+      expect(screen.getByText('次頁任務甲')).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: '選取任務 次頁任務甲' })).toBeChecked();
+      expect(screen.getByRole('button', { name: '刪除已選取' })).toBeInTheDocument();
+    });
+
     it('末頁 2 筆全選刪除時 1 筆已不存在（略過）＋1 筆成功清空該頁，仍自動退回前一頁', async () => {
       const user = userEvent.setup();
       let phase: 'initial' | 'after-emptied' = 'initial';

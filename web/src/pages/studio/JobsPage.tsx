@@ -116,14 +116,17 @@ export function JobsPage() {
 
   const refetchInterval = useSmartPollInterval(hasActiveJobs);
 
-  // 搜尋輸入防抖 300ms
+  // 搜尋輸入防抖 300ms（僅在搜尋詞實際異動時重設分頁，避免初次掛載 300ms 後誤將已翻頁清單彈回第 1 頁）
   useEffect(() => {
+    if (searchInput === searchQuery) {
+      return;
+    }
     const timer = setTimeout(() => {
       setSearchQuery(searchInput);
       setOffset(0);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchInput]);
+  }, [searchInput, searchQuery]);
 
   // 切換分頁或篩選條件時清空選取，避免誤刪隱藏頁面的任務
   useEffect(() => {
