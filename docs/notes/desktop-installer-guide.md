@@ -24,21 +24,67 @@
 
 ## 二、取得與建置安裝檔
 
-### 方式一：從 GitHub Actions Artifacts 下載（推薦）
+### 方式一：從 GitHub Releases 頁面下載（正式發行推薦）
+
+前往專案 GitHub 儲存庫的 **Releases** 頁面，直接下載對應版本的安裝檔與校驗檔（無須解壓 `.zip`）：
+
+- Windows：`MeetingSTT-Setup-<version>.exe`
+- macOS（Apple Silicon）：`MeetingSTT-<version>-arm64.dmg`
+- 校驗檔：`SHA256SUMS.txt`
+
+下載後可選用以下指令比對 SHA-256 校驗碼：
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\MeetingSTT-Setup-<version>.exe -Algorithm SHA256
+```
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+### 方式二：從 GitHub Actions Artifacts 下載（測試建置）
 
 專案提供雙平台自動化建置工作流程 [`.github/workflows/build-installers.yml`](../../.github/workflows/build-installers.yml)，支援兩種觸發方式：
 
-1. **推送版本標籤**：推送 `v*` 標籤（例如 `v0.1.0`）後自動觸發建置，產出版本號會自動去除前綴 `v`。
+1. **推送版本標籤**：推送 `v*` 標籤（例如 `v0.1.0`）後自動觸發建置，產出版本號自動去除前綴 `v`，並於建置完成後自動建立 **GitHub Draft Release（草稿）** 供維護者檢視後手動發布。
 2. **手動觸發（`workflow_dispatch`）**：於 GitHub 儲存庫的 **Actions → 建置雙平台桌面安裝檔 → Run workflow**，可自訂：
    - `version`：安裝檔版本號（預設 `0.1.0`）。
    - `cuda_index_url`：Windows 按需安裝 GPU 套件之預設 PyTorch CUDA wheel 索引網址（預設 `https://download.pytorch.org/whl/cu124`）。
+   - `publish_release`：布林開關（預設 `false`）；關閉時僅上傳 Actions Artifacts 供測試，勾選時額外建立 **GitHub Draft Release（草稿）**。
 
-工作流程會**先執行測試閘門（`test`）**（於 `ubuntu-latest` 執行後端 `pytest` 與前端 `npm ci && npm test && npm run build`），通過後才並行建置並上傳以下產物（保留 30 天）：
+工作流程會**先執行測試閘門（`test`）**（於 `ubuntu-latest` 執行後端 `pytest` 與前端 `npm ci && npm test && npm run build`），通過後才並行建置並上傳以下 Artifacts（保留 30 天）：
 
 - Windows：`MeetingSTT-Setup-<version>.exe`
 - macOS（Apple Silicon）：`MeetingSTT-<version>-arm64.dmg`
 
-### 方式二：本機手動建置
+### 維護者發布新版本標準流程（Release SOP）
+
+> **一次性前置檢查**
+>
+> 於 GitHub 儲存庫 **Settings → Actions → General** 確認已啟用 Actions。工作流程頂層維持唯讀 `contents: read`，僅 `release` 工作宣告 `contents: write` 使用內建 `GITHUB_TOKEN`，無須額外申請 PAT 或設定 Secrets。
+
+1. **同步 `master` 至 GitHub**（僅上架工作流程與最新程式碼，推 `master` 本身**不會**自動觸發打包）：
+
+   ```bash
+   git checkout master
+   git push origin master
+   ```
+
+2. **觸發雙平台打包並建立 Draft Release**（二擇一）：
+   - **正式標籤發布（推薦）**：
+     ```bash
+     git tag -a v0.1.0 -m "Release v0.1.0：雙平台單一安裝檔首次發行"
+     git push origin v0.1.0
+     ```
+   - **網頁手動發布草稿**：於 **Actions → 建置雙平台桌面安裝檔 → Run workflow** 填入 `version` 並勾選 `publish_release`。
+3. **檢視草稿並手動發布**：
+   - 待 `test` → `build-windows` / `build-macos` → `release` 全數綠燈。
+   - 前往 **Releases** 頁面檢視自動建立的 Draft（若版本號含 `-`，如 `v0.1.0-rc.1`，會自動標記為 Pre-release），確認附掛 `.exe`、`.dmg` 與 `SHA256SUMS.txt` 後，點擊 **Publish release** 公開給同仁下載。
+   - 若同一標籤的草稿需重跑，工作流程會自動移除舊草稿後重建乾淨草稿；若該標籤已公開發布，則改以 `--clobber` 更新附件而不覆寫公開狀態。
+
+### 方式三：本機手動建置
 
 - **Windows（PowerShell 7，需已安裝 Node.js 20 與 Inno Setup 6）**：
 

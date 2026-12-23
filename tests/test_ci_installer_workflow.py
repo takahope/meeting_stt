@@ -60,6 +60,9 @@ def test_workflow_triggers_and_minimal_permissions() -> None:
     assert "version" in dispatch_inputs, "workflow_dispatch 必須提供 version 參數"
     assert "cuda_index_url" in dispatch_inputs, "workflow_dispatch 必須提供 cuda_index_url 參數"
     assert "cu124" in str(dispatch_inputs["cuda_index_url"].get("default", ""))
+    assert "publish_release" in dispatch_inputs, "workflow_dispatch 必須提供 publish_release 開關"
+    assert dispatch_inputs["publish_release"].get("type") == "boolean"
+    assert dispatch_inputs["publish_release"].get("default") is False
 
     assert "push" in triggers, "必須支援標籤推送觸發 push"
     tags = triggers["push"].get("tags", [])
@@ -123,6 +126,47 @@ def test_workflow_test_gate_and_dual_platform_build_jobs() -> None:
     assert mac_with.get("retention-days") == 30
     assert "MeetingSTT-" in str(mac_with.get("name", ""))
     assert "-arm64.dmg" in str(mac_with.get("name", ""))
+
+
+def test_workflow_release_job_draft_and_permissions() -> None:
+    data = _load_workflow()
+    jobs = data.get("jobs", {})
+
+    # 建置與測試工作不可覆寫權限（繼承頂層唯讀 contents: read）
+    for readonly_job in ("test", "build-windows", "build-macos"):
+        assert "permissions" not in jobs[readonly_job], (
+            f"{readonly_job} 不應覆寫頂層唯讀 permissions"
+        )
+
+    assert "release" in jobs, "必須包含 release 工作"
+    rel_job = jobs["release"]
+    assert rel_job.get("runs-on") == "ubuntu-latest"
+    needs = rel_job.get("needs") or []
+    assert "build-windows" in needs and "build-macos" in needs
+    assert rel_job.get("permissions") == {"contents": "write"}, (
+        "僅 release 工作可宣告最小寫入權限 contents: write"
+    )
+
+    rel_if = str(rel_job.get("if", ""))
+    assert "refs/tags/v" in rel_if, "release 條件必須限定 v* 標籤推送"
+    assert "inputs.publish_release" in rel_if, "release 條件必須支援手動 publish_release 開關"
+
+    rel_steps = rel_job.get("steps", [])
+    downloads = [s for s in rel_steps if str(s.get("uses", "")).startswith("actions/download-artifact@v4")]
+    assert len(downloads) == 1, "release 工作必須透過 download-artifact@v4 下載產物"
+    assert downloads[0].get("with", {}).get("merge-multiple") is True
+
+    rel_runs = "\n".join(str(s.get("run", "")) for s in rel_steps)
+    for token in (
+        "SHA256SUMS.txt",
+        "--draft",
+        "--generate-notes",
+        "--prerelease",
+        "gh release create",
+        "gh release upload",
+        "--clobber",
+    ):
+        assert token in rel_runs, f"release 工作缺少必要邏輯：{token}"
 
 
 def test_workflow_invocations_match_actual_script_parameters() -> None:

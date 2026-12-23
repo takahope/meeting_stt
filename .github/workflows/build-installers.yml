@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: "https://download.pytorch.org/whl/cu124"
+      publish_release:
+        description: "是否在建置完成後建立 GitHub Draft Release（草稿，供檢視後手動發布）"
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -201,3 +206,152 @@ jobs:
           path: dist/macos/*.dmg
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: 建立 GitHub Draft Release（草稿）
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-macos]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    permissions:
+      contents: write
+    steps:
+      - name: 解析版本與 Release 標籤
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${INPUT_VERSION//[[:space:]]/}" ]]; then
+            VERSION="$(printf '%s' "$INPUT_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          else
+            VERSION="0.1.0"
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "無效的版本號格式：$VERSION" >&2
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'is_prerelease=%s\n' "$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: 下載雙平台建置產物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: 驗證產物並產生 SHA256SUMS.txt
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          WIN_ASSET="MeetingSTT-Setup-${VERSION}.exe"
+          MAC_ASSET="MeetingSTT-${VERSION}-arm64.dmg"
+          test -f "release-assets/${WIN_ASSET}" || { echo "缺少 Windows 安裝檔：release-assets/${WIN_ASSET}" >&2; exit 1; }
+          test -f "release-assets/${MAC_ASSET}" || { echo "缺少 macOS 映像檔：release-assets/${MAC_ASSET}" >&2; exit 1; }
+          (cd release-assets && sha256sum "${WIN_ASSET}" "${MAC_ASSET}" > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: 建立或更新 GitHub Draft Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          WIN_ASSET="MeetingSTT-Setup-${VERSION}.exe"
+          MAC_ASSET="MeetingSTT-${VERSION}-arm64.dmg"
+
+          cat > release-notes.md <<EOF
+          ## 會議語音轉錄工作台 ${TAG}（內部未簽章發行）
+
+          ### 下載檔案說明
+          - **Windows（Per-User 免管理員安裝）**：\`${WIN_ASSET}\`
+          - **macOS（Apple Silicon）**：\`${MAC_ASSET}\`
+          - **雜湊校驗檔**：\`SHA256SUMS.txt\`
+
+          ### 首次放行指引（未採商業程式碼簽章）
+          - **Windows SmartScreen**：出現「Windows 已保護您的電腦」時，點擊 **「其他資訊」** → **「仍要執行」**。
+          - **macOS Gatekeeper**：將 \`MeetingSTT.app\` 拖曳至「應用程式」後，首次開啟請於 Finder 按**右鍵 →「打開」**（macOS 15+ 若仍攔截，請至「系統設定 → 隱私權與安全性」點擊 **「強制打開」**）。
+
+          ### 升級與資料保護
+          - 同 Python 主次版本覆蓋升級時，會保留既有的 \`runtime\` GPU 套件環境與所有模型快取，僅快速同步核心程式碼。
+          - 升級與解除安裝皆**絕不刪除** \`~/.config/meeting-stt\`（含 \`secrets.toml\`）與 \`~/.local/share/meeting-stt\` 下的所有會議資料。
+
+          > 本 Release 為自動產出之草稿（Draft），請維護者檢視檔案與校驗碼後再點擊 **Publish release** 公開。
+          EOF
+
+          # 透過 GitHub REST API 檢查是否已存在同標籤 Release（區分已發布與草稿）
+          RELEASES_JSON="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
+          CLASSIFY_OUT="$(
+            RELEASES_JSON="$RELEASES_JSON" python3 - <<'PY'
+          import json
+          import os
+
+          tag = os.environ["TAG"]
+          pages = json.loads(os.environ["RELEASES_JSON"])
+          published = False
+          draft_ids = []
+          for page in pages:
+              for rel in page:
+                  if rel.get("tag_name") == tag:
+                      if rel.get("draft"):
+                          draft_ids.append(str(rel["id"]))
+                      else:
+                          published = True
+          print("PUBLISHED" if published else "CREATE")
+          for draft_id in draft_ids:
+              print(f"DRAFT:{draft_id}")
+          PY
+          )"
+
+          MODE="$(printf '%s\n' "$CLASSIFY_OUT" | head -n 1)"
+          if [[ "$MODE" == "PUBLISHED" ]]; then
+            echo "偵測到 ${TAG} 已公開發布，改以 --clobber 更新附件並保留既有公開狀態。"
+            gh release upload "$TAG" \
+              "release-assets/${WIN_ASSET}" \
+              "release-assets/${MAC_ASSET}" \
+              "release-assets/SHA256SUMS.txt" \
+              --clobber
+            exit 0
+          fi
+
+          # 刪除同標籤舊草稿，避免重跑工作流程產生重複 Draft 或殘留舊校驗碼
+          while IFS= read -r line; do
+            if [[ "$line" == DRAFT:* ]]; then
+              DRAFT_ID="${line#DRAFT:}"
+              echo "移除舊草稿 Release ID：${DRAFT_ID}"
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_ID}"
+            fi
+          done <<< "$CLASSIFY_OUT"
+
+          RELEASE_FLAGS=(
+            --draft
+            --target "$GITHUB_SHA"
+            --title "MeetingSTT ${TAG}"
+            --notes-file release-notes.md
+            --generate-notes
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+
+          gh release create "$TAG" \
+            "release-assets/${WIN_ASSET}" \
+            "release-assets/${MAC_ASSET}" \
+            "release-assets/SHA256SUMS.txt" \
+            "${RELEASE_FLAGS[@]}"
