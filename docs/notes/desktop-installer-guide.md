@@ -53,6 +53,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
    - `version`：安裝檔版本號（預設 `0.1.0`）。
    - `cuda_index_url`：Windows 按需安裝 GPU 套件之預設 PyTorch CUDA wheel 索引網址（預設 `https://download.pytorch.org/whl/cu124`）。
    - `publish_release`：布林開關（預設 `false`）；關閉時僅上傳 Actions Artifacts 供測試，勾選時額外建立 **GitHub Draft Release（草稿）**。
+   - `update_draft` 預設關閉。手動重建同版本時，請同時勾選 `publish_release` 與 `update_draft`。沒有草稿時會建立新草稿。單獨勾選 `update_draft` 只產生 Actions Artifacts。
 
 工作流程會**先執行測試閘門（`test`）**（於 `ubuntu-latest` 執行後端 `pytest` 與前端 `npm ci && npm audit && npm test && npm run build`），通過後才並行建置並上傳以下 Artifacts（保留 30 天）：
 
@@ -82,7 +83,9 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 3. **檢視草稿並手動發布**：
    - 待 `test` → `build-windows` / `build-macos` → `compliance` → `release` 全數綠燈。
    - 前往 **Releases** 頁面檢視自動建立的 Draft（若版本號含 `-`，如 `v0.1.0-rc.1`，會自動標記為 Pre-release），確認附掛 `.exe`、`.dmg`、`Licenses.zip`、`ThirdParty-Sources.zip` 與 `SHA256SUMS.txt` 後，點擊 **Publish release** 公開給同仁下載。
-   - 如已有相同標籤的草稿或正式版，工作流程會停止建立新版，請使用新的版本號。請勿直接覆蓋已公開的附件。
+   - 同版本草稿更新會保留標題、說明、預覽版設定及其他附件，更新目標提交並替換上述五個檔案。舊草稿的說明如未提及兩份授權相關壓縮檔，請在公開前補上。
+   - 已公開的正式版與預覽版、同名多份草稿、Git 標籤指向其他提交時，流程都會停止。推送標籤不會更新既有草稿。
+   - 更新期間請勿編輯或發布。新檔先以暫存名稱上傳並驗證，切換失敗會嘗試復原。若流程中斷，請先檢查 `ci-…-old-` 備份與 `ci-…-new-` 暫存檔，確認五個附件及校驗碼一致才發布。
 
 ### 第三方授權與來源驗收
 

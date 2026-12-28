@@ -24,7 +24,7 @@ def test_distribution():
     for name in ["npm audit", "pip-audit", "ThirdParty-Sources.zip", "Licenses.zip", "build_ffmpeg.sh"]:
         assert name in workflow
     assert "--clobber" not in workflow and "-X DELETE" not in workflow
-    assert "existing-tags.txt" in workflow
+    assert "packaging/update_draft.py" in workflow
 
 
 def test_ffmpeg_uses_platform_specific_targets():

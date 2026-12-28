@@ -277,3 +277,16 @@ def test_desktop_installer_guide_content_and_cross_links() -> None:
         "不含商業程式碼簽章",
     ):
         assert keyword in guide, f"desktop-installer-guide.md 缺少必要說明關鍵字：{keyword}"
+
+
+def test_draft_update_requires_both_manual_options() -> None:
+    data = _load_workflow()
+    inputs = _workflow_triggers(data)["workflow_dispatch"]["inputs"]
+    for key in ("publish_release", "update_draft"):
+        assert inputs[key]["type"] == "boolean" and inputs[key]["default"] is False
+    job = data["jobs"]["release"]
+    assert "inputs.publish_release == true" in job["if"]
+    step = next(s for s in job["steps"] if s.get("id") == "draft")
+    assert "github.event_name == 'workflow_dispatch' && inputs.update_draft == true" in step["env"]["UPDATE_DRAFT"]
+    create = next(s for s in job["steps"] if "gh release create" in s.get("run", ""))
+    assert create["if"] == "steps.draft.outputs.updated != 'true'"
