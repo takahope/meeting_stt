@@ -27,6 +27,13 @@ def test_distribution():
     assert "existing-tags.txt" in workflow
 
 
+def test_ffmpeg_uses_platform_specific_targets():
+    # FFmpeg 的 all 會根據 EXESUF 選取 Windows 的 .exe 或 macOS 的無副檔名目標。
+    script = (ROOT / "packaging/build_ffmpeg.sh").read_text()
+    targets = [line.split()[-1] for line in script.splitlines() if line.startswith("make ")]
+    assert targets == ["all"]
+
+
 def test_fail_closed(tmp_path):
     tool = load_tool()
     with pytest.raises(ValueError, match="授權"):

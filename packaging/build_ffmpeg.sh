@@ -23,7 +23,8 @@ esac
   --disable-ffplay --disable-doc --disable-network --disable-avdevice \
   --disable-encoders --enable-encoder=pcm_s16le --enable-encoder=aac \
   ${flags[@]+"${flags[@]}"}
-make -j"${JOBS:-4}" ffmpeg ffprobe
+# 由 FFmpeg Makefile 依 EXESUF 決定目標名稱（Windows 需要 .exe）。
+make -j"${JOBS:-4}" all
 for tool in ffmpeg ffprobe; do
   suffix=
   if [[ -f "$tool.exe" ]]; then suffix=.exe; fi
