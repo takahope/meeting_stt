@@ -94,7 +94,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ### 方式三：本機手動建置
 
-- **Windows（PowerShell 7，需已安裝 Node.js 20 與 Inno Setup 6）**：
+- **Windows（PowerShell 7，需已安裝 Node.js 24（與 CI 一致）與 Inno Setup 6）**：
 
   ```powershell
   # 先在 MSYS2 UCRT64 執行 bash packaging/build_ffmpeg.sh
@@ -106,7 +106,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
   建置完成後產物位於 `dist/windows/MeetingSTT-Setup-0.1.0.exe`。正式發行時建議額外傳入 `-PythonStandaloneSha256`、`-UvSha256` 與 `-FfmpegSha256` 鎖定外部二進位檔雜湊值。
 
-- **macOS Apple Silicon（需已安裝 Node.js 20.19 以上與 Xcode Command Line Tools）**：
+- **macOS Apple Silicon（需已安裝 Node.js 24（與 CI 一致）與 Xcode Command Line Tools）**：
 
   ```bash
   (cd web && npm ci)

@@ -51,6 +51,23 @@ def _collect_run_blocks(data: dict[str, Any]) -> list[tuple[str, str]]:
     return blocks
 
 
+def test_node24_actions_and_web_build() -> None:
+    versions = {
+        "actions/checkout": "v6",
+        "actions/setup-python": "v6",
+        "actions/setup-node": "v6",
+        "actions/upload-artifact": "v6",
+        "actions/download-artifact": "v7",
+    }
+    for job in _load_workflow()["jobs"].values():
+        for step in job["steps"]:
+            action, _, version = step.get("uses", "").partition("@")
+            if action in versions:
+                assert version == versions[action], action
+            if action == "actions/setup-node":
+                assert str(step["with"]["node-version"]) == "24"
+
+
 def test_workflow_triggers_and_minimal_permissions() -> None:
     data = _load_workflow()
     triggers = _workflow_triggers(data)
@@ -99,8 +116,8 @@ def test_workflow_test_gate_and_dual_platform_build_jobs() -> None:
     assert "innosetup" in win_runs.lower(), "build-windows 必須確保安裝 Inno Setup"
     assert "packaging/windows/build_installer.ps1" in win_runs
 
-    win_uploads = [s for s in win_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@v4")]
-    assert len(win_uploads) == 1, "build-windows 必須透過 upload-artifact@v4 上傳安裝檔"
+    win_uploads = [s for s in win_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@v6")]
+    assert len(win_uploads) == 1, "build-windows 必須透過 upload-artifact@v6 上傳安裝檔"
     win_with = win_uploads[0].get("with", {})
     assert str(win_with.get("path", "")).splitlines()[0].endswith("*.exe")
     assert win_with.get("if-no-files-found") == "error"
@@ -118,8 +135,8 @@ def test_workflow_test_gate_and_dual_platform_build_jobs() -> None:
     assert "ffmpeg" in mac_runs and "ffprobe" in mac_runs
     assert "packaging/macos/build_dmg.sh" in mac_runs
 
-    mac_uploads = [s for s in mac_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@v4")]
-    assert len(mac_uploads) == 1, "build-macos 必須透過 upload-artifact@v4 上傳 .dmg"
+    mac_uploads = [s for s in mac_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@v6")]
+    assert len(mac_uploads) == 1, "build-macos 必須透過 upload-artifact@v6 上傳 .dmg"
     mac_with = mac_uploads[0].get("with", {})
     assert str(mac_with.get("path", "")).splitlines()[0].endswith("*.dmg")
     assert mac_with.get("if-no-files-found") == "error"
@@ -152,8 +169,8 @@ def test_workflow_release_job_draft_and_permissions() -> None:
     assert "inputs.publish_release" in rel_if, "release 條件必須支援手動 publish_release 開關"
 
     rel_steps = rel_job.get("steps", [])
-    downloads = [s for s in rel_steps if str(s.get("uses", "")).startswith("actions/download-artifact@v4")]
-    assert len(downloads) == 1, "release 工作必須透過 download-artifact@v4 下載產物"
+    downloads = [s for s in rel_steps if str(s.get("uses", "")).startswith("actions/download-artifact@v7")]
+    assert len(downloads) == 1, "release 工作必須透過 download-artifact@v7 下載產物"
     assert downloads[0].get("with", {}).get("merge-multiple") is True
 
     rel_runs = "\n".join(str(s.get("run", "")) for s in rel_steps)

@@ -35,10 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: 設定 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -56,10 +56,10 @@ jobs:
       - name: 執行核心後端單元測試（略過 macOS 實機測試）
         run: pytest -q
 
-      - name: 設定 Node.js 20
-        uses: actions/setup-node@v4
+      - name: 設定 Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
@@ -73,7 +73,7 @@ jobs:
     needs: test
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: 解析版本號與 CUDA 索引參數
         id: meta
@@ -108,10 +108,10 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8NoBOM
           Add-Content -Path $env:GITHUB_OUTPUT -Value "cuda_index_url=$cudaIndexUrl" -Encoding utf8NoBOM
 
-      - name: 設定 Node.js 20
-        uses: actions/setup-node@v4
+      - name: 設定 Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
@@ -143,7 +143,7 @@ jobs:
           & packaging/windows/build_installer.ps1 -Version "$env:VERSION" -CudaIndexUrl "$env:CUDA_INDEX_URL" -OutDir dist/windows
 
       - name: 上傳 Windows 單一安裝檔產物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: MeetingSTT-Setup-${{ steps.meta.outputs.version }}.exe
           path: |
@@ -158,7 +158,7 @@ jobs:
     needs: test
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: 解析版本號
         id: meta
@@ -182,10 +182,10 @@ jobs:
           fi
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: 設定 Node.js 20
-        uses: actions/setup-node@v4
+      - name: 設定 Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
@@ -210,7 +210,7 @@ jobs:
             --ffprobe-bin "$FFPROBE_BIN"
 
       - name: 上傳 macOS .dmg 映像檔產物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: MeetingSTT-${{ steps.meta.outputs.version }}-arm64.dmg
           path: |
@@ -224,13 +224,13 @@ jobs:
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: assets
           merge-multiple: true
@@ -246,7 +246,7 @@ jobs:
           version="${version%.exe}"
           test -s "assets/MeetingSTT-$version-arm64.dmg"
           python packaging/notices.py release assets "$version"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: MeetingSTT-licenses-and-sources
           path: assets/MeetingSTT-*.zip
@@ -292,7 +292,7 @@ jobs:
           printf 'is_prerelease=%s\n' "$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: 下載雙平台建置產物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: release-assets
           merge-multiple: true
