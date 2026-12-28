@@ -102,7 +102,7 @@ def test_workflow_test_gate_and_dual_platform_build_jobs() -> None:
     win_uploads = [s for s in win_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@v4")]
     assert len(win_uploads) == 1, "build-windows 必須透過 upload-artifact@v4 上傳安裝檔"
     win_with = win_uploads[0].get("with", {})
-    assert str(win_with.get("path", "")).endswith("*.exe")
+    assert str(win_with.get("path", "")).splitlines()[0].endswith("*.exe")
     assert win_with.get("if-no-files-found") == "error"
     assert win_with.get("retention-days") == 30
     assert "MeetingSTT-Setup-" in str(win_with.get("name", ""))
@@ -121,7 +121,7 @@ def test_workflow_test_gate_and_dual_platform_build_jobs() -> None:
     mac_uploads = [s for s in mac_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@v4")]
     assert len(mac_uploads) == 1, "build-macos 必須透過 upload-artifact@v4 上傳 .dmg"
     mac_with = mac_uploads[0].get("with", {})
-    assert str(mac_with.get("path", "")).endswith("*.dmg")
+    assert str(mac_with.get("path", "")).splitlines()[0].endswith("*.dmg")
     assert mac_with.get("if-no-files-found") == "error"
     assert mac_with.get("retention-days") == 30
     assert "MeetingSTT-" in str(mac_with.get("name", ""))
@@ -163,9 +163,9 @@ def test_workflow_release_job_draft_and_permissions() -> None:
         "--generate-notes",
         "--prerelease",
         "gh release create",
-        "gh release upload",
+        "Licenses.zip",
         "--repo",
-        "--clobber",
+        "ThirdParty-Sources.zip",
     ):
         assert token in rel_runs, f"release 工作缺少必要邏輯：{token}"
 

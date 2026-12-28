@@ -1,3 +1,4 @@
+import { AboutPage } from './pages/studio/AboutPage';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
@@ -94,6 +95,7 @@ export function AppRoutes() {
         <Route path="settings/asr" element={<AsrSettingsPage />} />
         <Route path="settings/pipeline" element={<PipelineSettingsPage />} />
         <Route path="system" element={<SystemStatusPage />} />
+        <Route path="about" element={<AboutPage />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

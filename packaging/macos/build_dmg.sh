@@ -388,6 +388,7 @@ rsync -a \
   "$REPO_ROOT/pipeline" "$APP_RES_DIR/"
 
 rsync -a \
+  "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/meeting_pipeline.py" \
   "$REPO_ROOT/pyproject.toml" \
   "$APP_RES_DIR/"
@@ -594,6 +595,11 @@ else
     install_executable "$EXTRACTED_UV" "$BIN_RES_DIR/uv"
   fi
 
+  if [[ -z "$FFMPEG_BIN" && -z "$FFPROBE_BIN" ]]; then
+    bash "$REPO_ROOT/packaging/build_ffmpeg.sh"
+    FFMPEG_BIN="$REPO_ROOT/build/media/ffmpeg"
+    FFPROBE_BIN="$REPO_ROOT/build/media/ffprobe"
+  fi
   # ffmpeg / ffprobe（直接以 required=1 呼叫，避免 `if !` 抑制函式內 set -e）
   bundle_optional_binary "ffmpeg" "$FFMPEG_BIN" "ffmpeg" 1 "$FFMPEG_SHA256" 1
   bundle_optional_binary "ffprobe" "$FFPROBE_BIN" "ffprobe" 1 "" 1
@@ -613,7 +619,13 @@ else
 
   # 預先安裝核心雲端＋系統匣依賴（明確不含 torch／mlx 等重型本機推論套件）
   log_info "預先安裝核心雲端與系統匣依賴（win-cloud,desktop）至隨附 Python..."
-  "$BIN_RES_DIR/uv" pip install --python "$BUNDLED_PYTHON" --no-cache "$APP_RES_DIR[win-cloud,desktop]"
+  "$BIN_RES_DIR/uv" pip install --python "$BUNDLED_PYTHON" --no-cache "pip>=26.2" -c "$REPO_ROOT/packaging/desktop-constraints.txt" "$APP_RES_DIR[win-cloud,desktop]"
+fi
+
+if [[ "$SMOKE_MODE" -eq 1 ]]; then
+  python3 "$REPO_ROOT/packaging/notices.py" stage "$RESOURCES_DIR" "$VERSION" --smoke
+else
+  "$BUNDLED_PYTHON" -I -B "$REPO_ROOT/packaging/notices.py" stage "$RESOURCES_DIR" "$VERSION" --out "$OUT_DIR"
 fi
 
 # 4. 寫入標準 Info.plist（LSUIElement=true，無終端視窗／純選單列系統匣應用）

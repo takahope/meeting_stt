@@ -2,6 +2,13 @@
 
 把一段已錄好的會議錄音，轉成**附說話者標籤的 `.srt` 字幕**、**繁體逐字稿 `_transcript.md`**、**引擎比對報告 `_ensemble_report.md`** 與 **AI 會議總結 `_summary.md`**。
 
+## 開源授權與第三方聲明
+
+© 2026 takahope。MeetingSTT 自有程式碼使用 [MIT License](LICENSE)，歡迎使用、修改、分享及商業利用，散布時請保留授權與著作權聲明。第三方程式與資料依各自授權提供。
+
+- [第三方聲明與來源](THIRD_PARTY_NOTICES.md) · [模型與詞典](MODEL_LICENSES.md) · [參與開發](CONTRIBUTING.md) · [安全回報](SECURITY.md)
+- 桌面版可於「工作台 → 關於與開源授權」離線查閱。請至 [GitHub Releases](https://github.com/takahope/meeting_stt/releases) 下載同版本的授權及第三方原始碼附件。發布前請閱讀[打包與授權驗收指南](docs/notes/desktop-installer-guide.md)。
+
 同一套 `pipeline/` 套件同時跑在兩個地方：
 
 - **Mac（Apple Silicon，主控端）**：MLX 在本機跑多個語音辨識引擎、LLM 校正、詞庫學習與總結。

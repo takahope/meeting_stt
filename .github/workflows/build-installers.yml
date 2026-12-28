@@ -65,7 +65,7 @@ jobs:
 
       - name: 安裝前端依賴、執行測試與建置
         working-directory: web
-        run: npm ci && npm test && npm run build
+        run: npm ci && npm audit && npm test && npm run build
 
   build-windows:
     name: 建置 Windows Per-User 單一安裝檔
@@ -126,6 +126,14 @@ jobs:
             }
           }
 
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: make diffutils tar xz curl mingw-w64-ucrt-x86_64-gcc
+      - name: 編譯可追溯的 FFmpeg
+        shell: msys2 {0}
+        run: bash packaging/build_ffmpeg.sh
+
       - name: 執行 Windows 安裝檔建置腳本
         shell: pwsh
         env:
@@ -138,7 +146,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MeetingSTT-Setup-${{ steps.meta.outputs.version }}.exe
-          path: dist/windows/*.exe
+          path: |
+            dist/windows/*.exe
+            dist/windows/windows-notices.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -183,22 +193,16 @@ jobs:
         working-directory: web
         run: npm ci
 
-      - name: 確認並安裝 ffmpeg 與 ffprobe
-        shell: bash
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-          command -v ffmpeg
-          command -v ffprobe
+      - name: 編譯可追溯的 FFmpeg
+        run: bash packaging/build_ffmpeg.sh
 
       - name: 執行 macOS .dmg 建置腳本
         shell: bash
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          FFMPEG_BIN="$(command -v ffmpeg)"
-          FFPROBE_BIN="$(command -v ffprobe)"
+          FFMPEG_BIN="$PWD/build/media/ffmpeg"
+          FFPROBE_BIN="$PWD/build/media/ffprobe"
           bash packaging/macos/build_dmg.sh \
             --version "$VERSION" \
             --out-dir dist/macos \
@@ -209,14 +213,50 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MeetingSTT-${{ steps.meta.outputs.version }}-arm64.dmg
-          path: dist/macos/*.dmg
+          path: |
+            dist/macos/*.dmg
+            dist/macos/macos-notices.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  compliance:
+    name: 雙平台授權、來源與 Python 安全性稽核
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: 核對兩平台版本及 pip-audit 掃描結果
+        run: |
+          python -m pip install pip-audit==2.10.1
+          python packaging/audit_desktop.py assets/windows-notices.zip
+          python packaging/audit_desktop.py assets/macos-notices.zip
+          shopt -s nullglob
+          installers=(assets/MeetingSTT-Setup-*.exe)
+          test "${#installers[@]}" -eq 1
+          version="${installers[0]#assets/MeetingSTT-Setup-}"
+          version="${version%.exe}"
+          test -s "assets/MeetingSTT-$version-arm64.dmg"
+          python packaging/notices.py release assets "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeetingSTT-licenses-and-sources
+          path: assets/MeetingSTT-*.zip
           if-no-files-found: error
           retention-days: 30
 
   release:
     name: 建立 GitHub Draft Release（草稿）
     runs-on: ubuntu-latest
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, compliance]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
     permissions:
       contents: write
@@ -266,7 +306,7 @@ jobs:
           MAC_ASSET="MeetingSTT-${VERSION}-arm64.dmg"
           test -f "release-assets/${WIN_ASSET}" || { echo "缺少 Windows 安裝檔：release-assets/${WIN_ASSET}" >&2; exit 1; }
           test -f "release-assets/${MAC_ASSET}" || { echo "缺少 macOS 映像檔：release-assets/${MAC_ASSET}" >&2; exit 1; }
-          (cd release-assets && sha256sum "${WIN_ASSET}" "${MAC_ASSET}" > SHA256SUMS.txt)
+          (cd release-assets && sha256sum "${WIN_ASSET}" "${MAC_ASSET}" "MeetingSTT-${VERSION}-Licenses.zip" "MeetingSTT-${VERSION}-ThirdParty-Sources.zip" > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
       - name: 建立或更新 GitHub Draft Release
@@ -284,11 +324,13 @@ jobs:
           MAC_ASSET="MeetingSTT-${VERSION}-arm64.dmg"
 
           cat > release-notes.md <<EOF
-          ## 會議語音轉錄工作台 ${TAG}（內部未簽章發行）
+          ## 會議語音轉錄工作台 ${TAG}（開源發行，未經商業簽章）
 
           ### 下載檔案說明
           - **Windows（Per-User 免管理員安裝）**：\`${WIN_ASSET}\`
           - **macOS（Apple Silicon）**：\`${MAC_ASSET}\`
+          - **雙平台授權原文**：MeetingSTT-${VERSION}-Licenses.zip
+          - **第三方原始碼與建置資料**：MeetingSTT-${VERSION}-ThirdParty-Sources.zip
           - **雜湊校驗檔**：\`SHA256SUMS.txt\`
 
           ### 首次放行指引（未採商業程式碼簽章）
@@ -302,50 +344,16 @@ jobs:
           > 本 Release 為自動產出之草稿（Draft），請維護者檢視檔案與校驗碼後再點擊 **Publish release** 公開。
           EOF
 
-          # 透過 GitHub REST API 檢查是否已存在同標籤 Release（區分已發布與草稿）
-          RELEASES_JSON="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
-          CLASSIFY_OUT="$(
-            RELEASES_JSON="$RELEASES_JSON" python3 - <<'PY'
-          import json
-          import os
-
-          tag = os.environ["TAG"]
-          pages = json.loads(os.environ["RELEASES_JSON"])
-          published = False
-          draft_ids = []
-          for page in pages:
-              for rel in page:
-                  if rel.get("tag_name") == tag:
-                      if rel.get("draft"):
-                          draft_ids.append(str(rel["id"]))
-                      else:
-                          published = True
-          print("PUBLISHED" if published else "CREATE")
-          for draft_id in draft_ids:
-              print(f"DRAFT:{draft_id}")
-          PY
-          )"
-
-          MODE="$(printf '%s\n' "$CLASSIFY_OUT" | head -n 1)"
-          if [[ "$MODE" == "PUBLISHED" ]]; then
-            echo "偵測到 ${TAG} 已公開發布，改以 --clobber 更新附件並保留既有公開狀態。"
-            gh release upload "$TAG" \
-              "release-assets/${WIN_ASSET}" \
-              "release-assets/${MAC_ASSET}" \
-              "release-assets/SHA256SUMS.txt" \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
-            exit 0
+          # 已公開的版本和人工編輯中的草稿均保留，避免覆寫。
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > existing-tags.txt
+          if grep -Fxq "$TAG" existing-tags.txt; then
+            echo "版本已存在，請保留既有附件並使用新版本號。"
+            exit 1
           fi
-
-          # 刪除同標籤舊草稿，避免重跑工作流程產生重複 Draft 或殘留舊校驗碼
-          while IFS= read -r line; do
-            if [[ "$line" == DRAFT:* ]]; then
-              DRAFT_ID="${line#DRAFT:}"
-              echo "移除舊草稿 Release ID：${DRAFT_ID}"
-              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_ID}"
-            fi
-          done <<< "$CLASSIFY_OUT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name' > git-tags.txt
+          if grep -Fxq "$TAG" git-tags.txt; then
+            gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha | grep -Fx "$GITHUB_SHA"
+          fi
 
           RELEASE_FLAGS=(
             --draft
@@ -361,6 +369,8 @@ jobs:
           gh release create "$TAG" \
             "release-assets/${WIN_ASSET}" \
             "release-assets/${MAC_ASSET}" \
+            "release-assets/MeetingSTT-${VERSION}-Licenses.zip" \
+            "release-assets/MeetingSTT-${VERSION}-ThirdParty-Sources.zip" \
             "release-assets/SHA256SUMS.txt" \
             --repo "$GITHUB_REPOSITORY" \
             "${RELEASE_FLAGS[@]}"

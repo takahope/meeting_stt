@@ -133,3 +133,13 @@ describe('Ticket 32 前端骨架', () => {
     expect(result.current).toBe(false);
   });
 });
+
+it('關於頁顯示本版授權並提供離線文件入口', async () => {
+  server.use(http.get('/licenses/index.json', () => HttpResponse.json({
+    version: '1.2.3', files: [{ file: 'frontend.txt', title: '網頁套件與字型' }],
+  })));
+  renderAppAt(['/studio/about']);
+  expect(await screen.findByText('v1.2.3')).toBeVisible();
+  expect(screen.getByRole('link', {name: /網頁套件與字型/})).toHaveAttribute('href', '/licenses/frontend.txt');
+  expect(screen.getByText(/2026 takahope/)).toBeVisible();
+});

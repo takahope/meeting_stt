@@ -19,7 +19,7 @@ param(
     [string]$PythonStandaloneSha256 = "",
     [string]$UvVersion = "0.5.14",
     [string]$UvSha256 = "",
-    [string]$FfmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-essentials_build.zip",
+    [string]$FfmpegUrl = "",
     [string]$FfmpegSha256 = "",
     [switch]$SkipWebBuild,
     [switch]$SkipBinaryDownload,
@@ -277,15 +277,18 @@ if (-not $SkipBinaryDownload) {
     }
     Copy-Item -Path $uvBinary.FullName -Destination (Join-Path $StageBinDir "uv.exe") -Force
 
-    # 2c. ffmpeg / ffprobe (Windows x64 essentials)
-    $ffmpegArchive = Join-Path $DownloadDir "ffmpeg-essentials.zip"
-    Download-File -Url $FfmpegUrl -Destination $ffmpegArchive -ExpectedSha256 $FfmpegSha256 -Label "ffmpeg"
-
-    $ffmpegExtractDir = Join-Path $DownloadDir "ffmpeg_extract"
-    if (Test-Path $ffmpegExtractDir) { Remove-Item -Path $ffmpegExtractDir -Recurse -Force }
-    Expand-Archive -Path $ffmpegArchive -DestinationPath $ffmpegExtractDir -Force
+    # 2c. 官方建置使用可追溯至原始碼的本機 FFmpeg 工具組。
+    $ffmpegExtractDir = Join-Path $RepoRoot "build/media"
+    if ($FfmpegUrl) {
+        $ffmpegArchive = Join-Path $DownloadDir "ffmpeg-tools.zip"
+        Download-File -Url $FfmpegUrl -Destination $ffmpegArchive -ExpectedSha256 $FfmpegSha256 -Label "ffmpeg"
+        $ffmpegExtractDir = Join-Path $DownloadDir "ffmpeg_extract"
+        if (Test-Path $ffmpegExtractDir) { Remove-Item -Path $ffmpegExtractDir -Recurse -Force }
+        Expand-Archive -Path $ffmpegArchive -DestinationPath $ffmpegExtractDir -Force
+    }
+    if (-not (Test-Path $ffmpegExtractDir)) { throw "請先在 MSYS2 UCRT64 執行 bash packaging/build_ffmpeg.sh。" }
     foreach ($toolName in @("ffmpeg.exe", "ffprobe.exe")) {
-        $toolFile = Get-ChildItem -Path $ffmpegExtractDir -Filter $toolName -Recurse | Select-Object -First 1
+        $toolFile = Get-ChildItem -Path $ffmpegExtractDir -Filter $toolName -Recurse:$([bool]$FfmpegUrl) | Select-Object -First 1
         if ($null -eq $toolFile) {
             throw "解壓縮 ffmpeg 壓縮檔後找不到 $toolName。"
         }
@@ -315,7 +318,7 @@ New-Item -ItemType Directory -Path $StageAppDir -Force | Out-Null
 
 # 僅複製白名單項目，避免把 .git、.venv、錄音或金鑰打包進安裝檔
 Copy-FilteredDirectory -SourceDir (Join-Path $RepoRoot "pipeline") -DestDir (Join-Path $StageAppDir "pipeline")
-foreach ($topFile in @("meeting_pipeline.py", "pyproject.toml", "README.md")) {
+foreach ($topFile in @("meeting_pipeline.py", "pyproject.toml", "README.md", "LICENSE")) {
     $srcPath = Join-Path $RepoRoot $topFile
     if (Test-Path $srcPath) {
         Copy-Item -Path $srcPath -Destination (Join-Path $StageAppDir $topFile) -Force
@@ -347,8 +350,11 @@ Copy-Item -Path $WebDist -Destination $StageWebDir -Recurse -Force
 Write-Step "步驟 4/5：預先安裝基礎雲端啟動依賴（win-cloud, desktop）"
 $env:PYTHONUTF8 = "1"
 $baseInstallSpec = "${StageAppDir}[win-cloud,desktop]"
-& $StageUvExe pip install --python $StagePythonExe $baseInstallSpec
+& $StageUvExe pip install --python $StagePythonExe "pip>=26.2" -c (Join-Path $RepoRoot "packaging/desktop-constraints.txt") $baseInstallSpec
 Assert-LastExitCode "安裝基礎雲端啟動依賴（win-cloud, desktop）"
+
+& $StagePythonExe -I -B (Join-Path $RepoRoot "packaging/notices.py") stage $StageDir $Version --out $ResolvedOutDir
+Assert-LastExitCode "核對 Windows 套件與授權文件"
 
 # 步驟 5：呼叫 Inno Setup 編譯器產出單一安裝檔
 Write-Step "步驟 5/5：呼叫 Inno Setup 編譯單一安裝檔"

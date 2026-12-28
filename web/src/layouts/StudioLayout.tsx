@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  Info,
   ArrowLeft,
   AudioLines,
   Home,
@@ -35,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/studio/settings/asr', label: 'ASR 引擎', icon: AudioLines },
   { to: '/studio/settings/llm', label: 'LLM 設定', icon: Cpu },
   { to: '/studio/system', label: '系統狀態', icon: Activity },
+  { to: '/studio/about', label: '關於與開源授權', icon: Info },
 ];
 
 const SIDEBAR_COLLAPSED_KEY = 'studio-sidebar-collapsed';

@@ -54,7 +54,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
    - `cuda_index_url`：Windows 按需安裝 GPU 套件之預設 PyTorch CUDA wheel 索引網址（預設 `https://download.pytorch.org/whl/cu124`）。
    - `publish_release`：布林開關（預設 `false`）；關閉時僅上傳 Actions Artifacts 供測試，勾選時額外建立 **GitHub Draft Release（草稿）**。
 
-工作流程會**先執行測試閘門（`test`）**（於 `ubuntu-latest` 執行後端 `pytest` 與前端 `npm ci && npm test && npm run build`），通過後才並行建置並上傳以下 Artifacts（保留 30 天）：
+工作流程會**先執行測試閘門（`test`）**（於 `ubuntu-latest` 執行後端 `pytest` 與前端 `npm ci && npm audit && npm test && npm run build`），通過後才並行建置並上傳以下 Artifacts（保留 30 天）：
 
 - Windows：`MeetingSTT-Setup-<version>.exe`
 - macOS（Apple Silicon）：`MeetingSTT-<version>-arm64.dmg`
@@ -80,15 +80,24 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
      ```
    - **網頁手動發布草稿**：於 **Actions → 建置雙平台桌面安裝檔 → Run workflow** 填入 `version` 並勾選 `publish_release`。
 3. **檢視草稿並手動發布**：
-   - 待 `test` → `build-windows` / `build-macos` → `release` 全數綠燈。
-   - 前往 **Releases** 頁面檢視自動建立的 Draft（若版本號含 `-`，如 `v0.1.0-rc.1`，會自動標記為 Pre-release），確認附掛 `.exe`、`.dmg` 與 `SHA256SUMS.txt` 後，點擊 **Publish release** 公開給同仁下載。
-   - 若同一標籤的草稿需重跑，工作流程會自動移除舊草稿後重建乾淨草稿；若該標籤已公開發布，則改以 `--clobber` 更新附件而不覆寫公開狀態。
+   - 待 `test` → `build-windows` / `build-macos` → `compliance` → `release` 全數綠燈。
+   - 前往 **Releases** 頁面檢視自動建立的 Draft（若版本號含 `-`，如 `v0.1.0-rc.1`，會自動標記為 Pre-release），確認附掛 `.exe`、`.dmg`、`Licenses.zip`、`ThirdParty-Sources.zip` 與 `SHA256SUMS.txt` 後，點擊 **Publish release** 公開給同仁下載。
+   - 如已有相同標籤的草稿或正式版，工作流程會停止建立新版，請使用新的版本號。請勿直接覆蓋已公開的附件。
+
+### 第三方授權與來源驗收
+
+1. 打包前由 Vite 收集實際用到的網頁模組，另列字型、Tailwind 和圖示。桌面打包時由內附 Python 執行 `packaging/notices.py stage`，產生 `web_dist/licenses` 與各平台的 notices.zip。出現新套件、授權變更或缺少條款時，請確認上游授權原文與適用義務，再更新 `licenses/frontend.json`、`licenses/python.json` 及必要的逐版授權文件。
+2. CI 在兩個平台以同一份 SHA256 已鎖定的 FFmpeg 9.1 來源編譯。Windows 使用 MSYS2 UCRT64 的 GCC 與 make，macOS 使用 Xcode Command Line Tools。執行 `bash packaging/build_ffmpeg.sh` 後，ffmpeg 和 ffprobe 位於 `build/media`。啟用內建解碼器與 PCM、AAC 編碼，停用網路輸入、外部自動偵測、裝置擷取與播放器。適用本機會議檔案。更新版本時同步核對來源雜湊、編譯旗標及授權。若另選外部二進位檔，必須另行確認完整對應來源。
+3. `compliance` 使用 pip-audit 檢查兩平台的已安裝版本。掃描失敗、有可用修補版本的漏洞會阻止建立草稿。沒有修補版本的漏洞列為警告，發布前請確認影響、記錄處置並檢查上游公告。npm audit 有警告時會中止前端建置。
+4. 本機可把 `windows-notices.zip` 與 `macos-notices.zip` 放入同一目錄，於同一版倉庫執行 `python3.12 packaging/notices.py release dist/combined 0.0.2`，目錄與版本請依實際產物代入。程式核對版本、平台及上游來源 SHA256，輸出兩份 ZIP。原始碼附件提供 FFmpeg、Pandoc、pypandoc、pystray、uv、certifi 涵蓋檔案及建置資料。各專案依原始碼內的建置說明重建，Pandoc 參考 `INSTALL.md` 與 `stack.yaml`。對應的 MeetingSTT 來源由同一版本標籤取得。
+5. 掛載 DMG、在 Windows 測試環境安裝 EXE，檢查工作台「關於與開源授權」的各項離線連結，核對 `tools.txt`、Python 套件版本、來源包、授權全文、可替換性與 SHA256SUMS.txt。逐版人工審查原生或靜態內嵌依賴，尤其是 Pandoc 的 Haskell 函式庫、uv 的 Rust 相依項、獨立 Python 與 wheel 內的原生函式庫。若缺少應提供的對應程式碼、腳本、版權或授權，保留草稿並補齊。自動掃描不涵蓋所有內嵌程式碼。發布後請讓對應原始碼與安裝檔一起持續可用。
 
 ### 方式三：本機手動建置
 
 - **Windows（PowerShell 7，需已安裝 Node.js 20 與 Inno Setup 6）**：
 
   ```powershell
+  # 先在 MSYS2 UCRT64 執行 bash packaging/build_ffmpeg.sh
   pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build_installer.ps1 `
     -Version "0.1.0" `
     -CudaIndexUrl "https://download.pytorch.org/whl/cu124" `
@@ -97,15 +106,11 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
   建置完成後產物位於 `dist/windows/MeetingSTT-Setup-0.1.0.exe`。正式發行時建議額外傳入 `-PythonStandaloneSha256`、`-UvSha256` 與 `-FfmpegSha256` 鎖定外部二進位檔雜湊值。
 
-- **macOS Apple Silicon（需已安裝 Node.js 20 與 FFmpeg）**：
+- **macOS Apple Silicon（需已安裝 Node.js 20.19 以上與 Xcode Command Line Tools）**：
 
   ```bash
-  brew install ffmpeg
-  bash packaging/macos/build_dmg.sh \
-    --version "0.1.0" \
-    --out-dir "dist/macos" \
-    --ffmpeg-bin "$(command -v ffmpeg)" \
-    --ffprobe-bin "$(command -v ffprobe)"
+  (cd web && npm ci)
+  bash packaging/macos/build_dmg.sh --version "0.1.0" --out-dir "dist/macos"
   ```
 
   建置完成後產物位於 `dist/macos/MeetingSTT-0.1.0-arm64.dmg`。若僅欲快速驗證打包結構，可加上 `--smoke --skip-web-build --keep-app`。正式發行時建議額外傳入 `--python-sha256`、`--uv-sha256` 與 `--ffmpeg-sha256` 鎖定外部二進位檔雜湊值；腳本亦會自動偵測並打包動態連結之 `ffmpeg`／`ffprobe` 相依 `.dylib`，並於封裝前執行 ad-hoc 簽署（`codesign --force --deep --sign -`）。
@@ -116,7 +121,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 > **內部發行聲明**
 >
-> 本安裝檔目前採**機構內部發行**，**不含商業程式碼簽章**（Windows EV Code Signing／Apple Developer Notarization），亦**不含遠端自動更新伺服器**。首次安裝或啟動時出現作業系統安全性提示屬正常現象，請向團隊維護者確認檔案來自內部 GitHub Actions 產物後，再依下方步驟放行。
+> 本專案採開源發行，**不含商業程式碼簽章**（Windows EV Code Signing／Apple Developer Notarization），亦**不含遠端自動更新伺服器**。首次安裝或啟動時出現作業系統安全性提示屬正常現象，請向團隊維護者確認檔案來自官方 GitHub Release後，再依下方步驟放行。
 
 ### Windows（Per-User 免 UAC 安裝）
 
