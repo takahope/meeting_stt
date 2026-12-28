@@ -109,9 +109,11 @@ export async function downloadJobFile(
   jobId: string,
   kind: string,
   fallbackFilename: string,
+  reviewVersion?: string,
 ): Promise<void> {
   const url = `/api/v1/jobs/${encodeURIComponent(jobId)}/files/${encodeURIComponent(kind)}?download=true`;
-  const resp = await fetch(url, {
+  const target = reviewVersion ? `${url}&review_version=${encodeURIComponent(reviewVersion)}` : url;
+  const resp = await fetch(target, {
     method: 'GET',
     headers: buildAuthHeaders(),
   });

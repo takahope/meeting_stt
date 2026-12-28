@@ -1,6 +1,6 @@
 """會議總結產生器。
 
-提示詞文字集中存放於 ``pipeline/prompts/summary.md``；
+提示詞範本為 ``pipeline/prompts/summary.md`` 和本機草稿用的 ``summary_qwen4.md``。
 ``generate_meeting_summary``／``run_meeting_summary`` 一律透過 Provider 介面呼叫 LLM，
 預設建立 ``AgyProvider``（agy CLI）。
 """
@@ -57,12 +57,21 @@ def format_rerun_command(
     transcript_path: Path,
     agy_model: str | None = None,
     provider_spec: str | None = None,
+    options: dict | None = None,
 ) -> str:
     cmd = [sys.executable, str(_CLI_PATH), "--summarize-only", str(transcript_path.resolve())]
     if provider_spec is not None:
         cmd += ["--summary-llm", provider_spec]
     elif agy_model:
         cmd += ["--agy-model", agy_model]
+    if options:
+        import json
+        if "method" in options:
+            cmd += ["--summary-method", options["method"]]
+        if "low_temperature" in options:
+            cmd.append("--low-temperature" if options["low_temperature"] else "--no-low-temperature")
+        if "sampling" in options:
+            cmd += ["--summary-sampling", json.dumps(options["sampling"])]
     return shlex.join(cmd)
 
 
@@ -105,8 +114,19 @@ def run_meeting_summary(
         agy_model = None  # 明確 Provider 不用 --agy-model
         provider_spec = getattr(provider, "name", None)
 
+    settings = getattr(provider, "summary_settings", None)
+    retry_spec = provider.summary_spec if isinstance(settings, dict) else provider_spec
+    retry_options = provider.summary_options if isinstance(settings, dict) else None
+    checked = (isinstance(settings, dict) and settings.get("method") == "checked") or provider_spec in (
+        "qwen4-checked", "qwen4-calibrated")
     transcript_text = transcript_path.read_text(encoding="utf-8")
-    prompt = build_agy_prompt(transcript_text)
+    if checked or provider_spec in ("qwen4-evidence", "qwen4-topics"):
+        prompt = ""
+    elif provider_spec in ("qwen4-draft", "qwen4-review"):
+        from pipeline.prompts import render
+        prompt = render("summary_qwen4.md", transcript_text=transcript_text)
+    else:
+        prompt = build_agy_prompt(transcript_text)
 
     if provider.max_prompt_bytes is not None:
         prompt_bytes = len(prompt.encode("utf-8"))
@@ -115,7 +135,7 @@ def run_meeting_summary(
                 f"逐字稿過長（提示詞 {prompt_bytes} bytes，"
                 f"上限 {provider.max_prompt_bytes}）；請將逐字稿分段後各別總結"
             )
-            _fail(reason, transcript_path, agy_model, provider_spec)
+            _fail(reason, transcript_path, agy_model, retry_spec, retry_options)
             return SummaryResult(ok=False, cancelled=False, error=reason, attempts=0)
 
     attempts_seen = 0
@@ -131,15 +151,45 @@ def run_meeting_summary(
     if effective_policy is None and getattr(provider, "locality", None) == "cloud":
         effective_policy = SUMMARY_RETRY_POLICY
 
-    try:
-        summary_text = invoke_provider_complete(
+    def _complete(user: str, schema: dict | None = None) -> str:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        return invoke_provider_complete(
             provider,
             system="",
-            user=prompt,
+            user=user,
+            json_schema=schema,
             cancel_token=cancel_token,
             on_attempt=_track_attempt,
             retry_policy=effective_policy,
         )
+
+    review = None
+    try:
+        evidence = None
+        if checked or provider_spec in ("qwen4-evidence", "qwen4-topics"):
+            from pipeline.summary_evidence import compose, extract
+
+            if getattr(provider, "locality", None) != "local":
+                raise ProviderError("證據模式僅支援本機模型")
+            if checked or provider_spec == "qwen4-topics":
+                from pipeline.summary_topics import aggregate, extract_segments
+                evidence = aggregate(extract_segments(transcript_text, _complete, balance=checked), _complete)
+            else:
+                evidence = extract(transcript_text, _complete)
+            if checked:
+                from pipeline.summary_checked import adjudicate, assess
+                sections = adjudicate(transcript_text, evidence, assess(transcript_text, _complete))
+                summary_text = compose(evidence, _complete, sections=sections)
+            else:
+                summary_text = compose(evidence, _complete)
+        else:
+            summary_text = _complete(prompt)
+        if checked or provider_spec in ("qwen4-review", "qwen4-evidence", "qwen4-topics"):
+            from pipeline.summary_review import review_summary
+
+            review = review_summary(transcript_text, summary_text.strip(), _complete, evidence=evidence)
+            summary_text = review.text
     except KeyboardInterrupt:
         temp_path.unlink(missing_ok=True)
         if cancel_token is not None:
@@ -157,14 +207,14 @@ def run_meeting_summary(
         temp_path.unlink(missing_ok=True)
         attempts = getattr(exc, "attempts", None) or attempts_seen or 1
         reason = str(exc)
-        _fail(reason, transcript_path, agy_model, provider_spec)
+        _fail(reason, transcript_path, agy_model, retry_spec, retry_options)
         return SummaryResult(ok=False, cancelled=False, error=reason, attempts=attempts)
 
     attempts_final = attempts_seen or 1
     summary = summary_text.strip()
     if not summary:
         reason = "Provider 沒有輸出任何內容"
-        _fail(reason, transcript_path, agy_model, provider_spec)
+        _fail(reason, transcript_path, agy_model, retry_spec, retry_options)
         return SummaryResult(ok=False, cancelled=False, error=reason, attempts=attempts_final)
 
     if cancel_token is not None and cancel_token.is_cancelled:
@@ -202,6 +252,26 @@ def run_meeting_summary(
     finally:
         temp_path.unlink(missing_ok=True)
 
+    if _implicit_agy:
+        from pipeline.summary_method import safe_name
+        settings = dict(model=safe_name(agy_model or "agy"), method="standard", low_temperature=False)
+    if isinstance(settings, dict):
+        import json
+        try:
+            with summary_path.with_name(summary_path.stem + "_settings.json").open("x", encoding="utf-8") as f:
+                json.dump(settings, f, ensure_ascii=False)
+        except OSError as exc:
+            print(f"[summary] 無法寫入總結設定紀錄：{exc}", file=sys.stderr)
+    if review is not None:
+        scores = " → ".join(str(r["weighted_total_score"]) for r in review.rounds)
+        status = "通過" if review.rounds[review.selected - 1]["pass_to_final"] else "未通過，請覆核"
+        print(f"[summary] 本機評審 {scores} 分，選用第 {review.selected} 輪（{status}）",
+              file=sys.stderr, flush=True)
+        try:
+            audit = review.save_audit(summary_path, provider_spec=provider_spec if (provider_spec or "").startswith("qwen4-") else None)
+            print(f"[summary] 評審紀錄 {audit}", file=sys.stderr)
+        except OSError as exc:
+            print(f"[summary] 總結已保存，但評審紀錄寫入失敗：{exc}", file=sys.stderr)
     return SummaryResult(ok=True, cancelled=False, error=None, attempts=attempts_final)
 
 
@@ -297,11 +367,12 @@ def _fail(
     transcript_path: Path,
     agy_model: str | None,
     provider_spec: str | None = None,
+    options: dict | None = None,
 ) -> bool:
     print(
         f"[summary] 會議總結失敗：{reason}\n"
         f"已保留字幕與逐字稿。修正後可執行以下指令只重新產生總結：\n"
-        f"  {format_rerun_command(transcript_path, agy_model, provider_spec)}",
+        f"  {format_rerun_command(transcript_path, agy_model, provider_spec, options)}",
         file=sys.stderr,
     )
     return False

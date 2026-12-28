@@ -626,9 +626,13 @@ class ResidentLlamaProvider:
         min_p: float = 0.0,
         max_tokens: int | None = None,
         context_size: int = 128000,
+        disable_json_thinking: bool = False,
+        assess_sampling: dict | None = None,
     ) -> None:
         self._model_path = model_path
         self._thinking = thinking
+        self._disable_json_thinking = disable_json_thinking
+        self._assess_sampling = assess_sampling
         self._manager = manager
         self._idle_timeout_min = idle_timeout_min
         self._extra_args = extra_args or []
@@ -650,18 +654,19 @@ class ResidentLlamaProvider:
         on_attempt: Callable[[AttemptProgress], None] | None = None,
     ) -> str:
         """呼叫常駐 llama-server。"""
+        sampling = dict(temperature=self._temperature, top_p=self._top_p,
+                        top_k=self._top_k, min_p=self._min_p)
+        if self._assess_sampling and json_schema and json_schema.get("name") == "assess":
+            sampling.update(self._assess_sampling)
         return self._manager.call(
             self._model_path,
-            self._thinking,
+            self._thinking and not (self._disable_json_thinking and json_schema is not None),
             system,
             user,
             json_schema,
             idle_timeout_min=self._idle_timeout_min,
             extra_args=self._extra_args,
-            temperature=self._temperature,
-            top_p=self._top_p,
-            top_k=self._top_k,
-            min_p=self._min_p,
+            **sampling,
             max_tokens=self._max_tokens,
             context_size=self._context_size,
             cancel_token=cancel_token,

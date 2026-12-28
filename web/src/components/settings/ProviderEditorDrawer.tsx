@@ -106,6 +106,8 @@ export function ProviderEditorDrawer({
     if (target.mode === 'edit') return target.provider.correction_reasoning_effort ?? '';
     return '';
   });
+  const [supportsJson, setSupportsJson] = useState(initialProvider?.supports_summary_json ?? false);
+  const [supportsSampling, setSupportsSampling] = useState(initialProvider?.supports_sampling ?? false);
   const [summaryReasoningEffort, setSummaryReasoningEffort] = useState<string>(() => {
     if (target.mode === 'edit') return target.provider.summary_reasoning_effort ?? '';
     return '';
@@ -383,6 +385,8 @@ export function ProviderEditorDrawer({
         api_key_env: apiKeyEnv.trim() || null,
         locality: locality === '' ? null : locality,
         correction_reasoning_effort: correctionReasoningEffort || null,
+        supports_sampling: supportsSampling,
+        supports_summary_json: supportsJson,
         summary_reasoning_effort: summaryReasoningEffort || null,
       };
       if (apiKeyAction === 'update' && apiKeyInput.trim()) {
@@ -646,6 +650,12 @@ export function ProviderEditorDrawer({
                   <option value="cloud">雲端（cloud）</option>
                 </select>
               </div>
+
+              <fieldset className="flex flex-col gap-2 text-ui-xs">
+                <legend className="mb-2">本機總結能力（確認端點支援後再勾選）</legend>
+                <label><input type="checkbox" checked={supportsJson} onChange={e => setSupportsJson(e.target.checked)} /> 支援 JSON Schema 分段複核</label>
+                <label><input type="checkbox" checked={supportsSampling} onChange={e => setSupportsSampling(e.target.checked)} /> 支援 temperature、top_p、top_k、min_p</label>
+              </fieldset>
 
               <div className="rounded-md bg-canvas border border-border p-3 flex flex-col gap-2.5">
                 <span className="text-ui-xs font-medium text-text-muted">

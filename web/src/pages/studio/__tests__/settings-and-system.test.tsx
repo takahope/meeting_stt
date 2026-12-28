@@ -111,6 +111,9 @@ describe('Ticket 37 + 46：LLM 設定、流程設定與系統狀態', () => {
 
       // 預設 LLM 下拉選單：local-only 時雲端選項不可選
       const summarySelect = screen.getByLabelText('預設總結 LLM（summary_llm）');
+      expect(within(summarySelect).queryByRole('option', {name: /進階版|精準版/})).toBeNull();
+      expect(screen.getByLabelText('整理方法')).toHaveValue('standard');
+      expect(screen.getByLabelText('低溫取樣')).not.toBeChecked();
       const cloudProfileOpt = within(summarySelect).getByRole('option', {
         name: /litellm-cloud/,
       }) as HTMLOptionElement;

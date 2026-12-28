@@ -552,7 +552,7 @@ def create_app(
         _bg_thread.start()
     from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
-    from fastapi.responses import FileResponse  # noqa: PLC0415
+    from fastapi.responses import FileResponse, Response  # noqa: PLC0415
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: PLC0415
     from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator  # noqa: PLC0415
     from pydantic_core import PydanticUndefined  # noqa: PLC0415
@@ -580,6 +580,18 @@ def create_app(
         max_attempts: int
         retry_in_sec: float | None = None
         last_error: str | None = None
+
+    class SummaryRoundOut(BaseModel):
+        score: int
+        passed: bool
+        codes: list[str]
+        issues: int
+
+    class SummaryReviewOut(BaseModel):
+        version: str
+        provider_spec: str | None = None
+        selected: int
+        rounds: list[SummaryRoundOut]
 
     class JobOut(BaseModel):
         """單筆任務摘要模型（已過濾敏感會議內容）。"""
@@ -617,6 +629,8 @@ def create_app(
         # ticket 48 新增欄位
         queue_position: int | None = None
         # ticket 49 新增欄位（補產會議總結執行期與資格狀態）
+        summary_settings: dict[str, Any] | None = None
+        summary_review: SummaryReviewOut | None = None
         summary_status: Literal["queued", "running", "cancelling", "cancelled", "failed"] | None = None
         summary_error: str | None = None
         summary_updated_at: str | None = None
@@ -635,6 +649,7 @@ def create_app(
         """單獨補產會議總結請求模型。"""
 
         summary_llm: str | None = None
+        summary_options: dict[str, Any] | None = None
         docx: bool | None = None
         force: bool = False
 
@@ -652,6 +667,7 @@ def create_app(
         domain: str | None = None
         correction_llm: str | None = None
         summary_llm: str | None = None
+        summary_options: dict[str, Any] | None = None
         no_correction: bool | None = None
         no_summary: bool | None = None
         docx: bool | None = None
@@ -1459,6 +1475,7 @@ def create_app(
         docx: bool | None = Form(None),
         correction_llm: str | None = Form(None),
         summary_llm: str | None = Form(None),
+        summary_options: str | None = Form(None),
         local_only: bool = Form(False),
         domain_override: str | None = Form(None, alias="domain"),
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
@@ -1532,6 +1549,8 @@ def create_app(
 
         # 隱私檢查（exit 2 鏡像，HTTP 400，必須在建立輸出目錄前執行）
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        explicit_options, options = _summary_options(
+            cfg, effective_summary_llm, summary_input, summary_options, disabled=effective_no_summary)
         _validate_llm_specs_and_privacy(
             cfg,
             privacy=privacy,
@@ -1568,6 +1587,7 @@ def create_app(
             "no_correction": effective_no_correction,
             "docx": effective_docx,
             "correction_llm": correction_llm,
+            **({"summary_options": explicit_options} if explicit_options else {}),
             "summary_llm": summary_llm,
             "local_only": local_only,
             "domain": dom,
@@ -1601,6 +1621,7 @@ def create_app(
             language=language,
             no_summary=effective_no_summary,
             effective_summary_llm=effective_summary_llm,
+            summary_options=options,
             effective_correction_llm=effective_correction_llm,
             no_correction=effective_no_correction or (effective_correction_llm is None),
             domain=dom,
@@ -2066,6 +2087,11 @@ def create_app(
         )
 
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        from pipeline.summary_method import layer
+        raw_options = (body.summary_options if "summary_options" in fields_set
+                       else layer(params.get("summary_llm"), params.get("summary_options")))
+        explicit_options, options = _summary_options(
+            cfg, effective_summary_llm, summary_llm_spec, raw_options, disabled=no_summary)
         _validate_llm_specs_and_privacy(
             cfg,
             privacy=privacy,
@@ -2254,6 +2280,7 @@ def create_app(
             "no_correction": no_correction,
             "docx": docx_flag,
             "correction_llm": correction_llm_spec,
+            **({"summary_options": explicit_options} if explicit_options else {}),
             "summary_llm": summary_llm_spec,
             "local_only": local_only,
             "domain": dom,
@@ -2308,6 +2335,7 @@ def create_app(
             language=language,
             no_summary=no_summary,
             effective_summary_llm=effective_summary_llm,
+            summary_options=options,
             effective_correction_llm=effective_correction_llm,
             no_correction=no_correction or (effective_correction_llm is None),
             domain=dom,
@@ -2567,6 +2595,9 @@ def create_app(
             cfg, body.summary_llm if body is not None else None
         )
 
+        _, options = _summary_options(cfg, effective_summary_llm,
+                                      body.summary_llm if body else None,
+                                      body.summary_options if body else None)
         if body is not None and body.docx is not None:
             effective_docx = bool(body.docx)
         elif pl is not None and getattr(pl, "docx", None) is not None:
@@ -2578,6 +2609,7 @@ def create_app(
             try:
                 provider = parse_provider(
                     effective_summary_llm,
+                    **({"summary_options": options} if options else {}),
                     purpose="summary",
                     profiles=getattr(cfg, "providers", {}),
                     llama_manager=llama_manager,
@@ -2968,6 +3000,23 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    def _summary_options(cfg, model, spec, raw, *, disabled=False):
+        from pipeline.summary_method import resolve_options, validate_options
+        from pipeline.llm.registry import parse_provider
+        import json
+
+        if disabled:
+            return {}, {}
+        try:
+            explicit = validate_options(json.loads(raw) if isinstance(raw, str) else raw)
+            options = resolve_options(cfg, spec, explicit)
+            if options:
+                parse_provider(model or "agy", profiles=getattr(cfg, "providers", {}),
+                               purpose="summary", summary_options=options)
+            return explicit, options
+        except (ValueError, OverflowError, RecursionError) as exc:
+            raise HTTPException(status_code=400, detail=f"總結設定無效：{exc}") from exc
+
     def _validate_llm_specs_and_privacy(
         cfg: Any,
         *,
@@ -2987,7 +3036,7 @@ def create_app(
         ]:
             if spec:
                 try:
-                    p = parse_provider(spec, profiles=providers)
+                    p = parse_provider(spec, profiles=providers, purpose="summary" if label == "summary_llm" else "correction")
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=f"{label} 規格不合法：{exc}") from exc
                 if privacy == "local-only" and p.locality == "cloud":
@@ -3038,6 +3087,7 @@ def create_app(
         docx: bool | None = Form(None),
         correction_llm: str | None = Form(None),
         summary_llm: str | None = Form(None),
+        summary_options: str | None = Form(None),
         local_only: bool = Form(False),
         domain_override: str | None = Form(None, alias="domain"),
         x_meeting_user: str | None = Header(None, alias="X-Meeting-User"),
@@ -3158,6 +3208,8 @@ def create_app(
 
         # ── 隱私檢查（同步 400）───────────────────────────────────────────
         privacy = "local-only" if local_only else (getattr(cfg, "privacy", None) or "allow-cloud")
+        explicit_options, options = _summary_options(
+            cfg, effective_summary_llm, summary_input, summary_options, disabled=effective_no_summary)
         _validate_llm_specs_and_privacy(
             cfg,
             privacy=privacy,
@@ -3282,6 +3334,7 @@ def create_app(
             "no_correction": effective_no_correction,
             "docx": effective_docx,
             "correction_llm": correction_llm,
+            **({"summary_options": explicit_options} if explicit_options else {}),
             "summary_llm": summary_llm,
             "local_only": local_only,
             "domain": dom,
@@ -3324,6 +3377,7 @@ def create_app(
             language=effective_language,
             no_summary=effective_no_summary,
             effective_summary_llm=effective_summary_llm,
+            summary_options=options,
             effective_correction_llm=effective_correction_llm,
             no_correction=effective_no_correction or (effective_correction_llm is None),
             domain=dom,
@@ -3711,6 +3765,8 @@ def create_app(
 
     def _is_llama_loading_for_spec(cfg: Any, spec: Any) -> bool:
         """判斷指定 Provider 規格是否指向正在載入中的常駐 llama-server。"""
+        if spec in ("qwen4-checked", "qwen4-calibrated"):
+            spec = "profile:qwen4"
         if llama_manager is None or not spec or not str(spec).startswith("profile:"):
             return False
         prof = getattr(cfg, "providers", {}).get(str(spec)[len("profile:"):])
@@ -3903,6 +3959,11 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         item = _with_live_job_fields(_sanitize_job(record))
+        from pipeline.summary_audit import read_summary_audit
+        audit = read_summary_audit(_resolve_job_files(record).get("summary"))
+        from pipeline.summary_method import read_settings
+        item["summary_settings"] = read_settings(_resolve_job_files(record).get("summary"))
+        item["summary_review"] = audit[0] if audit else None
         item["has_playable_audio"] = has_playable
         item["asr_engines"] = []
         raw_path = _resolve_job_raw_asr_path(record)
@@ -3943,11 +4004,12 @@ def create_app(
         job_id: str,
         kind: str,
         download: bool = False,
+        review_version: str | None = None,
         _auth: None = Depends(_check_auth),
     ) -> Any:
         """預覽或下載任務白名單產物。"""
         if (
-            kind not in _ALLOWED_FILE_KINDS
+            (kind not in _ALLOWED_FILE_KINDS and kind != "summary_review")
             or ".." in kind
             or "/" in kind
             or "\\" in kind
@@ -3968,6 +4030,20 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"任務不存在：{job_id}")
 
         resolved = _resolve_job_files(record)
+        if kind == "summary_review":
+            from pipeline.summary_audit import read_summary_audit
+            if not download or not review_version:
+                raise HTTPException(status_code=400, detail="請從總結詳情下載指定版本的評審紀錄")
+            audit = read_summary_audit(resolved.get("summary"))
+            if audit is None:
+                raise HTTPException(status_code=404, detail="此總結無評審紀錄")
+            meta, filename, raw = audit
+            if meta["version"] != review_version:
+                raise HTTPException(status_code=409, detail="總結版本已更新，請重新整理後再下載")
+            return Response(raw, media_type="application/json", headers={
+                "Content-Disposition": _content_disposition(filename, download=True),
+                "Cache-Control": "private, no-store",
+            })
         target_path = resolved.get(kind)
         if target_path is None or not target_path.is_file():
             raise HTTPException(
@@ -5016,6 +5092,8 @@ def create_app(
         api_key_set: bool
         api_key_masked: str | None = None
         correction_reasoning_effort: str | None = None
+        supports_sampling: bool | None = None
+        supports_summary_json: bool | None = None
         summary_reasoning_effort: str | None = None
         # llama-server 專用欄位（ticket 40）
         model_path: str | None = None
@@ -5045,6 +5123,7 @@ def create_app(
         llm: str | None = None
         correction_llm: str | None = None
         summary_llm: str | None = None
+        summary_options: dict[str, Any] | None = None
         providers: list[ProviderOut] = Field(default_factory=list)
         config_path: str | None = None
         presets: list[SettingsPresetOut] = Field(default_factory=list)
@@ -5060,6 +5139,8 @@ def create_app(
         locality: str | None = None
         api_key: str | None = Field(None, description="省略=不變、空字串=刪除、值=更新")
         correction_reasoning_effort: str | None = None
+        supports_sampling: bool | None = None
+        supports_summary_json: bool | None = None
         summary_reasoning_effort: str | None = None
         # llama-server 專用欄位（ticket 40）
         model_path: str | None = None
@@ -5096,6 +5177,7 @@ def create_app(
         llm: str | None = None
         correction_llm: str | None = None
         summary_llm: str | None = None
+        summary_options: dict[str, Any] | None = None
         providers: list[PutProviderIn] = Field(default_factory=list)
 
     class ListLlmModelsRequest(BaseModel):
@@ -5340,6 +5422,8 @@ def create_app(
             api_key_set=api_key_set,
             api_key_masked=api_key_masked,
             correction_reasoning_effort=prof.correction_reasoning_effort,
+            supports_sampling=prof.supports_sampling,
+            supports_summary_json=prof.supports_summary_json,
             summary_reasoning_effort=prof.summary_reasoning_effort,
         )
 
@@ -5354,6 +5438,7 @@ def create_app(
             privacy=getattr(cfg, "privacy", None),
             llm=getattr(cfg, "llm", None),
             correction_llm=getattr(cfg, "correction_llm", None),
+            summary_options=getattr(cfg, "summary_options", None),
             summary_llm=getattr(cfg, "summary_llm", None),
             providers=providers_out,
             config_path=str(write_path),
@@ -5471,6 +5556,7 @@ def create_app(
         domain: str | None = None
         correction_llm: str | None = None
         summary_llm: str | None = None
+        summary_options: dict[str, Any] | None = None
         no_summary: bool | None = None
         no_correction: bool | None = None
         docx: bool | None = None
@@ -5502,6 +5588,7 @@ def create_app(
         domain: str | None = None
         correction_llm: str | None = None
         summary_llm: str | None = None
+        summary_options: dict[str, Any] | None = None
         no_summary: bool | None = None
         no_correction: bool | None = None
         docx: bool | None = None
@@ -5556,6 +5643,7 @@ def create_app(
             language=pl.language,
             domain=pl.domain,
             correction_llm=pl.correction_llm,
+            summary_options=getattr(pl, "summary_options", None),
             summary_llm=pl.summary_llm,
             no_summary=pl.no_summary,
             no_correction=pl.no_correction,
@@ -5626,6 +5714,12 @@ def create_app(
                 detail=f"pipeline.timing_engine（{resolved_timing!r}）必須在 engines（{', '.join(resolved_engines)}）內",
             )
 
+        from types import SimpleNamespace
+        top = SimpleNamespace(summary_llm=getattr(cfg, "summary_llm", None), llm=getattr(cfg, "llm", None),
+                              summary_options=getattr(cfg, "summary_options", None), providers=new_profiles)
+        model = body.summary_llm if "summary_llm" in body.model_fields_set else getattr(pl_now, "summary_llm", None)
+        raw = body.summary_options if "summary_options" in body.model_fields_set else getattr(pl_now, "summary_options", None)
+        _summary_options(top, model or top.summary_llm or top.llm, model, raw)
         for field_label, spec in [
             ("pipeline.correction_llm", body.correction_llm),
             ("pipeline.summary_llm", body.summary_llm),
@@ -5633,7 +5727,8 @@ def create_app(
             if not spec:
                 continue
             try:
-                p = parse_provider(spec, profiles=new_profiles)
+                p = parse_provider(spec, profiles=new_profiles,
+                                   purpose="summary" if field_label.endswith("summary_llm") else "correction")
             except ValueError as exc:
                 raise HTTPException(
                     status_code=400,
@@ -5690,6 +5785,7 @@ def create_app(
                 "domain": cleaned_domain,
                 "correction_llm": body.correction_llm,
                 "summary_llm": body.summary_llm,
+                "summary_options": body.summary_options,
                 "no_summary": body.no_summary,
                 "no_correction": body.no_correction,
                 "docx": body.docx,
@@ -7176,9 +7272,21 @@ def create_app(
                     api_key_env=prov.api_key_env,
                     locality=locality_val,
                     correction_reasoning_effort=corr_effort,
+                    supports_sampling=bool(prov.supports_sampling),
+                    supports_summary_json=bool(prov.supports_summary_json),
                     summary_reasoning_effort=sum_effort,
                 )
 
+        from types import SimpleNamespace
+        current = _resolve_config()
+        def proposed(key):
+            return getattr(body, key) if key in body.model_fields_set else getattr(current, key, None)
+        model = proposed("summary_llm") or proposed("llm")
+        top = SimpleNamespace(summary_llm=model, summary_options=proposed("summary_options"), providers=new_profiles)
+        _summary_options(top, model, None, None)
+        pl = getattr(current, "pipeline", None)
+        if pl and (getattr(pl, "summary_options", None) or top.summary_options or pl.summary_llm in ("qwen4-checked", "qwen4-calibrated")):
+            _summary_options(top, pl.summary_llm or model, pl.summary_llm, pl.summary_options)
         # 3. 驗證 llm/correction_llm/summary_llm 規格
         for field_label, spec in [
             ("llm", body.llm),
@@ -7188,7 +7296,8 @@ def create_app(
             if not spec:
                 continue
             try:
-                p = parse_provider(spec, profiles=new_profiles)
+                p = parse_provider(spec, profiles=new_profiles,
+                                   purpose="summary" if field_label.endswith("summary_llm") else "correction")
             except ValueError as exc:
                 raise HTTPException(
                     status_code=400,
@@ -7210,6 +7319,7 @@ def create_app(
                 ("llm", body.llm),
                 ("correction_llm", body.correction_llm),
                 ("summary_llm", body.summary_llm),
+                ("summary_options", body.summary_options),
             ]:
                 if value is not None:
                     existing_data[fld] = value
@@ -7267,6 +7377,10 @@ def create_app(
                         prov_data["correction_reasoning_effort"] = corr_effort_out
                     if sum_effort_out is not None:
                         prov_data["summary_reasoning_effort"] = sum_effort_out
+                    if prov.supports_summary_json:
+                        prov_data["supports_summary_json"] = True
+                    if prov.supports_sampling:
+                        prov_data["supports_sampling"] = True
                 new_providers_dict[prov.name] = prov_data
 
             # 刪除從列表移除的 provider 的 secrets
@@ -8696,8 +8810,8 @@ def create_app(
             }
 
             # llama-server Provider
-            if spec.startswith("profile:"):
-                prof_name = spec[len("profile:"):]
+            if spec.startswith("profile:") or spec in ("qwen4-checked", "qwen4-calibrated"):
+                prof_name = spec[len("profile:"):] if spec.startswith("profile:") else "qwen4"
                 prof = getattr(cfg, "providers", {}).get(prof_name)
                 if prof is not None and getattr(prof, "kind", "") == "llama-server":
                     entry["kind"] = "llama-server"

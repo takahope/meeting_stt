@@ -35,6 +35,7 @@ def _all_paths(candidate: OutputSet) -> tuple[Path, ...]:
         candidate.srt,
         candidate.transcript,
         candidate.summary,
+        candidate.summary.with_name(candidate.summary.stem + "_settings.json"),
         candidate.ensemble_report,
         candidate.transcript_docx,
         candidate.summary_docx,
@@ -58,7 +59,7 @@ def summary_path_for(transcript_path: Path) -> Path:
     stem = name[: -len(_TRANSCRIPT_SUFFIX)]
     candidate = transcript_path.with_name(f"{stem}_summary.md")
     n = 1
-    while candidate.exists():
+    while candidate.exists() or candidate.with_name(candidate.stem + "_settings.json").exists():
         candidate = transcript_path.with_name(f"{stem}_summary_{n}.md")
         n += 1
     return candidate

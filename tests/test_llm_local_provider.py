@@ -241,3 +241,39 @@ def test_local_provider_cancel_aborts_active_request_and_skips_cloud_retry(monke
         p._stop()
         srv.shutdown()
         srv.server_close()
+
+
+def test_json_thinking_override_is_request_scoped(healthy, monkeypatch):
+    bodies = []
+
+    def capture(self, *args, **kwargs):
+        bodies.append(self._extra_body)
+        return "回覆"
+
+    monkeypatch.setattr(local_mod.OpenAICompatProvider, "complete", capture)
+    with LocalProvider("test.gguf", thinking=True, disable_json_thinking=True,
+                       temperature=0.3) as provider:
+        provider.complete("", "草稿")
+        provider.complete("", "評審", json_schema={"name": "test"})
+        provider.complete("", "草稿")
+    assert bodies[0] == bodies[2]
+    assert "chat_template_kwargs" not in bodies[0]
+    assert bodies[1] == {**bodies[0], "chat_template_kwargs": {"enable_thinking": False}}
+    assert provider._json_delegate is None
+
+
+def test_calibrated_local_assessment_sampling_is_isolated(healthy, monkeypatch):
+    from pipeline.config import ProviderProfile
+    from pipeline.llm.registry import parse_provider
+    bodies = []
+    def capture(self, *args, **kwargs):
+        bodies.append(self._extra_body)
+        return "回覆"
+    monkeypatch.setattr(local_mod.OpenAICompatProvider, "complete", capture)
+    profile = ProviderProfile(kind="llama-server", model_path="test.gguf")
+    with parse_provider("qwen4-calibrated",profiles={"qwen4":profile},purpose="summary") as provider:
+        for stage in ("segment","assess","compose"):
+            provider.complete("", "測試",json_schema={"name":stage})
+    assert bodies[0] == bodies[2]
+    assert bodies[1] == dict(bodies[0],temperature=0.1,top_p=0.8,top_k=10,min_p=0.03)
+    assert provider._assess_delegate is None

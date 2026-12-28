@@ -1120,3 +1120,105 @@ model = "kimi"
     assert captured_payloads[0]["reasoning_effort"] == "none"
     assert "reasoning_effort" not in captured_payloads[1]
     assert captured_payloads[2]["reasoning_effort"] == "low"
+
+
+@pytest.mark.parametrize("mode", ["qwen4-checked", "qwen4-calibrated"])
+def test_qwen_summary_modes_are_local_and_summary_only(tmp_path, mode):
+    client, _, _ = _make_client(tmp_path)
+    config = {"privacy": "local-only", "providers": [
+        {"name":"qwen4", "kind":"llama-server", "model_path":"/tmp/test.gguf"}]}
+    url = "/api/v1/settings/llm"
+    for key in ("llm", "correction_llm"):
+        assert client.put(url, json={**config, key:mode}).status_code == 400
+    saved = client.put(url, json={**config, "summary_llm": mode})
+    assert saved.status_code == 200, saved.text
+    assert client.get(url).json()["summary_llm"] == mode
+    pipeline = "/api/v1/settings/pipeline"
+    assert client.put(pipeline, json={"correction_llm":mode}).status_code == 400
+    assert client.put(pipeline, json={"summary_llm":mode}).status_code == 200
+    assert client.get(pipeline).json()["summary_llm"] == mode
+    status = client.get("/api/v1/system/status").json()
+    entry = next(p for p in status["llm"] if p["spec"] == mode)
+    assert entry["kind"] == "llama-server"
+
+
+def test_web_resummarize_records_actual_mode_and_replaces_review(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock
+    from pipeline.glossary.repo import open_job_repo
+
+    client, _, _ = _make_client(tmp_path, """
+privacy = "local-only"
+summary_llm = "profile:qwen4"
+[providers.qwen4]
+kind = "llama-server"
+model_path = "test.gguf"
+""")
+    folder = tmp_path / "jobs" / "demo"
+    folder.mkdir(parents=True, exist_ok=True)
+    transcript = folder / "demo_transcript.md"
+    transcript.write_text("**[00:00:01] 甲**　展示流程。")
+    repo = open_job_repo(f"sqlite:///{tmp_path / 'jobs.db'}")
+    repo.create_job("demo", audio_uri="demo.m4a", domain_tag="測試", job_status="llm_done",
+                    raw_asr_path=str(folder / "raw.json"), transcript_path=str(transcript))
+    repo.close()
+    responses = {
+        "segment": {"evidence":[dict(turn=1, topic="流程", kind="討論", quote="展示流程。")]},
+        "topics": {"groups":[]}, "assess": {"items":[]},
+        "compose": dict(highlights=[dict(text="展示流程", ids=[1])],discussion=[],decisions=[],tasks=[]),
+        "summary_critic": dict(violations=[],ratings=[dict(score=5,note="符合",instruction="保留")]*8),
+    }
+    def complete(**kwargs):
+        schema = kwargs.get("json_schema")
+        return json.dumps(responses[schema["name"]]) if schema else "一般總結"
+    monkeypatch.setattr("pipeline.llm.providers.local.LocalProvider.complete", Mock(side_effect=complete))
+    url = "/api/v1/jobs/demo"
+    for mode in ("qwen4-checked", "qwen4-calibrated", "profile:qwen4"):
+        res = client.post(url + "/summarize", json={"summary_llm":mode, "force":True})
+        assert res.status_code == 202, res.text
+        data = client.get(url).json()
+        review = data["summary_review"]
+        settings = data["summary_settings"]
+        assert settings["model"] == "test.gguf"
+        assert settings["low_temperature"] == (mode == "qwen4-calibrated")
+        assert settings["method"] == ("standard" if mode == "profile:qwen4" else "checked")
+        if mode == "profile:qwen4":
+            assert review is None
+        else:
+            assert review["provider_spec"] == mode
+            assert review["rounds"][0]["passed"]
+    assert len(list(folder.glob("*summary*.md"))) == 3
+    request = {"summary_llm":"profile:qwen4", "force":True,
+               "summary_options":{"method":"checked", "low_temperature":True}}
+    assert client.post(url + "/summarize", json=request).status_code == 202
+    result = client.get(url).json()
+    assert result["summary_settings"]["assessment"]["temperature"] == 0.1
+    assert result["summary_settings"]["base"]["temperature"] == 0.3
+    assert result["summary_review"]["rounds"][0]["passed"]
+    assert len(list(folder.glob("*summary*_settings.json"))) == 4
+    request["summary_llm"] = "agy"
+    assert client.post(url + "/summarize", json=request).status_code == 400
+    assert client.get(url).json()["summary_settings"] == result["summary_settings"]
+
+
+def test_summary_settings_layered_profiles_and_capabilities(tmp_path):
+    from pipeline.summary_method import LOW
+    client, _, _ = _make_client(tmp_path)
+    url = "/api/v1/settings/llm"
+    pipeline = "/api/v1/settings/pipeline"
+    config = dict(privacy="local-only", summary_llm="profile:other", providers=[
+        dict(name="other", kind="llama-server", model_path="other.gguf"),
+        dict(name="endpoint", kind="openai-compat", base_url="http://localhost:8081/v1",
+             supports_summary_json=True, supports_sampling=False)],
+        summary_options=dict(method="checked", low_temperature=True, sampling=LOW))
+    saved = client.put(url, json=config)
+    assert saved.status_code == 200, saved.text
+    assert client.get(url).json()["summary_options"] == config["summary_options"]
+    assert client.put(pipeline, json={"summary_llm":"profile:endpoint"}).status_code == 400
+    override = dict(low_temperature=False, sampling={})
+    res = client.put(pipeline, json={"summary_llm":"profile:endpoint", "summary_options":override})
+    assert res.status_code == 200, res.text
+    assert client.get(pipeline).json()["summary_options"] == override
+    config["providers"][1]["supports_summary_json"] = False
+    assert client.put(url, json=config).status_code == 400
+    assert client.put(pipeline, json={"summary_options":{"sampling":{"temperature":-1}}}).status_code == 400

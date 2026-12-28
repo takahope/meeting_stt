@@ -52,6 +52,8 @@ class LocalProvider:
         min_p: float = 0.0,
         max_tokens: int | None = None,
         context_size: int = 128000,
+        disable_json_thinking: bool = False,
+        assess_sampling: dict | None = None,
     ) -> None:
         """``thinking`` 為 None 時依 ``purpose`` 讀環境變數決定（ticket 26）：
 
@@ -78,6 +80,10 @@ class LocalProvider:
         self._min_p = min_p
         self._max_tokens = max_tokens
         self._context_size = context_size
+        self._disable_json_thinking = disable_json_thinking
+        self._assess_sampling = assess_sampling
+        self._json_delegate: OpenAICompatProvider | None = None
+        self._assess_delegate: OpenAICompatProvider | None = None
         self.name: str = f"local:{model_path}"
         self._proc: subprocess.Popen | None = None
         self._delegate: OpenAICompatProvider | None = None
@@ -115,6 +121,18 @@ class LocalProvider:
             max_tokens=self._max_tokens,
         )
         self._delegate = OpenAICompatProvider(base_url, model=self._model, extra_body=extra)
+
+        if self._disable_json_thinking:
+            # 與初稿共用同一個程序，僅結構化請求關閉思考。
+            self._json_delegate = OpenAICompatProvider(
+                base_url, model=self._model,
+                extra_body={**extra, "chat_template_kwargs": {"enable_thinking": False}},
+            )
+            if self._assess_sampling:
+                self._assess_delegate = OpenAICompatProvider(
+                    base_url, model=self._model,
+                    extra_body={**extra, **self._assess_sampling, "chat_template_kwargs": {"enable_thinking": False}},
+                )
 
         health_url = f"http://127.0.0.1:{port}/health"
         deadline = time.monotonic() + self._HEALTH_TIMEOUT_SEC
@@ -157,6 +175,8 @@ class LocalProvider:
                 self._proc.kill()
             self._proc = None
             self._delegate = None
+            self._json_delegate = None
+            self._assess_delegate = None
 
     # ── Provider 介面 ─────────────────────────────────────────────────────────
 
@@ -175,7 +195,12 @@ class LocalProvider:
         if self._delegate is None:
             self._start(cancel_token=cancel_token)
             atexit.register(self._stop)
-        return self._delegate.complete(
+        delegate = self._delegate
+        if json_schema is not None and self._json_delegate is not None:
+            delegate = self._json_delegate
+            if json_schema.get("name") == "assess" and self._assess_delegate is not None:
+                delegate = self._assess_delegate
+        return delegate.complete(
             system,
             user,
             json_schema,

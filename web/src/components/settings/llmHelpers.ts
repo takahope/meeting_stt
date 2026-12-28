@@ -28,6 +28,7 @@ export const LLAMA_STATE_META: Record<
 
 export function extractProfileNameFromSpec(spec: string | null | undefined): string | null {
   if (!spec) return null;
+  if (qwenSummaryLabel(spec)) return 'qwen4';
   if (spec.startsWith('profile:')) {
     const name = spec.slice('profile:'.length).trim();
     return name || null;
@@ -50,6 +51,7 @@ export function resolveSpecLocality(
   providers: Schemas['ProviderOut'][],
 ): Locality | null {
   if (!spec) return null;
+  if (qwenSummaryLabel(spec)) return providers.some(isQwenSummaryProfile) ? 'local' : null;
   if (spec.startsWith('profile:')) {
     const name = extractProfileNameFromSpec(spec);
     const found = providers.find((p) => p.name === name);
@@ -108,4 +110,17 @@ export function parseExtraArgs(raw: string): string[] {
 export function formatExtraArgs(args: string[] | null | undefined): string {
   if (!args || args.length === 0) return '';
   return args.join('\n');
+}
+
+export const QWEN_SUMMARY_MODES = [
+  { value: 'qwen4-checked', label: 'Qwen4 進階版（第六階段）' },
+  { value: 'qwen4-calibrated', label: 'Qwen4 精準版（第七階段）' },
+];
+
+export function isQwenSummaryProfile(p: Schemas['ProviderOut']) {
+  return p.name === 'qwen4' && p.kind === 'llama-server' && p.effective_locality === 'local' && Boolean(p.model_path);
+}
+
+export function qwenSummaryLabel(spec?: string | null) {
+  return QWEN_SUMMARY_MODES.find((mode) => mode.value === spec)?.label;
 }

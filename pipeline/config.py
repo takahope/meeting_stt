@@ -176,6 +176,8 @@ class ProviderProfile:
     correction_reasoning_effort: str | None = None
     """融合校正的思考模式強度（``openai-compat`` 選填：``none``／``minimal``／``low``／``medium``／``high``；``None`` 表示不傳送）。"""
 
+    supports_summary_json: bool = False
+    supports_sampling: bool = False
     summary_reasoning_effort: str | None = None
     """會議總結的思考模式強度（``openai-compat`` 選填：``none``／``minimal``／``low``／``medium``／``high``；``None`` 表示不傳送）。"""
 
@@ -301,6 +303,7 @@ class PipelineSettings:
     """融合校正 LLM Provider 規格字串。"""
 
     summary_llm: str | None = None
+    summary_options: dict | None = None
     """會議總結 LLM Provider 規格字串。"""
 
     no_summary: bool | None = None
@@ -403,6 +406,7 @@ class Config:
     llm: str | None = None
     correction_llm: str | None = None
     summary_llm: str | None = None
+    summary_options: dict | None = None
     agy_model: str | None = None
     glossary_url: str | None = None
     jobs_db: str | None = None
@@ -474,6 +478,8 @@ def _parse_providers(data: dict, path: Path) -> dict[str, ProviderProfile]:
                 api_key_env=prof_data.get("api_key_env"),
                 locality=locality_raw,
                 correction_reasoning_effort=correction_reasoning_effort,
+                supports_summary_json=prof_data.get("supports_summary_json") is True,
+                supports_sampling=prof_data.get("supports_sampling") is True,
                 summary_reasoning_effort=summary_reasoning_effort,
             )
 
@@ -688,6 +694,7 @@ def _parse_pipeline(data: dict, path: Path, asr_profiles: Mapping[str, AsrProvid
         domain=domain,
         correction_llm=correction_llm,
         summary_llm=summary_llm,
+        summary_options=pipeline_raw.get("summary_options"),
         no_summary=no_summary,
         no_correction=no_correction,
         docx=docx,
@@ -783,6 +790,9 @@ def load_config(config_path: Path | None = None) -> Config:
         asr_providers = _parse_asr_providers(data, path)
         pipeline = _parse_pipeline(data, path, asr_providers)
         voiceprint = _parse_voiceprint(data, path)
+        from pipeline.summary_method import validate_options
+        validate_options(data.get("summary_options"))
+        validate_options(getattr(pipeline, "summary_options", None))
 
         return Config(
             user=data.get("user"),
@@ -790,6 +800,7 @@ def load_config(config_path: Path | None = None) -> Config:
             llm=data.get("llm"),
             correction_llm=data.get("correction_llm"),
             summary_llm=data.get("summary_llm"),
+            summary_options=data.get("summary_options"),
             agy_model=data.get("agy_model"),
             glossary_url=data.get("glossary_url"),
             jobs_db=data.get("jobs_db"),

@@ -1,3 +1,4 @@
+import { SummaryOptions, modelSpec, optionsFor, type Options } from '../../components/settings/SummaryOptions';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -117,6 +118,7 @@ export function NewJobPage() {
   const [domain, setDomain] = useState('');
   const [createDomainOpen, setCreateDomainOpen] = useState(false);
   const [correctionLlm, setCorrectionLlm] = useState('');
+  const [options, setOptions] = useState<Options>({});
   const [summaryLlm, setSummaryLlm] = useState('');
   const [noCorrection, setNoCorrection] = useState(false);
   const [noSummary, setNoSummary] = useState(true);
@@ -273,10 +275,7 @@ export function NewJobPage() {
     if (correctionLlm && cloudProfileSet.has(correctionLlm)) {
       setCorrectionLlm('');
     }
-    if (summaryLlm && cloudProfileSet.has(summaryLlm)) {
-      setSummaryLlm('');
-    }
-  }, [effectiveLocalOnly, cloudProfileSet, correctionLlm, summaryLlm]);
+  }, [effectiveLocalOnly, cloudProfileSet, correctionLlm]);
 
   const domainOptions = useMemo(() => {
     const names = (domainsQuery.data?.domains ?? []).map((d) => d.name);
@@ -413,6 +412,7 @@ export function NewJobPage() {
       if (!noCorrection && correctionLlm) {
         fd.append('correction_llm', correctionLlm);
       }
+      if (!noSummary && Object.keys(options).length) fd.append('summary_options', JSON.stringify(options));
       if (!noSummary && summaryLlm) {
         fd.append('summary_llm', summaryLlm);
       }
@@ -1138,6 +1138,11 @@ export function NewJobPage() {
                     );
                   })}
                 </select>
+                {effectiveLocalOnly && cloudProfileSet.has(summaryLlm) && !noSummary &&
+                  <p role="alert" className="text-danger text-ui-xs">僅限本機模式無法使用所選雲端模型，請選擇本機模型或停用總結。</p>}
+                <SummaryOptions loading={pipelineQuery.isLoading || llmSettingsQuery.isLoading} providers={providers} value={options} onChange={setOptions} disabled={noSummary}
+                  model={modelSpec(summaryLlm || pipelineQuery.data?.summary_llm || llmSettingsQuery.data?.summary_llm || llmSettingsQuery.data?.llm)}
+                  inherited={optionsFor(llmSettingsQuery.data, pipelineQuery.data)} />
                 {!effectiveLocalOnly && providers.some((p) => p.effective_locality !== 'local') ? null : (
                   serviceLocalOnly ? (
                     <p className="text-ui-xs text-text-muted">

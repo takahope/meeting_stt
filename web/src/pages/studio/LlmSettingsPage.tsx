@@ -1,3 +1,4 @@
+import { SummaryOptions, modelSpec, optionsFor, type Options } from '../../components/settings/SummaryOptions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, Lock, Plus, Save, Server } from 'lucide-react';
@@ -48,6 +49,8 @@ function toPutProvider(p: Schemas['ProviderOut']): Schemas['PutProviderIn'] {
     api_key_env: p.api_key_env ?? null,
     locality: p.locality ?? null,
     correction_reasoning_effort: p.correction_reasoning_effort ?? null,
+    supports_sampling: p.supports_sampling,
+    supports_summary_json: p.supports_summary_json,
     summary_reasoning_effort: p.summary_reasoning_effort ?? null,
   };
 }
@@ -80,6 +83,7 @@ export function LlmSettingsPage() {
   const [draftPrivacy, setDraftPrivacy] = useState<string>('allow-cloud');
   const [draftLlm, setDraftLlm] = useState<string>('');
   const [draftCorrectionLlm, setDraftCorrectionLlm] = useState<string>('');
+  const [options, setOptions] = useState<Options>({});
   const [draftSummaryLlm, setDraftSummaryLlm] = useState<string>('');
   const [defaultsDirty, setDefaultsDirty] = useState(false);
 
@@ -102,7 +106,8 @@ export function LlmSettingsPage() {
     setDraftPrivacy(data.privacy ?? 'allow-cloud');
     setDraftLlm(data.llm ?? '');
     setDraftCorrectionLlm(data.correction_llm ?? '');
-    setDraftSummaryLlm(data.summary_llm ?? '');
+    setDraftSummaryLlm(modelSpec(data.summary_llm));
+    setOptions(optionsFor(data));
     setDefaultsDirty(false);
     if (!hasAutoOpenedRef.current && (data.providers ?? []).length > 0) {
       hasAutoOpenedRef.current = true;
@@ -182,6 +187,7 @@ export function LlmSettingsPage() {
     privacy: draftPrivacy,
     llm: draftLlm || null,
     correction_llm: draftCorrectionLlm || null,
+    summary_options: options,
     summary_llm: draftSummaryLlm || null,
     providers: nextProviders,
   });
@@ -272,7 +278,8 @@ export function LlmSettingsPage() {
       privacy: draftPrivacy,
       llm: draftLlm === refSpec ? null : draftLlm || null,
       correction_llm: draftCorrectionLlm === refSpec ? null : draftCorrectionLlm || null,
-      summary_llm: draftSummaryLlm === refSpec ? null : draftSummaryLlm || null,
+      summary_options: options,
+      summary_llm: extractProfileNameFromSpec(draftSummaryLlm) === name ? null : draftSummaryLlm || null,
       providers: nextProviders,
     };
     try {
@@ -611,6 +618,8 @@ export function LlmSettingsPage() {
                 providers={providers}
                 privacy={draftPrivacy}
               />
+              <SummaryOptions model={draftSummaryLlm || draftLlm} providers={providers} value={options}
+                onChange={next => { setOptions(next); setDefaultsDirty(true); }} />
             </div>
           </section>
         </div>

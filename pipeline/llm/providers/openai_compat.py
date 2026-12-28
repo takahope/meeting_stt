@@ -350,12 +350,14 @@ class OpenAICompatProvider:
         model: str = "default",
         locality_override: Literal["local", "cloud"] | None = None,
         extra_body: dict | None = None,
+        assess_sampling: dict | None = None,
         api_key: str | None = None,
         api_key_env: str | None = None,
         *,
         transport: TransportFn | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        self._assess_sampling = assess_sampling
         self._extra_body: dict = dict(extra_body or {})
         self._model = model
         self._api_key = api_key
@@ -449,7 +451,10 @@ class OpenAICompatProvider:
             ) from exc
 
         try:
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+                raise ProviderError("模型輸出因長度上限遭截斷，請調整輸出或上下文長度", retryable=False)
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ProviderError(
                 _redact_secret(f"回應格式異常（{url}）：{exc}", api_key),
@@ -481,6 +486,8 @@ class OpenAICompatProvider:
         messages.append({"role": "user", "content": user})
 
         payload: dict = {"model": self._model, "messages": messages, **self._extra_body}
+        if self._assess_sampling and json_schema and json_schema.get("name") == "assess":
+            payload.update(self._assess_sampling)
         if json_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",

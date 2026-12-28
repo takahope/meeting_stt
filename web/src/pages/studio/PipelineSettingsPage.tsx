@@ -1,3 +1,4 @@
+import { SummaryOptions, modelSpec, optionsFor, type Options } from '../../components/settings/SummaryOptions';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, Lock, RotateCcw, Save } from 'lucide-react';
@@ -32,6 +33,7 @@ interface PipelineFormState {
   domain: string;
   correction_llm: string;
   summary_llm: string;
+  summary_options: Options;
   docx: boolean;
   no_correction: boolean;
   no_summary: boolean;
@@ -50,7 +52,8 @@ function buildInitialForm(data: Schemas['PipelineSettingsOut']): PipelineFormSta
     engine_languages: { ...(data.engine_languages ?? {}) },
     domain: data.domain ?? '',
     correction_llm: data.correction_llm ?? '',
-    summary_llm: data.summary_llm ?? '',
+    summary_llm: modelSpec(data.summary_llm),
+    summary_options: optionsFor(data),
     docx: data.docx ?? data.effective_docx,
     no_correction: data.no_correction ?? data.effective_no_correction,
     no_summary: data.no_summary ?? data.effective_no_summary,
@@ -215,7 +218,10 @@ export function PipelineSettingsPage() {
     if (dirtyFields.has('language')) payload.language = form.language || null;
     if (dirtyFields.has('domain')) payload.domain = form.domain.trim() || null;
     if (dirtyFields.has('correction_llm')) payload.correction_llm = form.correction_llm || null;
-    if (dirtyFields.has('summary_llm')) payload.summary_llm = form.summary_llm || null;
+    if (dirtyFields.has('summary_options') || dirtyFields.has('summary_llm')) {
+      payload.summary_options = form.summary_options;
+      payload.summary_llm = form.summary_llm || null;
+    }
     if (dirtyFields.has('no_summary')) payload.no_summary = form.no_summary;
     if (dirtyFields.has('no_correction')) payload.no_correction = form.no_correction;
     if (dirtyFields.has('docx')) payload.docx = form.docx;
@@ -537,6 +543,9 @@ export function PipelineSettingsPage() {
                     : undefined
                 }
               />
+              <SummaryOptions loading={llmSettingsQuery.isLoading} model={form.summary_llm || inheritedSummaryLlm} providers={providers}
+                inherited={optionsFor(llmSettingsQuery.data)} value={form.summary_options}
+                onChange={next => updateField('summary_options', next)} />
             </section>
 
             <section

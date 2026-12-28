@@ -153,6 +153,7 @@ test.describe('Playwright E2E 冒煙測試（打真實 meeting serve）', () => 
   }) => {
     await page.goto(`${baseUrl}/studio/jobs/new`);
 
+    await page.getByRole('tab', { name: '匯入 raw_asr.json' }).click();
     await page.getByLabel('選擇 raw_asr.json 檔案').setInputFiles(FIXTURE_PATH);
     await expect(page.getByText('sample_asr_fixture.json')).toBeVisible();
 

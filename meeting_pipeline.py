@@ -108,7 +108,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     def _build_summary_provider():
         profiles = load_config(getattr(args, "config", None)).providers
-        return parse_provider(args._effective_summary_llm, purpose="summary", profiles=profiles)
+        return parse_provider(args._effective_summary_llm, purpose="summary", profiles=profiles,
+                              **({"summary_options": args.summary_options} if args.summary_options else {}))
 
     with sigint_cancel_scope(token):
         try:

@@ -450,6 +450,17 @@
             ],
             "title": "Summary Llm"
           },
+          "summary_options": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
+          },
           "timing_engine": {
             "anyOf": [
               {
@@ -630,6 +641,17 @@
               }
             ],
             "title": "Summary Llm"
+          },
+          "summary_options": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
           },
           "timing_engine": {
             "anyOf": [
@@ -2279,6 +2301,28 @@
               }
             ]
           },
+          "summary_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SummaryReviewOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary_settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Settings"
+          },
           "summary_status": {
             "anyOf": [
               {
@@ -3384,6 +3428,18 @@
             ],
             "title": "Summary Llm"
           },
+          "summary_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
+          },
           "timing_engine": {
             "anyOf": [
               {
@@ -3634,6 +3690,28 @@
               }
             ],
             "title": "Summary Thinking"
+          },
+          "supports_sampling": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Sampling"
+          },
+          "supports_summary_json": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Summary Json"
           },
           "temperature": {
             "anyOf": [
@@ -4047,6 +4125,18 @@
             ],
             "title": "Summary Llm"
           },
+          "summary_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
+          },
           "timing_engine": {
             "anyOf": [
               {
@@ -4248,6 +4338,28 @@
             ],
             "title": "Summary Thinking"
           },
+          "supports_sampling": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Sampling"
+          },
+          "supports_summary_json": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Summary Json"
+          },
           "temperature": {
             "anyOf": [
               {
@@ -4355,6 +4467,18 @@
               }
             ],
             "title": "Summary Llm"
+          },
+          "summary_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
           }
         },
         "title": "PutSettingsLlmRequest",
@@ -4708,6 +4832,18 @@
             ],
             "title": "Summary Llm"
           },
+          "summary_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
+          },
           "timing_engine": {
             "anyOf": [
               {
@@ -5059,6 +5195,18 @@
               }
             ],
             "title": "Summary Llm"
+          },
+          "summary_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
           }
         },
         "title": "SettingsLlmResponse",
@@ -5166,9 +5314,89 @@
               }
             ],
             "title": "Summary Llm"
+          },
+          "summary_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Options"
           }
         },
         "title": "SummarizeJobRequest",
+        "type": "object"
+      },
+      "SummaryReviewOut": {
+        "properties": {
+          "provider_spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Spec"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/SummaryRoundOut"
+            },
+            "title": "Rounds",
+            "type": "array"
+          },
+          "selected": {
+            "title": "Selected",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "selected",
+          "rounds"
+        ],
+        "title": "SummaryReviewOut",
+        "type": "object"
+      },
+      "SummaryRoundOut": {
+        "properties": {
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Codes",
+            "type": "array"
+          },
+          "issues": {
+            "title": "Issues",
+            "type": "integer"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "score": {
+            "title": "Score",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "score",
+          "passed",
+          "codes",
+          "issues"
+        ],
+        "title": "SummaryRoundOut",
         "type": "object"
       },
       "SystemStatusResponse": {
@@ -7639,6 +7867,22 @@
               "default": false,
               "title": "Download",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "review_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Review Version"
             }
           }
         ],

@@ -43,6 +43,10 @@ def add_llm_args(parser: argparse.ArgumentParser) -> None:
         metavar="SPEC",
         help="LLM Provider 規格（例如 agy、claude、local:/path.gguf）",
     )
+    parser.add_argument("--summary-sampling", type=json.loads, metavar="JSON",
+                        help="自訂四項取樣參數，傳入 {} 恢復預設")
+    parser.add_argument("--summary-method", choices=("standard", "checked"), help="整理方法")
+    parser.add_argument("--low-temperature", action=argparse.BooleanOptionalAction, help="低溫取樣")
     parser.add_argument(
         "--summary-llm",
         metavar="SPEC",
@@ -109,14 +113,27 @@ def resolve_llm_args(
         if getattr(args, "agy_model", None) is None:
             args.agy_model = getattr(config, "agy_model", None)
 
+    from pipeline.summary_method import resolve_options
+    override = dict(sampling=getattr(args, "summary_sampling", None),
+                    method=getattr(args, "summary_method", None), low_temperature=getattr(args, "low_temperature", None))
+    try:
+        args.summary_options = resolve_options(config, args.summary_llm or args.llm,
+                                               {k: v for k, v in override.items() if v is not None})
+    except ValueError as exc:
+        parser.error(str(exc))
     # 驗證 Provider 規格 & 隱私限制
     to_check: list[tuple[str, str]] = []
     if summary_llm_explicit and effective_summary_llm:
         to_check.append(("--summary-llm / --llm", effective_summary_llm))
 
+    elif args.summary_options and not getattr(args, "no_summary", False):
+        to_check.append(("--summary-method", "agy"))
     for flag_name, spec in to_check:
         try:
-            p = parse_provider(spec, profiles=config.providers)
+            if args.summary_options and not getattr(args, "no_summary", False):
+                p = parse_provider(spec, profiles=config.providers, purpose="summary", summary_options=args.summary_options)
+            else:
+                p = parse_provider(spec, profiles=config.providers)
         except ValueError as exc:
             parser.error(str(exc))
         if args.privacy == "local-only" and p.locality == "cloud":
@@ -161,7 +178,7 @@ def resolve_correction_llm_args(
         return None
 
     try:
-        p = parse_provider(spec, profiles=getattr(config, "providers", {}))
+        p = parse_provider(spec, purpose="correction", profiles=getattr(config, "providers", {}))
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -752,7 +769,8 @@ def _run_import_raw(
                     else generate_meeting_summary
                 )
                 if effective_summary_llm:
-                    provider = parse_provider(effective_summary_llm, purpose="summary", profiles=config.providers)
+                    provider = parse_provider(effective_summary_llm, purpose="summary", profiles=config.providers,
+                                              **({"summary_options": args.summary_options} if args.summary_options else {}))
                     res = run_cli_summary(
                         outputs.transcript,
                         summary_path_out,
@@ -914,6 +932,7 @@ def _run_summarize(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
                 provider = parse_provider(
                     effective_summary_llm,
                     purpose="summary",
+                    **({"summary_options": args.summary_options} if args.summary_options else {}),
                     profiles=load_config(getattr(args, "config", None)).providers,
                 )
                 res = run_cli_summary(
@@ -1502,6 +1521,9 @@ def _run_transcribe(args: argparse.Namespace, parser: argparse.ArgumentParser) -
             config=getattr(args, "config", None),
             llm=getattr(args, "llm", None),
             summary_llm=getattr(args, "summary_llm", None),
+            summary_method=getattr(args, "summary_method", None),
+            low_temperature=getattr(args, "low_temperature", None),
+            summary_sampling=getattr(args, "summary_sampling", None),
             local_only=getattr(args, "local_only", False),
             agy_model=getattr(args, "agy_model", None),
             # 票號 13 新旗標

@@ -1250,6 +1250,8 @@ export interface components {
             speakers?: string | null;
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: string | null;
             /** Timing Engine */
             timing_engine?: string | null;
             /**
@@ -1310,6 +1312,8 @@ export interface components {
             speakers?: string | null;
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: string | null;
             /**
              * Timing Engine
              * @description 計時引擎覆寫（須在本次啟用的 engines 內）
@@ -2090,6 +2094,11 @@ export interface components {
             /** Summary Queue Position */
             summary_queue_position?: number | null;
             summary_retry_info?: components["schemas"]["RetryInfoOut"] | null;
+            summary_review?: components["schemas"]["SummaryReviewOut"] | null;
+            /** Summary Settings */
+            summary_settings?: {
+                [key: string]: unknown;
+            } | null;
             /** Summary Status */
             summary_status?: ("queued" | "running" | "cancelling" | "cancelled" | "failed") | null;
             /** Summary Updated At */
@@ -2530,6 +2539,10 @@ export interface components {
             no_summary?: boolean | null;
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: {
+                [key: string]: unknown;
+            } | null;
             /** Timing Engine */
             timing_engine?: string | null;
             /** Voiceprint Enabled */
@@ -2614,6 +2627,10 @@ export interface components {
             summary_reasoning_effort?: string | null;
             /** Summary Thinking */
             summary_thinking?: boolean | null;
+            /** Supports Sampling */
+            supports_sampling?: boolean | null;
+            /** Supports Summary Json */
+            supports_summary_json?: boolean | null;
             /** Temperature */
             temperature?: number | null;
             /** Top K */
@@ -2753,6 +2770,10 @@ export interface components {
             no_summary?: boolean | null;
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: {
+                [key: string]: unknown;
+            } | null;
             /** Timing Engine */
             timing_engine?: string | null;
             /** Voiceprint Enabled */
@@ -2806,6 +2827,10 @@ export interface components {
             summary_reasoning_effort?: string | null;
             /** Summary Thinking */
             summary_thinking?: boolean | null;
+            /** Supports Sampling */
+            supports_sampling?: boolean | null;
+            /** Supports Summary Json */
+            supports_summary_json?: boolean | null;
             /** Temperature */
             temperature?: number | null;
             /** Top K */
@@ -2836,6 +2861,10 @@ export interface components {
             providers?: components["schemas"]["PutProviderIn"][];
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * PutSpeakersResponse
@@ -2937,6 +2966,10 @@ export interface components {
             stage?: ("from_audio" | "from_fusion") | null;
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: {
+                [key: string]: unknown;
+            } | null;
             /** Timing Engine */
             timing_engine?: string | null;
         };
@@ -3077,6 +3110,10 @@ export interface components {
             providers?: components["schemas"]["ProviderOut"][];
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * SettingsPresetOut
@@ -3131,6 +3168,32 @@ export interface components {
             force: boolean;
             /** Summary Llm */
             summary_llm?: string | null;
+            /** Summary Options */
+            summary_options?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** SummaryReviewOut */
+        SummaryReviewOut: {
+            /** Provider Spec */
+            provider_spec?: string | null;
+            /** Rounds */
+            rounds: components["schemas"]["SummaryRoundOut"][];
+            /** Selected */
+            selected: number;
+            /** Version */
+            version: string;
+        };
+        /** SummaryRoundOut */
+        SummaryRoundOut: {
+            /** Codes */
+            codes: string[];
+            /** Issues */
+            issues: number;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number;
         };
         /**
          * SystemStatusResponse
@@ -4533,6 +4596,7 @@ export interface operations {
         parameters: {
             query?: {
                 download?: boolean;
+                review_version?: string | null;
             };
             header?: never;
             path: {

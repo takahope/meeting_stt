@@ -1,3 +1,5 @@
+import { SummaryReviewPanel } from '../../components/jobs/SummaryReviewPanel';
+import { qwenSummaryLabel } from '../../components/settings/llmHelpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -219,7 +221,7 @@ export function JobDetailPage() {
   const canPreviewCurrentTab = Boolean(id && job && availableSet.has(activeTab));
 
   const fileQuery = useQuery({
-    queryKey: ['job-file', id, activeTab, job?.job_status],
+    queryKey: ['job-file', id, activeTab, job?.job_status, activeTab === 'summary' ? job?.summary_review?.version : null],
     enabled: canPreviewCurrentTab,
     queryFn: () =>
       apiRequest<string>(
@@ -303,7 +305,11 @@ export function JobDetailPage() {
     if (!id || !job || downloadingKind) return;
     setDownloadingKind(kind);
     try {
-      await downloadJobFile(id, kind, getDefaultArtifactFilename(job, kind));
+      if (kind === 'summary_review' && job.summary_review) {
+        await downloadJobFile(id, kind, 'summary_review.json', job.summary_review.version);
+      } else {
+        await downloadJobFile(id, kind, getDefaultArtifactFilename(job, kind));
+      }
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : '產物下載失敗';
       pushToast({ variant: 'error', title: msg });
@@ -360,6 +366,8 @@ export function JobDetailPage() {
   const providers = llmSettingsQuery.data?.providers ?? [];
   function getLlmInfo(spec: string | null): { label: string; isLocal: boolean } | null {
     if (!spec) return null;
+    const mode = qwenSummaryLabel(spec);
+    if (mode) return {label: mode, isLocal: true};
     if (spec.startsWith('profile:')) {
       const name = spec.slice(8);
       const p = providers.find((pr) => pr.name === name);
@@ -1051,6 +1059,14 @@ export function JobDetailPage() {
                   </div>
                 ) : null}
 
+                {activeTab === 'summary' && (
+                  <SummaryReviewPanel
+                    settings={job.summary_settings}
+                    review={job.summary_review}
+                    busy={downloadingKind !== null}
+                    onDownload={() => void handleDownload('summary_review')}
+                  />
+                )}
                 <div
                   data-testid="artifact-preview-content"
                   className="text-ui-base text-text-main leading-relaxed space-y-3 [&_h1]:text-page-title [&_h1]:font-semibold [&_h2]:text-ui-title [&_h2]:font-semibold [&_h3]:text-ui-md [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_code]:font-mono [&_code]:text-mono-sm [&_pre]:bg-surface [&_pre]:p-3 [&_pre]:rounded-md [&_pre]:overflow-x-auto"

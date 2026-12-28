@@ -905,3 +905,44 @@ def test_rerun_legacy_job_without_request_params_backfills_and_traces_parent(
     resp_bad = client.post("/api/v1/jobs/legacy-corrupt/rerun")
     assert resp_bad.status_code == 409
 
+
+
+def test_summary_review_is_private_and_bound_to_current_summary(api_client, jobs_db, tmp_path):
+    import json
+    tr = tmp_path / "測試_transcript.md"
+    tr.write_text("逐字稿")
+    jobs_db[0].create_job("review", audio_uri="test.m4a", domain_tag="測試",
+                          raw_asr_path=str(tmp_path / "raw.json"), transcript_path=str(tr))
+    url = "/api/v1/jobs/review"
+    (tmp_path / "測試_summary.md").write_text("舊版")
+    path = tmp_path / "測試_summary_eval_20261227-000000.json"
+    audit = {"selected": 1, "provider_spec": "qwen4-checked", "evidence": [{"quote": "保密原話"}],
+             "rounds": [{"iteration": 1, "weighted_total_score": 94, "pass_to_final": False,
+                         "red_lines": {"triggered_codes": ["RL-02"]},
+                         "independent_checks": {"issues": ["待確認"]}}]}
+    path.write_text(json.dumps(audit))
+    detail = api_client.get(url).json()
+    review = detail["summary_review"]
+    assert review["provider_spec"] == "qwen4-checked"
+    assert review["rounds"][0] == dict(score=94, passed=False, codes=["RL-02"], issues=1)
+    assert "保密原話" not in str(detail)
+    assert "summary_review" not in detail["available_files"]
+    endpoint = url + "/files/summary_review"
+    assert api_client.get(endpoint).status_code == 400
+    params = {"download": True, "review_version": review["version"]}
+    response = api_client.get(endpoint, params=params)
+    assert response.json() == audit
+    assert "attachment" in response.headers["content-disposition"]
+    (tmp_path / "測試_summary_1.md").write_text("新版")
+    assert api_client.get(url).json()["summary_review"] is None
+    assert api_client.get(endpoint, params=params).status_code == 404
+    newer = tmp_path / "測試_summary_1_eval_20261227-000001.json"
+    newer.symlink_to(path)
+    assert api_client.get(url).json()["summary_review"] is None
+    newer.unlink()
+    newer.write_text("invalid")
+    assert api_client.get(url).json()["summary_review"] is None
+    audit.pop("provider_spec")
+    newer.write_text(json.dumps(audit))
+    assert api_client.get(url).json()["summary_review"]["provider_spec"] is None
+    assert api_client.get(endpoint, params=params).status_code == 409

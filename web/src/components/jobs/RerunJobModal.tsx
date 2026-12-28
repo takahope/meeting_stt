@@ -1,3 +1,4 @@
+import { SummaryOptions, modelSpec, optionsFor, type Options } from '../settings/SummaryOptions';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCcw, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -34,6 +35,7 @@ interface RerunFormState {
   domain: string;
   correction_llm: string;
   summary_llm: string;
+  summary_options: Options;
   no_correction: boolean;
   no_summary: boolean;
   docx: boolean;
@@ -105,7 +107,8 @@ function buildGlobalFormState(
     engine_languages: { ...(pipeline?.engine_languages ?? {}) },
     domain: pipeline?.domain ?? pipeline?.effective_domain ?? '',
     correction_llm: pipeline?.correction_llm ?? '',
-    summary_llm: pipeline?.summary_llm ?? '',
+    summary_llm: modelSpec(pipeline?.summary_llm),
+    summary_options: {},
     no_correction: pipeline?.no_correction ?? pipeline?.effective_no_correction ?? false,
     no_summary: pipeline?.no_summary ?? pipeline?.effective_no_summary ?? true,
     docx: pipeline?.docx ?? pipeline?.effective_docx ?? false,
@@ -172,9 +175,10 @@ function buildOriginalFormState(
         : 'correction_llm' in rp
           ? ''
           : globalState.correction_llm,
+    summary_options: optionsFor(rp),
     summary_llm:
       typeof rp.summary_llm === 'string'
-        ? rp.summary_llm
+        ? modelSpec(rp.summary_llm)
         : 'summary_llm' in rp
           ? ''
           : globalState.summary_llm,
@@ -483,6 +487,8 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
     setSubmitError(null);
   };
 
+  const loadingOptions = pipelineQuery.isLoading || llmSettingsQuery.isLoading;
+  const waitingForSummary = loadingOptions && (selectedStage === 'summary_only' || !form.no_summary);
   const isPending = rerunMutation.isPending || summarizeMutation.isPending;
   const selectedMeta = stageOptions.find((o) => o.stage === selectedStage);
 
@@ -567,7 +573,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
   };
 
   const handleSubmit = () => {
-    if (isPending || !selectedMeta?.available) return;
+    if (isPending || waitingForSummary || !selectedMeta?.available) return;
     setValidationError(null);
     setSubmitError(null);
 
@@ -577,8 +583,11 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
       return;
     }
 
+    const extra = Object.keys(form.summary_options).length || Object.keys(optionsFor(reqParams)).length
+      ? { summary_options: form.summary_options } : {};
     if (selectedStage === 'summary_only') {
       summarizeMutation.mutate({
+        ...extra,
         summary_llm: form.summary_llm || null,
         docx: form.docx,
         force: hasSummary,
@@ -600,6 +609,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
         ),
         domain: form.domain.trim(),
         correction_llm: form.no_correction ? '' : form.correction_llm,
+        ...extra,
         summary_llm: form.no_summary ? '' : form.summary_llm,
         no_correction: form.no_correction,
         no_summary: form.no_summary,
@@ -616,6 +626,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
       language: form.language,
       domain: form.domain.trim(),
       correction_llm: form.no_correction ? '' : form.correction_llm,
+      ...extra,
       summary_llm: form.no_summary ? '' : form.summary_llm,
       no_correction: form.no_correction,
       no_summary: form.no_summary,
@@ -650,7 +661,7 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
           <Button
             variant="primary"
             size="md"
-            disabled={isPending || !selectedMeta?.available}
+            disabled={isPending || waitingForSummary || !selectedMeta?.available}
             onClick={handleSubmit}
           >
             {selectedStage === 'summary_only'
@@ -1008,6 +1019,9 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
                   disabled={form.no_summary}
                   effectiveValue={!form.summary_llm ? inheritedSummaryLlm || undefined : undefined}
                 />
+                <SummaryOptions loading={loadingOptions} model={form.summary_llm || inheritedSummaryLlm} providers={providers}
+                  inherited={optionsFor(llmCfg, pipeline)} value={form.summary_options} disabled={form.no_summary}
+                  onChange={next => updateForm('summary_options', next)} />
                 <label className="inline-flex items-center gap-2 text-ui-xs text-text-main cursor-pointer">
                   <input
                     type="checkbox"
@@ -1080,6 +1094,9 @@ export function RerunJobModal({ open, onClose, job, initialStage }: RerunJobModa
                   : '未指定且系統未設總結模型時，將退回雲端 agy 服務。'
               }
             />
+            <SummaryOptions loading={loadingOptions} model={form.summary_llm || inheritedSummaryLlm} providers={providers}
+              inherited={optionsFor(llmCfg, pipeline)} value={form.summary_options}
+              onChange={next => updateForm('summary_options', next)} />
 
             {effectiveLocalOnly &&
             !(form.summary_llm || inheritedSummaryLlm) ? (

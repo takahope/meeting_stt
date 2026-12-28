@@ -2354,12 +2354,15 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       const docxCheckbox = within(dialog).getByLabelText('同時輸出 Word (.docx)') as HTMLInputElement;
       expect(docxCheckbox.checked).toBe(false);
 
+      expect(within(select).queryByRole('option', {name: /進階版/})).toBeNull();
       await user.selectOptions(select, 'profile:qwen4');
+      await user.selectOptions(within(dialog).getByLabelText('整理方法'), 'checked');
+      await user.click(within(dialog).getByLabelText('低溫取樣'));
       await user.click(docxCheckbox);
       await user.click(within(dialog).getByRole('button', { name: '開始產生' }));
 
       await waitFor(() => {
-        expect(capturedBody).toEqual({ summary_llm: 'profile:qwen4', docx: true, force: false });
+        expect(capturedBody).toEqual({ summary_llm: 'profile:qwen4', summary_options: { method: 'checked', low_temperature: true }, docx: true, force: false });
       });
 
       expect(await screen.findByText(/排隊中，前面還有 1 個/)).toBeInTheDocument();
@@ -6206,4 +6209,34 @@ describe('Ticket 33：儀表板、任務列表、新建任務、任務詳情', (
       });
     });
   });
+});
+
+it('總結評審以採用輪次顯示 94 分未通過，僅手動下載對應版本', async () => {
+  const user = userEvent.setup();
+  let version: string | null = null;
+  server.use(
+    http.get('/api/v1/jobs/review-example', () => HttpResponse.json(makeJob({
+      job_id: 'review-example', job_status: 'llm_done', available_files: ['summary'],
+      summary_review: { version: 'test-version', provider_spec: 'qwen4-checked', selected: 1,
+        rounds: [
+          {score: 94, passed: false, codes: ['RL-02'], issues: 15},
+          {score: 72, passed: false, codes: [], issues: 1},
+        ] },
+    }))),
+    http.get('/api/v1/jobs/review-example/files/summary', () => HttpResponse.text('測試總結')),
+    http.get('/api/v1/jobs/review-example/files/summary_review', ({request}) => {
+      version = new URL(request.url).searchParams.get('review_version');
+      return HttpResponse.json({});
+    }),
+  );
+  renderAppAt(['/studio/jobs/review-example']);
+  await user.click(await screen.findByRole('tab', {name:'會議總結'}));
+  const panel = within(await screen.findByRole('region', {name:'總結評審'}));
+  expect(panel.getByText('未通過，需覆核')).toBeInTheDocument();
+  expect(panel.getByText('94 分')).toBeInTheDocument();
+  expect(panel.getByText('72 分')).toBeInTheDocument();
+  expect(panel.getByText(/RL-02/)).toBeInTheDocument();
+  expect(version).toBeNull();
+  await user.click(panel.getByRole('button', {name:'下載評審紀錄 JSON'}));
+  await waitFor(() => expect(version).toBe('test-version'));
 });

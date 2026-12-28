@@ -86,6 +86,7 @@ class ImportRawRequest:
     # Provider 解析來源：呼叫端已載入的具名設定檔（None 時才退回預設路徑的設定檔），
     # 以及 meeting serve 的常駐 llama-server 管理員（None → CLI 單次模式）
     profiles: Any = None
+    summary_options: dict | None = None
     llama_manager: Any = None
 
 
@@ -557,6 +558,7 @@ def run_import_raw(
                         purpose="summary",
                         profiles=request.profiles,
                         llama_manager=request.llama_manager,
+                        **({"summary_options": request.summary_options} if request.summary_options else {}),
                     )
                     if use_legacy_summary:
                         ok = _summarizer_mod.generate_meeting_summary(
